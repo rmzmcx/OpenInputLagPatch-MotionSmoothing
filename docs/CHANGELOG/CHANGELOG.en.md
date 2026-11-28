@@ -7,6 +7,51 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-11-28
+
+### Added
+
+- **New `BetterRenderPipeline`: ANM sprites are indexed by layer** (`222c01d`)
+
+  `BetterRenderPipeline` is the first entry under `[Rendering]` in the reference config, enabled
+  by default, and shown as `更好的底层渲染机制` in the in-game panel with Chinese, English and
+  Japanese text. For th16-th20, each layer draw no longer scans the whole world/UI list. Before a
+  draw pass, active animations are partitioned into external buckets by layer; the buckets hold
+  pointers only and never write to an `AnmVm` field. Bucket order matches the game's own list
+  order, and the original layer callbacks, render states and camera setup remain in place. If the
+  index capacity is exceeded, or the render hook cannot be installed at all three sites, the game
+  falls back to the direct scan.
+
+  th20 has 50 draw callbacks, and each one scans both the primary and secondary animation lists.
+  The index is built once at the start of each draw pass, and the remaining callbacks read their
+  bucket directly. In the pressure-test log the index reported `2 of 2` and `overflow: no`, and
+  the bullet count matched the manager's own count. Under heavy load the extra presentations were
+  dropped by design, averaging `2.673` per frame with no index failure.
+
+### Fixed
+
+- **Touhou 16 crashes during heavy bullet cancellation, and the HUD colours and elements fail to
+  render** (`222c01d`)
+
+  The original layer lists kept deleted sprites, and a parent freed before its children in the
+  same tick left the child's destructor writing into released storage. The patch now builds an
+  external index per layer, keeps the original tail-insertion order, and retires children before
+  parents. Lives, bombs, score and the season gauge render correctly again, and sustained heavy
+  cancellation no longer crashes after the first one or two waves as the original did.
+
+- **Touhou 17 and 18 hang on normal exit** (`222c01d`)
+
+  The previous version hooked the manager destructor, but the saved original pointer still
+  pointed at the patched entry, so exiting re-entered the hook. That path is gone, normal exit
+  works again, and the rendering improvement remains effective on both games.
+
+### Not verified
+
+- **Touhou 19's rendering index has not been tested in game** (`222c01d`)
+
+  th19 uses the same external bucket layout as th20. The code is wired in, but no in-game
+  rendering test has been done yet; it should be verified when a suitable test case is available.
+
 ## 2026-11-23
 
 ### Added
