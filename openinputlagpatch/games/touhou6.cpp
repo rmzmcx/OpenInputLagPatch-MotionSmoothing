@@ -1039,18 +1039,28 @@ static PlayerInterpolation::Step th6_player_predicted_step() {
 
 static void th6_player_advance(float t) {
     float* pos = (float*)(th6_player + th6_player_position_offset);
-    const PlayerInterpolation::Step predicted = th6_player_predicted_step();
-    const float extra_x = (predicted.x - th6_player_step.step_x) * t;
-    const float extra_y = (predicted.y - th6_player_step.step_y) * t;
     th6_saved_player_pos[0] = pos[0];
     th6_saved_player_pos[1] = pos[1];
-    pos[0] = pos[0] + predicted.x * t;
-    pos[1] = pos[1] + predicted.y * t;
 
     for (unsigned int orb = 0; orb < th6_orbs; ++orb) {
         float* orb_pos = (float*)(th6_player + th6_player_orb_positions_offset + orb * 12);
         th6_saved_orb_pos[orb][0] = orb_pos[0];
         th6_saved_orb_pos[orb][1] = orb_pos[1];
+    }
+
+    // The game's whole update returns while time is stopped, so the player and its orbs must stay
+    // at the positions the game's own pass used. Do not read the current keys or interpolate them.
+    if (*th6_time_stopped)
+        return;
+
+    const PlayerInterpolation::Step predicted = th6_player_predicted_step();
+    const float extra_x = (predicted.x - th6_player_step.step_x) * t;
+    const float extra_y = (predicted.y - th6_player_step.step_y) * t;
+    pos[0] = pos[0] + predicted.x * t;
+    pos[1] = pos[1] + predicted.y * t;
+
+    for (unsigned int orb = 0; orb < th6_orbs; ++orb) {
+        float* orb_pos = (float*)(th6_player + th6_player_orb_positions_offset + orb * 12);
         orb_pos[0] = orb_pos[0] + th6_orb_steps[orb].step_x * t + extra_x;
         orb_pos[1] = orb_pos[1] + th6_orb_steps[orb].step_y * t + extra_y;
     }
