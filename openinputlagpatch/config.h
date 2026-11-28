@@ -43,7 +43,7 @@ public:
 	// ini:
 	//   UseInGameImguiOverlay   0 turns the overlay off completely, leaving the game as it was
 	//   ShowPatchAppliedMessage whether the "patch is running" hint is shown on startup
-	//   OverlayKey / DiagKey    the hotkeys, written as text ("Ctrl+Shift+O", "U")
+	//   OverlayKey / DiagKey    the hotkeys, written as text ("Ctrl+Shift+O", "I")
 	//   Language                0 = Simplified Chinese, 1 = English, 2 = Japanese
 	static BOOL UseInGameImguiOverlay;
 	static BOOL ShowPatchAppliedMessage;

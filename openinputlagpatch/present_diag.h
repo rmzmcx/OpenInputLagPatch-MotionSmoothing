@@ -3,6 +3,7 @@
 #include <stdint.h>
 
 void present_diag_set_window(void* window);
+bool present_diag_window_focused();
 
 // Appends the display pipeline section to oilp_diag.txt, after a game wrote its own diagnostics
 void present_diag_write_into_game_diag();

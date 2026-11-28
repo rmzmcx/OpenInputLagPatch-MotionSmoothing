@@ -482,18 +482,20 @@ namespace {
 	}
 
 	// The diagnostics file is written from here rather than from a game's own present hook: this
-	// runs for every presented frame, so the hotkey works whether or not frame interpolation is on.
+	// runs for every presented frame, so the hotkey works whether or not frame interpolation is on;
+	// it only fires while the game's window is in the foreground.
 	void check_diag_hotkey() {
 		static bool down = false;
-		const bool pressed = (GetAsyncKeyState('U') & 0x8000) != 0;
-		if (pressed && !down) {
+		const bool key_down = OilpImgui::HotkeyDown(Config::DiagKey);
+		const bool pressed = key_down && !down && present_diag_window_focused();
+		if (pressed) {
 			DiagDumpFunction dump = get_diag_dump_function(detect_game());
 			if (dump != nullptr) {
 				dump();
 				present_diag_write_into_game_diag();
 			}
 		}
-		down = pressed;
+		down = key_down;
 	}
 
 	static unsigned int present_calls;

@@ -28,4 +28,7 @@ namespace OilpImgui {
 	// The hotkey that opens the panels, as configured ("Ctrl+Shift+O" by default). Polled once per
 	// frame; the edge is what triggers, so holding the keys does not toggle repeatedly.
 	void PollHotkey();
+
+	// Whether the configured hotkey is currently held down.
+	bool HotkeyDown(const char* text);
 }

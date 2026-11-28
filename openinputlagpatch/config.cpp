@@ -20,7 +20,7 @@ int Config::ShowOverlay = 1;
 BOOL Config::UseInGameImguiOverlay = TRUE;
 BOOL Config::ShowPatchAppliedMessage = TRUE;
 char Config::OverlayKey[64] = "Ctrl+Shift+O";
-char Config::DiagKey[64] = "U";
+char Config::DiagKey[64] = "I";
 int Config::Language = 0;
 #ifdef OILP_UI_TEXT_EDITOR
 BOOL Config::DeveloperTextEditor = TRUE;
@@ -72,7 +72,7 @@ static const char default_global_ini[] =
     "UseInGameImguiOverlay = 1\r\n"
     "ShowPatchAppliedMessage = 1\r\n"
     "OverlayKey = Ctrl+Shift+O\r\n"
-    "DiagKey = U\r\n"
+    "DiagKey = I\r\n"
     "Language = 0\r\n"
     "\r\n"
     "[Rendering]\r\n"
@@ -204,7 +204,7 @@ static void ensure_imgui_section(const wchar_t* path) {
         "UseInGameImguiOverlay = 1\r\n"
         "ShowPatchAppliedMessage = 1\r\n"
         "OverlayKey = Ctrl+Shift+O\r\n"
-        "DiagKey = U\r\n"
+        "DiagKey = I\r\n"
         "Language = 0\r\n"
         "\r\n";
 

@@ -596,6 +596,14 @@ namespace OilpImgui {
 		return key;
 	}
 
+	bool HotkeyDown(const char* text) {
+		const Hotkey key = ParseHotkey(text);
+		return (!key.ctrl || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0)
+			&& (!key.shift || (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)
+			&& (!key.alt || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0)
+			&& (GetAsyncKeyState(key.vk) & 0x8000) != 0;
+	}
+
 	// The (?) marker and the restart note, shared by the option helpers
 	static void HelpMarker(const char* key) {
 		const char* help = OptionDescription(key);

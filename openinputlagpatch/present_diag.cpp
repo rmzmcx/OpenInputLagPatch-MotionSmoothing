@@ -291,6 +291,14 @@ void present_diag_set_window(void* window) {
     diagnostic_window = (HWND)window;
 }
 
+bool present_diag_window_focused() {
+    HWND window = diagnostic_window;
+    if (window == nullptr || !IsWindow(window))
+        return false;
+    HWND root = GetAncestor(window, GA_ROOT);
+    return GetForegroundWindow() == (root != nullptr ? root : window);
+}
+
 void present_diag_note_present_duration(uint64_t start_qpc, uint64_t end_qpc) {
     pending_duration_start = start_qpc;
     pending_duration_end = end_qpc;
