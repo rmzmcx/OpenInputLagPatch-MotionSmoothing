@@ -12,6 +12,7 @@
 #include "tool_state.h"
 #include "player_interpolation.h"
 #include "touhou19.h"
+#include "anm_layer_index.h"
 
 using namespace Touhou19;
 
@@ -1515,6 +1516,125 @@ static IDirect3DDevice9* th19_device() {
 	return device;
 }
 
+// ---------------------------------------------------------------------------
+// The ANM layer index
+// ---------------------------------------------------------------------------
+//
+// th19 has one pair of world/UI sprite lists per side, and the common layer draw scans both lists
+// of both sides for every layer. The interpolation replays that walk for every extra presentation.
+// The four lists are partitioned once before a render walk, with the same layer remapping the
+// draw uses; a layer then visits only its bucket. The buckets live outside the VMs because the
+// original draw uses AnmVm+0x51C as a temporary list node.
+static auto th19_anm_prepare_layer = (void(__thiscall*)(void*, int, int))rebase(0x004CC030);
+static auto th19_anm_draw_sprite = (int(__thiscall*)(void*, void*))rebase(0x004C50F0);
+static auto th19_anm_lock_mutex = (int(__cdecl*)(void*))rebase(0x0046230C);
+static auto th19_anm_unlock_mutex = (int(__cdecl*)(void*))rebase(0x0046231D);
+static void* const th19_anm_mutex = (void*)rebase(0x0062AEC8);
+
+static AnmLayerSortedIndex th19_anm_layers[2][2];
+static bool th19_anm_layers_dirty = true;
+
+static const size_t th19_anm_layer = 0x18;
+static const size_t th19_anm_flags = 0x578;
+static const size_t th19_anm_world_heads[2] = { 0x714, 0x734 };
+static const size_t th19_anm_ui_heads[2] = { 0x71C, 0x73C };
+
+static int th19_anm_world_layer(int layer) {
+	if (layer >= 44 && layer <= 51)
+		layer -= 15;
+	else if (layer == 43)
+		layer = 26;
+	return layer >= 0 ? layer : -1;
+}
+
+static int th19_anm_ui_layer(int layer) {
+	if (layer >= 29 && layer <= 36)
+		layer += 15;
+	else if (layer != 26)
+		layer = 45;
+	else
+		layer = 43;
+	return layer;
+}
+
+static void th19_anm_count_list(void* manager, int side, int list, bool count) {
+	size_t head = list == 0 ? th19_anm_world_heads[side] : th19_anm_ui_heads[side];
+	AnmLayerSortedIndex& index = th19_anm_layers[side][list];
+	for (char* node = *(char**)((char*)manager + head); node != nullptr;
+		 node = *(char**)(node + 4)) {
+		void* vm = *(void**)node;
+		if (*(unsigned int*)((char*)vm + th19_anm_flags) != 0)
+			continue;
+		int layer = *(int*)((char*)vm + th19_anm_layer);
+		layer = list == 0 ? th19_anm_world_layer(layer) : th19_anm_ui_layer(layer);
+		if (layer < 0)
+			continue;
+		if (count)
+			index.Count((unsigned int)layer);
+		else
+			index.Add((unsigned int)layer, vm);
+	}
+}
+
+static void th19_anm_rebuild_layers() {
+	void* manager = *(void**)rebase(0x005D19BC);
+	for (int side = 0; side < 2; ++side) {
+		th19_anm_layers[side][0].Clear();
+		th19_anm_layers[side][1].Clear();
+	}
+	if (manager == nullptr)
+		return;
+
+	for (int side = 0; side < 2; ++side) {
+		for (int list = 0; list < 2; ++list) {
+			th19_anm_count_list(manager, side, list, true);
+			th19_anm_layers[side][list].Prepare();
+			th19_anm_count_list(manager, side, list, false);
+		}
+	}
+}
+
+static int __fastcall th19_anm_draw_layer(void* self, void* unused, int layer) {
+	if (th19_anm_lock_mutex(th19_anm_mutex) != 0)
+		return 1;
+	if (th19_anm_layers_dirty) {
+		th19_anm_rebuild_layers();
+		th19_anm_layers_dirty = false;
+	}
+
+	if (layer >= 0 && layer < (int)AnmLayerSortedIndex::kMaxLayers) {
+		for (int side = 0; side < 2; ++side) {
+			for (int list = 0; list < 2; ++list) {
+				AnmLayerSortedIndex& index = th19_anm_layers[side][list];
+				unsigned int count = index.LayerCount((unsigned int)layer);
+				if (count == 0)
+					continue;
+				th19_anm_prepare_layer(self, layer, side);
+				unsigned int begin = index.Begin((unsigned int)layer);
+				unsigned int end = index.End((unsigned int)layer);
+				for (unsigned int i = begin; i < end; ++i)
+					th19_anm_draw_sprite(self, index.At(i));
+				((unsigned int*)self)[53] += count;
+			}
+		}
+	}
+	th19_anm_unlock_mutex(th19_anm_mutex);
+	return 1;
+}
+
+static void th19_anm_mark_layers_dirty() {
+	th19_anm_layers_dirty = true;
+}
+
+static void th19_install_anm_layer_index() {
+	BYTE* draw = (BYTE*)rebase(0x004CC5A0);
+	if (draw[0] == 0x55 && draw[1] == 0x8B && draw[2] == 0xEC) {
+		patch_jmp(rebase(0x004CC5A0), (void*)th19_anm_draw_layer);
+	} else {
+		printf("th19 layer draw at 0x4CC5A0 doesn't look like the known one, skipping!\n");
+	}
+}
+
 // Remembers what the scene is about to be drawn with, then lets the game's own render run exactly
 // as it always did
 static void th19_render_hook() {
@@ -1533,6 +1653,7 @@ static void th19_render_hook() {
 	// what it holds once that pass has run - the extra presentations put the first back and have to
 	// come out at the second (see th19_text_record_count above)
 	th19_text_records_save();
+	th19_anm_mark_layers_dirty();
 	th19_render_objects();
 	th19_text_records_after = th19_text_count();
 }
@@ -2059,6 +2180,8 @@ void th19_install_patches() {
 		patch_bytes(rebase(0x004B71A7), patch, sizeof(patch));
 	}
 	if (Config::Interpolation || Config::InterpolationFPS) {
+		if (Config::BetterRenderPipeline)
+			th19_install_anm_layer_index();
 		// Take over the object render, only to remember what the scene is drawn with (see
 		// th19_render_hook); the render itself runs exactly the way it always did
 		static const DWORD render_calls[] = { 0x004B5E32, 0x004B6189, 0x004B65E5, 0x004B76EB };

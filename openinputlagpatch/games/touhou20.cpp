@@ -13,6 +13,7 @@
 #include "tool_state.h"
 #include "player_interpolation.h"
 #include "touhou20.h"
+#include "anm_layer_index.h"
 
 using namespace Touhou20;
 
@@ -114,6 +115,8 @@ static void patch_frame_wait(DWORD address) {
 // explains what they are)
 static void th20_install_interpolation();
 static void th20_install_present_polling();
+static void th20_install_anm_layer_index();
+static void th20_install_anm_render_hook();
 
 // The game has its own replay speed control in ReplayInf::Update: while a replay is playing it
 // reads the skip/shoot bits and, every eighth frame, returns 6 to speed playback up. OilP's
@@ -259,10 +262,16 @@ void th20_install_patches() {
 	}
 	if (Config::ReplaySpeedControl)
 		th20_disable_native_replay_speed();
-	if (Config::Interpolation || Config::InterpolationFPS)
+	if (Config::BetterRenderPipeline)
+		th20_install_anm_layer_index();
+	if (Config::Interpolation || Config::InterpolationFPS) {
 		th20_install_interpolation();
-	else if (Config::ReplaySpeedControl)
-		th20_install_present_polling();
+	} else {
+		if (Config::BetterRenderPipeline)
+			th20_install_anm_render_hook();
+		if (Config::ReplaySpeedControl)
+			th20_install_present_polling();
+	}
 }
 
 // The game runs replay playback as its own app state, which is what this checks before it lets
@@ -356,6 +365,13 @@ static void* th20_renderer = (void*)rebase(0x005C4D40);
 static void** th20_scene = (void**)rebase(0x005B66D8);
 static DWORD* th20_render_flag = (DWORD*)rebase(0x005C5AF8);
 
+// The three calls that run the scene's draw walk, one for each frame function
+static const DWORD th20_render_call_sites[] = {
+	0x00419D3B, // FUN_00419C20
+	0x00419F91, // FUN_00419DE0
+	0x0041A10C, // FUN_0041A030
+};
+
 // What the scene is drawn with, taken off the device in the render hook (the frame functions never
 // set it, but the menus do, so an extra presentation has to put back whatever the scene that was
 // just drawn used)
@@ -377,6 +393,202 @@ static IDirect3DDevice9* th20_device() {
 	if (device == nullptr && th20_renderer != nullptr)
 		device = *(IDirect3DDevice9**)((char*)th20_renderer + 8);
 	return device;
+}
+
+// ---------------------------------------------------------------------------
+// The ANM layer index
+// ---------------------------------------------------------------------------
+//
+// The game registers 50 draw callbacks, each for one layer. A callback scans the primary and the
+// secondary animation list for the animations whose layer maps to it, so one presentation walks
+// the two lists about 50 times. The interpolation repeats that walk for every extra presentation.
+//
+// Build the layer partition once before a render walk instead. The buckets live outside the
+// animations; this build's destructor treats Animation+550 as an invariant and hangs while it is
+// nonzero, so the index must not use a spare field in the VM.
+
+struct Th20AnimationLink {
+	void* animation;
+	Th20AnimationLink* next;
+	Th20AnimationLink* previous;
+	void* owner;
+	void* iterator;
+};
+
+struct Th20AnimationList {
+	Th20AnimationLink sentinel;
+	Th20AnimationLink* tail;
+};
+
+static_assert(sizeof(Th20AnimationLink) == 0x14, "th20 animation link layout changed");
+static_assert(sizeof(Th20AnimationList) == 0x18, "th20 animation list layout changed");
+
+static const size_t th20_anm_layer = 0x14;
+static const size_t th20_anm_retired = 0x570;
+static const size_t th20_anm_scratch_link = 0x500;
+static const unsigned int th20_anm_layer_count = 56;
+
+// The original scratch-list helpers. These are the same calls the game makes from
+// sub_44A090/sub_44A210, so the temporary list and the links it uses keep their original shape.
+static auto th20_anm_initialize_list =
+	(void*(__fastcall*)(void*, void*, int))rebase(0x0044A640);
+static auto th20_anm_initialize_link =
+	(void*(__fastcall*)(void*, void*, void*))rebase(0x0044A670);
+static auto th20_anm_append_link =
+	(int(__fastcall*)(void*, void*, void*))rebase(0x00411EA0);
+
+static AnmLayerSortedIndex th20_anm_primary;
+static AnmLayerSortedIndex th20_anm_secondary;
+static bool th20_anm_layers_dirty = true;
+static bool th20_anm_index_overflow;
+static void* th20_anm_index_group;
+static unsigned int th20_anm_primary_count;
+static unsigned int th20_anm_secondary_count;
+static unsigned int th20_anm_index_rebuilds;
+static unsigned int th20_anm_index_patched;
+static bool th20_anm_index_reuse;
+
+static int th20_anm_primary_layer(int layer) {
+	if (layer >= 46 && layer <= 53)
+		layer -= 17;
+	else if (layer == 45)
+		layer = 26;
+	return layer >= 0 && layer < (int)th20_anm_layer_count ? layer : -1;
+}
+
+static int th20_anm_secondary_layer(int layer) {
+	if (layer >= 29 && layer <= 36)
+		return layer + 17;
+	return layer == 26 ? 45 : 47;
+}
+
+static bool th20_anm_live(const void* animation) {
+	return animation != nullptr &&
+		*(const unsigned int*)((const char*)animation + th20_anm_retired) == 0;
+}
+
+static int th20_anm_effective_layer(const void* animation, bool secondary) {
+	const int layer = *(const int*)((const char*)animation + th20_anm_layer);
+	return secondary ? th20_anm_secondary_layer(layer) : th20_anm_primary_layer(layer);
+}
+
+static void th20_anm_walk_list(Th20AnimationList* list, bool secondary,
+		AnmLayerSortedIndex& index, bool count, unsigned int& total) {
+	for (Th20AnimationLink* node = list->sentinel.next; node != nullptr; node = node->next) {
+		void* animation = node->animation;
+		if (!th20_anm_live(animation))
+			continue;
+
+		int layer = th20_anm_effective_layer(animation, secondary);
+		if (layer < 0)
+			continue;
+
+		++total;
+		if (count)
+			index.Count((unsigned int)layer);
+		else
+			index.Add((unsigned int)layer, animation);
+	}
+}
+
+static void th20_anm_rebuild_index(void* group) {
+	Th20AnimationList* lists = (Th20AnimationList*)group;
+	th20_anm_primary.Clear();
+	th20_anm_secondary.Clear();
+	th20_anm_primary_count = 0;
+	th20_anm_secondary_count = 0;
+	th20_anm_index_overflow = false;
+	th20_anm_index_group = group;
+	th20_anm_layers_dirty = false;
+	if (lists == nullptr)
+		return;
+
+	th20_anm_walk_list(&lists[0], false, th20_anm_primary, true, th20_anm_primary_count);
+	th20_anm_walk_list(&lists[1], true, th20_anm_secondary, true, th20_anm_secondary_count);
+	if (th20_anm_primary_count > AnmLayerSortedIndex::kMaxEntries ||
+		th20_anm_secondary_count > AnmLayerSortedIndex::kMaxEntries) {
+		th20_anm_index_overflow = true;
+		return;
+	}
+
+	th20_anm_primary.Prepare();
+	th20_anm_secondary.Prepare();
+	unsigned int unused = 0;
+	th20_anm_walk_list(&lists[0], false, th20_anm_primary, false, unused);
+	th20_anm_walk_list(&lists[1], true, th20_anm_secondary, false, unused);
+	++th20_anm_index_rebuilds;
+}
+
+// The original walk, kept for the overflow case and for layers no callback owns.
+static int th20_anm_select_scan(Th20AnimationList* lists, int layer, bool secondary) {
+	th20_anm_initialize_list(&lists[2], nullptr, 0);
+	Th20AnimationList* source = &lists[secondary ? 1 : 0];
+	int selected = 0;
+	for (Th20AnimationLink* node = source->sentinel.next; node != nullptr; node = node->next) {
+		void* animation = node->animation;
+		if (!th20_anm_live(animation))
+			continue;
+
+		if (th20_anm_effective_layer(animation, secondary) != layer)
+			continue;
+
+		void* link = (char*)animation + th20_anm_scratch_link;
+		th20_anm_initialize_link(link, nullptr, animation);
+		th20_anm_append_link(&lists[2], nullptr, link);
+		++selected;
+	}
+	return selected;
+}
+
+static int th20_anm_select_index(Th20AnimationList* lists, int layer, bool secondary) {
+	if (lists == nullptr)
+		return 0;
+	if (th20_anm_index_group != lists)
+		th20_anm_layers_dirty = true;
+	if (!th20_anm_index_reuse)
+		th20_anm_layers_dirty = true;
+	if (th20_anm_layers_dirty)
+		th20_anm_rebuild_index(lists);
+
+	if (th20_anm_index_overflow || layer < 0 || layer >= (int)th20_anm_layer_count)
+		return th20_anm_select_scan(lists, layer, secondary);
+
+	th20_anm_initialize_list(&lists[2], nullptr, 0);
+	AnmLayerSortedIndex& index = secondary ? th20_anm_secondary : th20_anm_primary;
+	unsigned int begin = index.Begin((unsigned int)layer);
+	unsigned int end = index.End((unsigned int)layer);
+	int selected = 0;
+	for (unsigned int i = begin; i < end; ++i) {
+		void* animation = index.At(i);
+		if (!th20_anm_live(animation))
+			continue;
+
+		if (th20_anm_effective_layer(animation, secondary) != layer)
+			continue;
+
+		void* link = (char*)animation + th20_anm_scratch_link;
+		th20_anm_initialize_link(link, nullptr, animation);
+		th20_anm_append_link(&lists[2], nullptr, link);
+		++selected;
+	}
+	return selected;
+}
+
+static int __fastcall th20_anm_select_primary(void* group, void*, int layer) {
+	return th20_anm_select_index((Th20AnimationList*)group, layer, false);
+}
+
+static int __fastcall th20_anm_select_secondary(void* group, void*, int layer) {
+	return th20_anm_select_index((Th20AnimationList*)group, layer, true);
+}
+
+static void th20_anm_mark_layers_dirty() {
+	th20_anm_layers_dirty = true;
+}
+
+static void __fastcall th20_anm_render_hook(void* scene) {
+	th20_anm_mark_layers_dirty();
+	th20_render_objects(scene);
 }
 
 // The menus' text manager and its record count (defined below, after the comment that explains
@@ -507,6 +719,8 @@ static void __cdecl th20_fade_create_extra_guard(int mode, int duration, int a3,
 // Remembers what the scene is about to be drawn with, then lets the game's own render run exactly
 // as it always did
 static void __fastcall th20_render_hook(void* scene) {
+	th20_anm_mark_layers_dirty();
+
 	IDirect3DDevice9* device = th20_device();
 	if (device != nullptr) {
 		device->GetViewport(&th20_scene_viewport);
@@ -1504,6 +1718,11 @@ void th20_diag_dump() {
 		Config::GameFPS, Limiter::game_fps);
 	fprintf(file, "taken over: %u of %u render call(s), %u of %u present call(s)\n",
 		th20_render_patched, th20_render_sites, th20_present_patched, th20_present_sites);
+	fprintf(file, "anm layer index: %u of 2 selection walk(s), %u rebuild(s), "
+		"primary %u, secondary %u, overflow: %s\n",
+		th20_anm_index_patched, th20_anm_index_rebuilds,
+		th20_anm_primary_count, th20_anm_secondary_count,
+		th20_anm_index_overflow ? "yes" : "no");
 	fprintf(file, "frames recorded: %u\n", count);
 	// The bullets (see th20_bullets_advance). The last line counts them from the other side - out
 	// of each manager's own counter rather than by walking its chains - so a walk that stopped
@@ -1616,6 +1835,7 @@ static void th20_extra_presentation(float t) {
 		extra_float_state_begin(&th20_shake_back);
 		extra_float_state_begin(&th20_shake_front);
 	}
+	th20_anm_mark_layers_dirty();
 	th20_render_objects(*th20_scene);
 	if (th20_shake_fields_ok) {
 		extra_float_state_end(&th20_shake_front);
@@ -1851,27 +2071,67 @@ static bool th20_hook_present(DWORD address, DWORD hook_address) {
 	return true;
 }
 
+// Takes over the three scene draw calls and returns how many of them matched. The caller decides
+// what the hook does; the interpolation and the render index use different wrappers.
+static unsigned int th20_patch_render_calls(void* hook) {
+	unsigned int patched = 0;
+	for (DWORD address : th20_render_call_sites) {
+		BYTE* render_call = (BYTE*)rebase(address);
+		// call 00412AA0
+		if (render_call[0] == 0xE8 &&
+			*(DWORD*)(render_call + 1) == rebase(0x00412AA0) - (rebase(address) + 5)) {
+			patch_call(rebase(address), hook);
+			++patched;
+		} else {
+			printf("th20 render call at 0x%x doesn't look like a known one, skipping!\n", address);
+		}
+	}
+	return patched;
+}
+
+// The layer index replaces the two functions the 50 layer callbacks use to find their animations.
+// Replacing those functions leaves the outer draw block, its lock, the render-state changes and the
+// temporary list untouched.
+static void th20_install_anm_layer_index() {
+	unsigned int patched = 0;
+
+	BYTE* primary = (BYTE*)rebase(0x0044A090);
+	if (primary[0] == 0x55 && primary[1] == 0x8B && primary[2] == 0xEC) {
+		patch_jmp(rebase(0x0044A090), (void*)th20_anm_select_primary);
+		++patched;
+	} else {
+		printf("th20 primary layer select at 0x44A090 doesn't look like the known one, skipping!\n");
+	}
+
+	BYTE* secondary = (BYTE*)rebase(0x0044A210);
+	if (secondary[0] == 0x55 && secondary[1] == 0x8B && secondary[2] == 0xEC) {
+		patch_jmp(rebase(0x0044A210), (void*)th20_anm_select_secondary);
+		++patched;
+	} else {
+		printf("th20 secondary layer select at 0x44A210 doesn't look like the known one, skipping!\n");
+	}
+
+	th20_anm_index_patched = patched;
+	printf("Better render pipeline: %u of 2 th20 layer selection walk(s) taken over\n", patched);
+}
+
+// With interpolation off, the render block still needs a point where the layer index is rebuilt
+// for the frame's draw walk. This hook only marks the index dirty and runs the original walk.
+static void th20_install_anm_render_hook() {
+	th20_render_patched = th20_patch_render_calls((void*)th20_anm_render_hook);
+	th20_anm_index_reuse = th20_render_patched == th20_render_sites;
+	printf("Better render pipeline: %u of %u th20 render call(s) mark the layer index dirty\n",
+		th20_render_patched, th20_render_sites);
+}
+
 // Takes over the object render (only to watch what the scene is drawn with and where the tool's
 // frame is) and the three presents
 static void th20_install_interpolation() {
 	// Take over the object render, only to remember what the scene is drawn with (see
 	// th20_render_hook); the render itself runs exactly the way it always did
-	static const DWORD render_calls[] = {
-		0x00419D3B, // FUN_00419C20
-		0x00419F91, // FUN_00419DE0
-		0x0041A10C, // FUN_0041A030
-	};
-	for (DWORD address : render_calls) {
-		BYTE* render_call = (BYTE*)rebase(address);
-		// call 00412AA0
-		if (render_call[0] == 0xE8 &&
-			*(DWORD*)(render_call + 1) == rebase(0x00412AA0) - (rebase(address) + 5)) {
-			patch_call(rebase(address), (void*)th20_render_hook);
-			++th20_render_patched;
-		} else {
-			printf("th20 render call at 0x%x doesn't look like a known one, skipping!\n", address);
-		}
-	}
+	th20_render_patched = th20_patch_render_calls((void*)th20_render_hook);
+	if (Config::BetterRenderPipeline)
+		th20_anm_index_reuse = th20_render_patched == th20_render_sites;
 
 	{
 		// The stage's draw callback creates the stage clear fade at 0x472FE8; an extra

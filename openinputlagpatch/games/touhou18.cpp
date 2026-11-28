@@ -12,6 +12,7 @@
 #include "tool_state.h"
 #include "touhou18.h"
 #include "player_interpolation.h"
+#include "anm_layer_index.h"
 
 using namespace Touhou18;
 
@@ -157,6 +158,144 @@ static void th18_text_records_restore() {
 // many pixels away from the one the game's own pass drew - the same pattern as th08's and th20's
 // shake). The value the game's pass started with is therefore put back around every extra pass.
 static ExtraFloatState th18_shake = { (float*)0x004CD574, 2 };
+
+// ---------------------------------------------------------------------------
+// The ANM layer index
+// ---------------------------------------------------------------------------
+//
+// The layer draw walks the world and UI lists once per layer, and the interpolation replays that
+// walk for every extra presentation. The index is rebuilt once after each tick and each layer
+// then visits only its own bucket. The buckets live outside the VMs: this build's destructor
+// treats AnmVm+0x5B4 as an invariant and hangs while it is nonzero.
+static auto th18_anm_world_tick_original = (int(__thiscall*)(void*))0x00487ED0;
+static auto th18_anm_ui_tick_original = (int(__thiscall*)(void*))0x00487FE0;
+static auto th18_anm_draw_sprite = (int(__thiscall*)(void*, void*))0x00481210;
+
+static AnmLayerSortedIndex th18_anm_layers;
+static bool th18_anm_layers_dirty = true;
+
+static const size_t th18_anm_layer = 0x18;
+static const size_t th18_anm_flags = 0x538;
+static const size_t th18_anm_world_head = 0x6F0;
+static const size_t th18_anm_ui_head = 0x6F8;
+
+static int th18_anm_world_layer(int layer) {
+	if (layer >= 37 && layer <= 45)
+		layer -= 13;
+	return layer >= 0 && layer < 37 ? layer : -1;
+}
+
+static int th18_anm_ui_layer(int layer) {
+	if (layer >= 24 && layer <= 32)
+		layer += 13;
+	else if (layer < 37 || layer > 45)
+		layer = 39;
+	return layer >= 37 && layer <= 45 ? layer : -1;
+}
+
+static void th18_anm_count_layers(void* manager, bool count) {
+	for (int list = 0; list < 2; ++list) {
+		size_t head = list == 0 ? th18_anm_world_head : th18_anm_ui_head;
+		for (char* node = *(char**)((char*)manager + head); node != nullptr;
+			 node = *(char**)(node + 4)) {
+			void* vm = *(void**)node;
+			if ((*(unsigned int*)((char*)vm + th18_anm_flags) & 0x180) != 0)
+				continue;
+			int layer = *(int*)((char*)vm + th18_anm_layer);
+			layer = list == 0 ? th18_anm_world_layer(layer) : th18_anm_ui_layer(layer);
+			if (layer < 0)
+				continue;
+			if (count)
+				th18_anm_layers.Count((unsigned int)layer);
+			else
+				th18_anm_layers.Add((unsigned int)layer, vm);
+		}
+	}
+}
+
+static void th18_anm_rebuild_layers() {
+	th18_anm_layers.Clear();
+	void* manager = *(void**)0x0051F65C;
+	if (manager == nullptr)
+		return;
+	th18_anm_count_layers(manager, true);
+	th18_anm_layers.Prepare();
+	th18_anm_count_layers(manager, false);
+}
+
+static void th18_anm_lock() {
+	if (*(BYTE*)0x005217BE != 0) {
+		EnterCriticalSection((LPCRITICAL_SECTION)0x00521738);
+		++*(BYTE*)0x005217B9;
+	}
+}
+
+static void th18_anm_unlock() {
+	if (*(BYTE*)0x005217BE != 0) {
+		LeaveCriticalSection((LPCRITICAL_SECTION)0x00521738);
+		--*(BYTE*)0x005217B9;
+	}
+}
+
+static int __fastcall th18_anm_draw_layer(void* self, void* unused, int layer) {
+	th18_anm_lock();
+	if (th18_anm_layers_dirty) {
+		th18_anm_rebuild_layers();
+		th18_anm_layers_dirty = false;
+	}
+
+	if (layer >= 0 && layer < (int)AnmLayerSortedIndex::kMaxLayers) {
+		unsigned int begin = th18_anm_layers.Begin((unsigned int)layer);
+		unsigned int end = th18_anm_layers.End((unsigned int)layer);
+		for (unsigned int i = begin; i < end; ++i)
+			th18_anm_draw_sprite(self, th18_anm_layers.At(i));
+		((unsigned int*)self)[56] += th18_anm_layers.LayerCount((unsigned int)layer);
+	}
+	th18_anm_unlock();
+	return 1;
+}
+
+static int __fastcall th18_anm_world_tick(void* self, void* unused) {
+	int result = th18_anm_world_tick_original(self);
+	th18_anm_layers_dirty = true;
+	return result;
+}
+
+static int __fastcall th18_anm_ui_tick(void* self, void* unused) {
+	int result = th18_anm_ui_tick_original(self);
+	th18_anm_layers_dirty = true;
+	return result;
+}
+
+static void th18_install_anm_layer_index() {
+	bool ticks_patched = true;
+	BYTE* world = (BYTE*)0x00488246;
+	if (world[0] == 0xE9 &&
+		(DWORD)(0x0048824B + *(DWORD*)(world + 1)) == 0x00487ED0) {
+		patch_jmp(0x00488246, (void*)th18_anm_world_tick);
+	} else {
+		printf("th18 world tick branch at 0x488246 doesn't look like the known one, skipping!\n");
+		ticks_patched = false;
+	}
+
+	BYTE* ui = (BYTE*)0x00488250;
+	if (ui[0] == 0xE9 &&
+		(DWORD)(0x00488255 + *(DWORD*)(ui + 1)) == 0x00487FE0) {
+		patch_jmp(0x00488250, (void*)th18_anm_ui_tick);
+	} else {
+		printf("th18 UI tick branch at 0x488250 doesn't look like the known one, skipping!\n");
+		ticks_patched = false;
+	}
+
+	if (!ticks_patched)
+		return;
+	BYTE* draw = (BYTE*)0x00488260;
+	if (draw[0] == 0x55 && draw[1] == 0x8B && draw[2] == 0xEC) {
+		patch_jmp(0x00488260, (void*)th18_anm_draw_layer);
+	} else {
+		printf("th18 layer draw at 0x488260 doesn't look like the known one, skipping!\n");
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Frame interpolation: the stage object's transition state
@@ -1292,6 +1431,8 @@ void th18_install_patches() {
 		BYTE patch[] = { 0x90, 0x90 };
 		patch_bytes(0x00461DD3, patch, sizeof(patch));
 	}
+	if (Config::BetterRenderPipeline)
+		th18_install_anm_layer_index();
 	if (Config::Interpolation || Config::InterpolationFPS) {
 		// Take over the object render, only to remember the viewport, the transforms and the two
 		// queue floats the scene is drawn with (see th18_render_hook); the render itself runs

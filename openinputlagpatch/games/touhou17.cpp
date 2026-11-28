@@ -13,6 +13,7 @@
 #include "touhou17.h"
 #include "player_interpolation.h"
 #include "replay_practice_end.h"
+#include "anm_layer_index.h"
 
 using namespace Touhou17;
 
@@ -180,6 +181,148 @@ static void th17_camera_setup() {
 // many pixels away from the one the game's own pass drew - the same pattern as th08's and th20's
 // shake). The value the game's pass started with is therefore put back around every extra pass.
 static ExtraFloatState th17_shake = { (float*)0x004B6198, 2 };
+
+// ---------------------------------------------------------------------------
+// The ANM layer index
+// ---------------------------------------------------------------------------
+//
+// th17 1.00b removed the per-layer lists and made every layer draw callback walk both the world
+// and UI lists, which is O(layers * live VMs) per presentation. The extra presentations replay
+// that walk several times per game frame, so the cost grows with the interpolation target.
+//
+// Build the same partition once per tick instead. The buckets live outside the VMs: 1.00b's
+// destructor treats AnmVm+0x5A8 as an invariant and hangs while it is nonzero. The tick callbacks
+// set the dirty flag and the first draw after them rebuilds the index, which also covers frames
+// where only the UI tick runs (the pause screen).
+static auto th17_anm_world_tick_original = (int(__thiscall*)(void*))0x00475830;
+static auto th17_anm_ui_tick_original = (int(__thiscall*)(void*))0x00475940;
+static auto th17_anm_draw_sprite = (int(__thiscall*)(void*, void*))0x0046F8C0;
+
+static AnmLayerSortedIndex th17_anm_layers;
+static bool th17_anm_layers_dirty = true;
+
+static const size_t th17_anm_layer = 0x18;
+static const size_t th17_anm_flags = 0x534;
+static const size_t th17_anm_world_head = 0x6DC;
+static const size_t th17_anm_ui_head = 0x6E4;
+
+static int th17_anm_world_layer(int layer) {
+	if (layer >= 36 && layer <= 42)
+		layer -= 12;
+	return layer >= 0 && layer < 36 ? layer : -1;
+}
+
+static int th17_anm_ui_layer(int layer) {
+	if (layer >= 24 && layer <= 31)
+		layer += 12;
+	else if (layer < 36 || layer > 42)
+		layer = 38;
+	return layer >= 36 && layer <= 42 ? layer : -1;
+}
+
+static void th17_anm_count_layers(void* manager, bool count) {
+	for (int list = 0; list < 2; ++list) {
+		size_t head = list == 0 ? th17_anm_world_head : th17_anm_ui_head;
+		for (char* node = *(char**)((char*)manager + head); node != nullptr;
+			 node = *(char**)(node + 4)) {
+			void* vm = *(void**)node;
+			if ((*(unsigned int*)((char*)vm + th17_anm_flags) & 0x60) != 0)
+				continue;
+			int layer = *(int*)((char*)vm + th17_anm_layer);
+			layer = list == 0 ? th17_anm_world_layer(layer) : th17_anm_ui_layer(layer);
+			if (layer < 0)
+				continue;
+			if (count)
+				th17_anm_layers.Count((unsigned int)layer);
+			else
+				th17_anm_layers.Add((unsigned int)layer, vm);
+		}
+	}
+}
+
+static void th17_anm_rebuild_layers() {
+	th17_anm_layers.Clear();
+	void* manager = *(void**)0x00509A20;
+	if (manager == nullptr)
+		return;
+	th17_anm_count_layers(manager, true);
+	th17_anm_layers.Prepare();
+	th17_anm_count_layers(manager, false);
+}
+
+static void th17_anm_lock() {
+	if (*(BYTE*)0x00509B8E != 0) {
+		EnterCriticalSection((LPCRITICAL_SECTION)0x00509B08);
+		++*(BYTE*)0x00509B89;
+	}
+}
+
+static void th17_anm_unlock() {
+	if (*(BYTE*)0x00509B8E != 0) {
+		LeaveCriticalSection((LPCRITICAL_SECTION)0x00509B08);
+		--*(BYTE*)0x00509B89;
+	}
+}
+
+static int __fastcall th17_anm_draw_layer(void* self, void* unused, int layer) {
+	th17_anm_lock();
+	if (th17_anm_layers_dirty) {
+		th17_anm_rebuild_layers();
+		th17_anm_layers_dirty = false;
+	}
+
+	if (layer >= 0 && layer < (int)AnmLayerSortedIndex::kMaxLayers) {
+		unsigned int begin = th17_anm_layers.Begin((unsigned int)layer);
+		unsigned int end = th17_anm_layers.End((unsigned int)layer);
+		for (unsigned int i = begin; i < end; ++i)
+			th17_anm_draw_sprite(self, th17_anm_layers.At(i));
+	}
+	((unsigned int*)self)[54] += th17_anm_layers.Total();
+	th17_anm_unlock();
+	return 1;
+}
+
+static int __fastcall th17_anm_world_tick(void* self, void* unused) {
+	int result = th17_anm_world_tick_original(self);
+	th17_anm_layers_dirty = true;
+	return result;
+}
+
+static int __fastcall th17_anm_ui_tick(void* self, void* unused) {
+	int result = th17_anm_ui_tick_original(self);
+	th17_anm_layers_dirty = true;
+	return result;
+}
+
+static void th17_install_anm_layer_index() {
+	bool ticks_patched = true;
+	BYTE* world = (BYTE*)0x00475B86;
+	if (world[0] == 0xE9 &&
+		(DWORD)(0x00475B8B + *(DWORD*)(world + 1)) == 0x00475830) {
+		patch_jmp(0x00475B86, (void*)th17_anm_world_tick);
+	} else {
+		printf("th17 world tick branch at 0x475B86 doesn't look like the known one, skipping!\n");
+		ticks_patched = false;
+	}
+
+	BYTE* ui = (BYTE*)0x00475B90;
+	if (ui[0] == 0xE9 &&
+		(DWORD)(0x00475B95 + *(DWORD*)(ui + 1)) == 0x00475940) {
+		patch_jmp(0x00475B90, (void*)th17_anm_ui_tick);
+	} else {
+		printf("th17 UI tick branch at 0x475B90 doesn't look like the known one, skipping!\n");
+		ticks_patched = false;
+	}
+
+	if (!ticks_patched)
+		return;
+	BYTE* draw = (BYTE*)0x00475BA0;
+	if (draw[0] == 0x55 && draw[1] == 0x8B && draw[2] == 0xEC) {
+		patch_jmp(0x00475BA0, (void*)th17_anm_draw_layer);
+	} else {
+		printf("th17 layer draw at 0x475BA0 doesn't look like the known one, skipping!\n");
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Frame interpolation: the stage object's transition state
@@ -1291,6 +1434,8 @@ void th17_install_patches() {
 		BYTE patch[] = { 0x90, 0x90 };
 		patch_bytes(0x0044E633, patch, sizeof(patch));
 	}
+	if (Config::BetterRenderPipeline)
+		th17_install_anm_layer_index();
 	if (Config::Interpolation || Config::InterpolationFPS) {
 		// Take over the object render, only to remember the viewport the scene is drawn with (see
 		// th17_render_hook); the render itself runs exactly the way it always did

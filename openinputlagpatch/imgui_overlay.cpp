@@ -107,6 +107,7 @@ namespace OilpImgui {
 		{ "UseInGameImguiOverlay", "In-game settings", "游戏内设置界面", "ゲーム内設定画面" },
 		{ "ShowPatchAppliedMessage", "Startup notice", "启动提示", "起動時の通知" },
 
+		{ "BetterRenderPipeline", "Better render pipeline", "更好的底层渲染机制", "より良い描画パイプライン" },
 		{ "Interpolation", "Interpolation", "补帧", "フレーム補間" },
 		{ "FixBulletPixelSnapping", "Bullet subpixel alignment", "子弹像素对齐", "弾のサブピクセル整列" },
 		{ "PlayerBody", "Player body", "自机本体", "自機本体" },
@@ -167,6 +168,7 @@ namespace OilpImgui {
 		{ "UseInGameImguiOverlay", "0 turns the in-game settings window off completely.", "关闭后游戏内设置界面完全不可用。", "0 でゲーム内設定画面を完全に無効にします。" },
 		{ "ShowPatchAppliedMessage", "Whether the short notice that the patch is running is shown on startup.", "启动时是否在右下角显示补丁已生效的提示。", "起動時にパッチが動作中であることを右下に表示するかどうか。" },
 
+		{ "BetterRenderPipeline", "Indexes the ANM sprites by layer instead of rebuilding or scanning the whole list for every layer. This removes the th16 crashes caused by deleted sprites left in the draw lists and by freeing a parent before its children, and the extra per-layer scans in th17 and later. Takes effect after a restart.", "按图层为 ANM 精灵建立索引，不再每层重建或扫描整条链表。修复 th16 因已删除的精灵残留在绘制链表中、以及父精灵先于子精灵释放而导致的崩溃，并去掉 th17 及以后每层重复扫描全部精灵的开销。重启后生效。", "ANM スプライトをレイヤーごとに索引し、レイヤーごとのリスト再構築や全走査を行いません。th16 で削除済みスプライトが描画リストに残るクラッシュと、親より先に子を解放してしまうクラッシュを解消し、th17 以降のレイヤーごとの全走査もなくします。再起動後に反映されます。" },
 		{ "Interpolation", "The extra frames are extrapolated, so no render latency is added.", "补帧使用外推法，不增加渲染延迟。", "補間は外挿で行うため描画遅延は増えません。" },
 		{ "FixBulletPixelSnapping", "Keeps the real subpixel position of bullets instead of rounding it to whole pixels.\nThis changes how the original looks even with the interpolation off.", "保留子弹的真实亚像素位置，不再四舍五入到整像素。\n这是更改了原版的特性，即使不开补帧也会有明显区别。", "弾の実際のサブピクセル位置を保持し、整数ピクセルに丸めません。\n補間を切っていても元の見た目から変わります。" },
 		{ "PlayerBody", "Whether the extra frames extrapolate the player's body.", "补帧时是否外推自机本体。", "補間時に自機本体を外挿するかどうか。" },
@@ -940,6 +942,7 @@ namespace OilpImgui {
 		OptionBool("ShowPatchAppliedMessage", &Config::ShowPatchAppliedMessage, L"Imgui", L"ShowPatchAppliedMessage", false);
 
 		ImGui::TextDisabled("[Rendering]");
+		OptionBool("BetterRenderPipeline", &Config::BetterRenderPipeline, L"Rendering", L"BetterRenderPipeline", true);
 		OptionBool("FixBulletPixelSnapping", &Config::FixBulletPixelSnapping, L"Rendering", L"FixBulletPixelSnapping", false);
 		{
 			int form = 3;

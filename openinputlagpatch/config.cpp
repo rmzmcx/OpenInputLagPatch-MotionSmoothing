@@ -38,6 +38,7 @@ BOOL Config::FixBulletPixelSnapping = TRUE;
 BOOL Config::CalcFPS = TRUE;
 int Config::Interpolation = 1;
 UINT Config::InterpolationFPS = 0;
+BOOL Config::BetterRenderPipeline = TRUE;
 BOOL Config::InterpolatePlayerBody = TRUE;
 BOOL Config::InterpolatePlayerShots = TRUE;
 BOOL Config::InterpolateBulletsAndLasers = TRUE;
@@ -75,6 +76,7 @@ static const char default_global_ini[] =
     "Language = 0\r\n"
     "\r\n"
     "[Rendering]\r\n"
+    "BetterRenderPipeline = 1\r\n"
     "FixBulletPixelSnapping = 1\r\n"
     "Interpolation = 1\r\n"
     "    PlayerBody = 1\r\n"
@@ -290,6 +292,7 @@ static void load_config_file(const wchar_t* config_path) {
 	// Interpolation is read as text below, it has more than one form
 	LOAD_SETTING(AlwaysBlt);
 	LOAD_SETTING(GameOverride);
+	LOAD_RENDERING_SETTING(BetterRenderPipeline, "BetterRenderPipeline");
 
 	// The in-game overlay's own section. It sits at the top of the file, and its keys are read as
 	// text where they can be (the hotkeys are written the way they are shown).

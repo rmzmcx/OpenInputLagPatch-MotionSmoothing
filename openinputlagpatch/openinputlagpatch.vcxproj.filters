@@ -188,6 +188,9 @@
     <ClInclude Include="config.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="anm_layer_index.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="default_ini.h">
       <Filter>Header Files</Filter>
     </ClInclude>

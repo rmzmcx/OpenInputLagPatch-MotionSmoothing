@@ -108,6 +108,11 @@ public:
 	static int Interpolation;
 	static UINT InterpolationFPS;
 
+	// Whether the ANM draw lists are indexed by layer instead of being rebuilt or scanned on every
+	// draw. On th16 this also repairs the two linked-list crashes: the layer lists keep deleted VMs
+	// until the next tick, and a parent can be freed before its children in the same tick.
+	static BOOL BetterRenderPipeline;
+
 	// Which parts the interpolation moves in the extra presentations. The master switch above must
 	// also be on; these only choose between the things it can move.
 	static BOOL InterpolatePlayerBody;
