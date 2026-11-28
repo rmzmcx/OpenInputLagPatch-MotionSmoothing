@@ -7,6 +7,42 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-11-29
+
+### Fixed
+
+- **Touhou 6 stops projecting the player and orbs while time is stopped** (`3dbbe03`)
+
+  The game returns from its whole update at the top while time is stopped, but
+  `th6_player_advance()` still read the keys and predicted a movement step, so extra
+  presentations produced a direction-dependent visual drift. It now saves the drawn positions of
+  the player and both orbs and returns before reading input, predicting movement, or applying a
+  measured step. The existing undo path still restores the saved positions after every extra
+  presentation.
+
+- **Touhou 18.5 follows thprac's GameFPS** (`d8c52f2`)
+
+  thprac's th18.5 module points the frame-period operand at `0x475306` at its own `fps_dbl`; the
+  value is `1 / fps` in seconds. The oilp limiter had no external-rate callback for this game and
+  kept waiting for `Config::GameFPS`, so the thprac value had no effect. The adapter now reads the
+  operand, recognises that it no longer points at the original `0x4BC798`, converts the period to
+  frames per second, and exposes it through `Limiter::external_game_fps`. The original `1/60`
+  path is unchanged.
+
+- **Performance readout switching, render-time line, and help markers** (`87c4195`)
+
+  `ShowOverlay` is now read while drawing, and the actual-presentation rate also follows the
+  interpolation state. Turning off the render-time line clears its old text instead of leaving a
+  frozen reading. The D3D8 overlay is created lazily, and D3D9 releases and recreates it around a
+  device reset. The ImGui `(?)` markers, restart notes, and key-field tooltip were adjusted and
+  the three language strings were kept in sync. This change was confirmed in game.
+
+- **The diagnostic key defaults to `I` and only exports while the game is focused** (`7cbb1b2`)
+
+  The diagnostic key now uses `Config::DiagKey` instead of a fixed `U`; the default and reference
+  configuration use `I`. The D3D8 and D3D9 checks now require both the key edge and the game window
+  in the foreground, so a key pressed while the game is unfocused does not update `oilp_diag.txt`.
+
 ## 2026-11-28
 
 ### Added
