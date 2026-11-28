@@ -50,7 +50,8 @@ namespace OilpImgui {
 	struct Strings {
 		const char* keys; const char* info; const char* config;
 		const char* overlay_key; const char* diag_key; const char* language;
-		const char* restart; const char* hint; const char* capture_hint; const char* free_adjust;
+		const char* restart; const char* hint; const char* capture_hint; const char* key_help;
+		const char* free_adjust;
 		const char* info_logic; const char* info_present; const char* info_shown;
 	};
 	static const Strings kStrings[3] = {
@@ -59,6 +60,7 @@ namespace OilpImgui {
 			"打开面板", "导出诊断", "语言", "重启后生效",
 			"OpenInputLagPatch：Ctrl+Shift+O 打开补丁配置",
 			"请按下要使用的按键",
+			"点击蓝色方框以更改按键",
 			"自由调整",
 			"逻辑帧率", "呈现帧率", "实际呈现",
 		},
@@ -67,6 +69,7 @@ namespace OilpImgui {
 			"Overlay key", "Diag key", "Language", "restart to apply",
 			"OpenInputLagPatch: Ctrl+Shift+O to open the patch settings",
 			"Press the keys to use",
+			"Click the blue box to change the key",
 			"Free adjust",
 			"Logic frame rate", "Presentation rate", "Presented",
 		},
@@ -75,6 +78,7 @@ namespace OilpImgui {
 			"オーバーレイキー", "診断出力", "言語", "再起動後に反映",
 			"OpenInputLagPatch：Ctrl+Shift+O で設定を開く",
 			"使用するキーを押してください",
+			"青いボックスをクリックしてキーを変更",
 			"自由調整",
 			"論理フレームレート", "提示フレームレート", "実際の提示",
 		},
@@ -89,7 +93,7 @@ namespace OilpImgui {
 		return {
 			T("tab.keys"), T("tab.info"), T("tab.config"),
 			T("keys.overlay"), T("keys.diag"), T("keys.language"), T("keys.restart"),
-			T("hint.startup"), T("keys.capture_hint"), T("label.free_adjust"),
+			T("hint.startup"), T("keys.capture_hint"), T("keys.key_help"), T("label.free_adjust"),
 			T("info.logic"), T("info.present"), T("info.shown"),
 		};
 	}
@@ -180,6 +184,7 @@ namespace OilpImgui {
 		{ "ReplaySkipFPS", "The frame rate used while a replay is fast-forwarded, held with the shot or dialog-skip key.", "replay 快进时使用的帧率，使用射击键或跳过对话键。", "リプレイ早送り中のフレームレート。ショットキーまたは会話スキップキーで行います。" },
 		{ "ReplaySlowFPS", "The frame rate used while a replay is slowed down, held with the focus key.", "replay 慢放时使用的帧率，使用低速移动按键。", "リプレイスロー再生中のフレームレート。低速移動キーで行います。" },
 		{ "BltPrepareTime", "How much of the frame is left for the present. Tuned with the render time readout (ShowOverlay = 2).", "为呈现预留的时间，配合渲染耗时显示（ShowOverlay = 2）调整。", "描画に残す時間。描画時間表示（ShowOverlay = 2）を見ながら調整します。" },
+		{ "ShowOverlay", "\"Actual interpolated presentation rate\" is only shown when interpolation was enabled when the game started.", "“补帧实际呈现帧率”仅在启动游戏时补帧功能为开启状态时显示", "「補間の実際の提示フレームレート」はゲーム起動時に補間が有効だった場合にのみ表示されます。" },
 		{ "Sleep", "The high-precision wait spins without pause.\nThe other uses vpatch's own wait mechanism, which uses less CPU but is more likely to drop frames on some machines.", "高精度等待为不间断自旋；\n另一个是使用 vpatch 自身的等待机制，CPU 占用更低，但部分电脑上可能更容易跳帧。", "高精度待機は途切れずにスピンします。\nもう一方は vpatch 自身の待機機構を使うため CPU 負荷は低くなりますが、一部の環境ではフレーム落ちしやすくなります。" },
 		{ "D3D9Ex", "Creates the device as D3D9Ex, which allows the frame queue and GPU priority tweaks under the BitBlt presentation model to cut latency.", "以 D3D9Ex 创建设备，在 BitBlt 显示模型下可调整帧队列与 GPU 优先级以降低延迟。", "D3D9Ex としてデバイスを作成します。BitBlt 表示モデルではフレームキューと GPU 優先度を調整でき、遅延を抑えられます。" },
 		{ "FullscreenRefreshRate", "0 keeps the display's own rate, 1 forces 60hz, 2 picks the highest multiple of 60 the display offers at that resolution.", "显示器刷新率保持原样；60Hz 强制 60；60 的倍数取该分辨率下支持的最高 60 倍数。", "0 はディスプレイの設定のまま。1 は 60Hz 固定。2 はその解像度で選べる 60 の倍数の最大値。" },
@@ -262,8 +267,13 @@ namespace OilpImgui {
 		UiText::Register("keys.diag", kStrings[0].diag_key, kStrings[1].diag_key, kStrings[2].diag_key);
 		UiText::Register("keys.language", kStrings[0].language, kStrings[1].language, kStrings[2].language);
 		UiText::Register("keys.restart", kStrings[0].restart, kStrings[1].restart, kStrings[2].restart);
+		UiText::Register("keys.interpolation_restart",
+			"当启动游戏时没有启用时需重启后生效",
+			"Restart required if it was off when the game started",
+			"ゲーム起動時に無効だった場合は再起動後に反映");
 		UiText::Register("hint.startup", kStrings[0].hint, kStrings[1].hint, kStrings[2].hint);
 		UiText::Register("keys.capture_hint", kStrings[0].capture_hint, kStrings[1].capture_hint, kStrings[2].capture_hint);
+		UiText::Register("keys.key_help", kStrings[0].key_help, kStrings[1].key_help, kStrings[2].key_help);
 		UiText::Register("label.free_adjust", kStrings[0].free_adjust, kStrings[1].free_adjust, kStrings[2].free_adjust);
 		UiText::Register("info.logic", kStrings[0].info_logic, kStrings[1].info_logic, kStrings[2].info_logic);
 		UiText::Register("info.present", kStrings[0].info_present, kStrings[1].info_present, kStrings[2].info_present);
@@ -762,8 +772,11 @@ namespace OilpImgui {
 	}
 
 	static bool OptionChoice(const char* label, int* value, const wchar_t* section, const wchar_t* key,
-		const char* const (*choices)[3], int count) {
+		const char* const (*choices)[3], int count, bool restart_after_label = false) {
 		ImGui::TextUnformatted(OptionDisplayName(label));
+		if (restart_after_label)
+			RestartMarker(true);
+		HelpMarker(label);
 		bool changed = false;
 		const int column = Config::Language == 0 ? 1 : Config::Language == 1 ? 0 : 2;
 		for (int i = 0; i < count; ++i) {
@@ -782,7 +795,6 @@ namespace OilpImgui {
 				changed = true;
 			}
 		}
-		HelpMarker(label);
 		return changed;
 	}
 
@@ -885,7 +897,7 @@ namespace OilpImgui {
 			ImGui::SameLine();
 			ImGui::TextDisabled("(?)");
 			if (ImGui::IsItemHovered())
-				ImGui::SetTooltip("Ctrl+Shift+O");
+				ImGui::SetTooltip("%s", S().key_help);
 			if (capturing == 1) {
 				ImGui::SameLine();
 				ImGui::TextDisabled("%s", S().capture_hint);
@@ -943,7 +955,7 @@ namespace OilpImgui {
 
 		ImGui::TextDisabled("[Rendering]");
 		OptionBool("BetterRenderPipeline", &Config::BetterRenderPipeline, L"Rendering", L"BetterRenderPipeline", true);
-		OptionBool("FixBulletPixelSnapping", &Config::FixBulletPixelSnapping, L"Rendering", L"FixBulletPixelSnapping", false);
+		OptionBool("FixBulletPixelSnapping", &Config::FixBulletPixelSnapping, L"Rendering", L"FixBulletPixelSnapping", true);
 		{
 			int form = 3;
 			if (Config::InterpolationFPS > 0)
@@ -956,6 +968,9 @@ namespace OilpImgui {
 				form = 2;
 
 			ImGui::TextUnformatted(OptionDisplayName("Interpolation"));
+			ImGui::SameLine();
+			ImGui::TextDisabled("(%s)", T("keys.interpolation_restart"));
+			HelpMarker("Interpolation");
 			const int column = Config::Language == 0 ? 1 : Config::Language == 1 ? 0 : 2;
 			for (int i = 0; i < 5; ++i) {
 				if (i != 0)
@@ -1001,7 +1016,6 @@ namespace OilpImgui {
 					SaveString(L"Rendering", L"Interpolation", text);
 				}
 			}
-			HelpMarker("Interpolation");
 			if (form == 3) {
 				ImGui::SetNextItemWidth(160.0f);
 				if (ImGui::InputInt("##per_frame", &Config::Interpolation, 1, 10, ImGuiInputTextFlags_EnterReturnsTrue)) {
@@ -1093,7 +1107,7 @@ namespace OilpImgui {
 		OptionBool("AlwaysOnTop", &Config::WindowAlwaysOnTop, L"Window", L"AlwaysOnTop", true);
 		{
 			int cover = Config::WindowCoverTaskbar;
-			if (OptionChoice("CoverTaskbar", &cover, L"Window", L"CoverTaskbar", kTaskbarChoices, 3))
+			if (OptionChoice("CoverTaskbar", &cover, L"Window", L"CoverTaskbar", kTaskbarChoices, 3, true))
 				Config::WindowCoverTaskbar = cover;
 		}
 

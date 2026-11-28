@@ -469,6 +469,14 @@ namespace {
 	// there is none, so those draw it with their D3D8 device instead, right where the game's own
 	// frame ends - which is also where the frame interpolation's extra presentations need it.
 	void draw_overlay() {
+		// A D3D8 game that starts with the readout off has no overlay object yet. Create it on
+		// the first frame that asks for one, so enabling the setting in-game does not need a
+		// restart.
+		if (D3D8Overlay::Instance == nullptr && Config::ShowOverlay &&
+			!d3d9_overlay_available() && d3d8_device != nullptr) {
+			D3D8Overlay::Instance = new D3D8Overlay(
+				d3d8_device, present_info.width, present_info.height);
+		}
 		if (D3D8Overlay::Instance)
 			D3D8Overlay::Instance->Draw();
 	}
@@ -571,7 +579,7 @@ namespace {
 		// reason). Leaving them around makes the game quit when alt-tabbing back into an
 		// exclusive fullscreen game, since it treats a failed Reset as a fatal error.
 		// The D3D9 overlay is released before the reset for the same reason.
-		bool recreate_overlay = Config::ShowOverlay && !d3d9_overlay_available();
+		bool recreate_overlay = D3D8Overlay::Instance != nullptr;
 		if (recreate_overlay) {
 			delete D3D8Overlay::Instance;
 			D3D8Overlay::Instance = nullptr;
@@ -594,7 +602,7 @@ namespace {
 			if (device_reset_callback != nullptr)
 				device_reset_callback(device, caller);
 
-			if (recreate_overlay)
+			if (Config::ShowOverlay && !d3d9_overlay_available())
 				D3D8Overlay::Instance = new D3D8Overlay(device, present_params->BackBufferWidth, present_params->BackBufferHeight);
 		}
 

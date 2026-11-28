@@ -8,7 +8,6 @@
 #include "patch_util.h"
 #include "limiter.h"
 #include "d3d8_hook.h"
-#include "overlay.h"
 #include "tool_state.h"
 #include "window_mode.h"
 #include "config.h"
@@ -1463,10 +1462,8 @@ static void th95_install_interpolation() {
         }
     }
 
-    overlay_show_present_rate(true);
-
     // The actual presentation rate is counted by the D3D8 Present path. ShowOverlay still decides
-    // whether the overlay exists; this only enables the rate line when the overlay is drawn.
+    // which readouts are shown (see overlay.h).
     printf("Frame interpolation: th95 enemy bullets and lasers installed (setting %d)\n",
            Config::Interpolation);
 }

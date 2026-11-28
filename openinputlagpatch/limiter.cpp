@@ -116,15 +116,6 @@ void Limiter::Initialize(ReplayCallback callback) {
 	frame_start.QuadPart = 0;
 	frame_end.QuadPart = 0;
 
-	// Which of the overlay's two readouts are shown is a setting of its own (see Config::ShowOverlay),
-	// and the rate one only means anything while the frames are actually being presented more than
-	// once per game frame: with the interpolation off the readout would just be the game's own frame
-	// rate, so it stays off whatever the setting says. (The presentation counting itself lives in the
-	// D3D8 and D3D9 hooks, which see every present.) Set here because this is the one place every game
-	// goes through, and it happens before any overlay is created.
-	overlay_show_present_rate((Config::ShowOverlay & 1) != 0 &&
-	                          (Config::Interpolation != 0 || Config::InterpolationFPS != 0));
-
 	initialized = true;
 }
 

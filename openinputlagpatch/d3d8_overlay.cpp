@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "common.h"
+#include "config.h"
 #include "overlay_font.h"
 #include "overlay.h"
 #include "d3d8_overlay.h"
@@ -292,6 +293,12 @@ int D3D8Overlay::UpdateBuffers(char* text, D3DCOLOR color, float x_offset) {
 }
 
 void D3D8Overlay::Draw() {
+    // Keep the object alive while the setting is off so it can be enabled from the settings panel.
+    if (Config::ShowOverlay == 0) {
+        text_buffer[0] = '\0';
+        return;
+    }
+
     // D3D8 state blocks restore the pipeline state, but not the viewport.
     D3DVIEWPORT8 original_viewport = {};
     const bool restore_viewport =
@@ -316,6 +323,10 @@ void D3D8Overlay::Draw() {
     d3d8_device->SetVertexShader(D3DFVF_CUSTOMVERTEX);
     d3d8_device->SetTexture(0, d3d8_font_tex);
 
+    // The render-time line is only shown while the second bit of ShowOverlay is set. Clear the old
+    // line on the frame it is switched off so it cannot keep drawing a stale value.
+    if ((Config::ShowOverlay & 2) == 0)
+        text_buffer[0] = '\0';
     // An empty text buffer still has the background quad in UpdateBuffers. Draw it only when there
     // is text, otherwise the present-rate-only mode leaves a small black block in the corner.
     if (text_buffer[0] != '\0') {

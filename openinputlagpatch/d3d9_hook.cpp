@@ -478,7 +478,7 @@ HRESULT __stdcall Reset_hook(IDirect3DDevice9* self, D3DPRESENT_PARAMETERS* pPre
 
 	HRESULT ret;
 
-	if (Config::ShowOverlay && D3D9Overlay::Instance) {
+	if (D3D9Overlay::Instance) {
 		delete D3D9Overlay::Instance;
 		// Null it out so the EndScene hook can't draw with a destroyed overlay if the reset
 		// below fails (and so it isn't recreated with stale sizes if it succeeds)
@@ -534,7 +534,7 @@ HRESULT __stdcall Reset_hook(IDirect3DDevice9* self, D3DPRESENT_PARAMETERS* pPre
 		);
 	}
 
-	if (Config::ShowOverlay && SUCCEEDED(ret)) {
+	if (SUCCEEDED(ret)) {
 		D3D9Overlay::Instance = new D3D9Overlay(d3d9_device, pPresentationParameters->BackBufferWidth, pPresentationParameters->BackBufferHeight);
 	}
 
