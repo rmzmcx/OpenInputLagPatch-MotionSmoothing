@@ -14,6 +14,26 @@
 
 using namespace Touhou185;
 
+// thprac's th18.5 module does not call OILPInit. It changes the operand at 0x475306,
+// which originally points at qword_4BC798 (1/60), to point at its own frame period.
+// The limiter still does the waiting, so follow that value while oilp is active.
+static const DWORD th185_default_frame_period_operand = 0x004BC798;
+
+static UINT th185_external_game_fps() {
+	const DWORD operand = *(const DWORD*)0x00475306;
+	if (operand == th185_default_frame_period_operand)
+		return 0;
+
+	const double period = *(const double*)operand;
+	if (period <= 0.0 || period >= 1.0)
+		return 0;
+
+	const double rate = 1.0 / period;
+	if (rate < 1.0 || rate > 10000.0)
+		return 0;
+	return (UINT)(rate + 0.5);
+}
+
 int __fastcall th185_window_update_hook(void* self) {
 	Limiter::Tick();
 	return CWindowManager__UpdateFast(self);
@@ -1104,6 +1124,8 @@ static void th185_install_bullet_pixel_snapping() {
 }
 
 void th185_install_patches() {
+	Limiter::external_game_fps = th185_external_game_fps;
+
 	{
 		BYTE patch[] = { 0xEB, 0x42 };
 		patch_bytes(0x004752DE, patch, sizeof(patch));
