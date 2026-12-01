@@ -41,6 +41,14 @@ static auto th95_flush_vertex_buffer = (void(__fastcall*)(void*))0x0043F2F0;
 static auto th95_disable_fog = (int(__fastcall*)(void*))0x00425520;
 static auto th95_run_draw_chain = (int(__fastcall*)(void*))0x00418DA0;
 static auto th95_game_present = (int(__cdecl*)())0x00420920;
+static auto th95_fps_update = (void(__thiscall*)(void*))0x00424720;
+static bool th95_in_extra_draw;
+
+static void __fastcall th95_fps_update_gate(void* self) {
+    if (th95_in_extra_draw)
+        return;
+    th95_fps_update(self);
+}
 
 // ---------------------------------------------------------------------------
 // Frame skeleton and the presentation boundary
@@ -351,11 +359,8 @@ static void th95_fps_state_restore(const Th95FpsState* state) {
     *(int*)0x004B1FEC = state->text_colour;
 }
 
-static Th95FpsState th95_scene_fps;
-
 static void th95_capture_game_draw_state() {
     th95_capture_scene_state(&th95_scene);
-    th95_fps_state_save(&th95_scene_fps);
     th95_bullets_measure();
     th95_lasers_measure();
     th95_player_measure();
@@ -624,7 +629,7 @@ static bool th95_extra_draw_pass(float t) {
     Th95FpsState live_fps;
     th95_fps_state_save(&live_fps);
     th95_restore_scene_state(&th95_scene);
-    th95_fps_state_restore(&th95_scene_fps);
+    th95_fps_state_restore(&live_fps);
 
     device->BeginScene();
     th95_reset_vertex_buffer(anm);
@@ -648,7 +653,9 @@ static bool th95_extra_draw_pass(float t) {
         th95_lasers_advance(t);
     }
 
+    th95_in_extra_draw = true;
     th95_run_draw_chain(th95_chain);
+    th95_in_extra_draw = false;
 
     if (interpolatePlayerBody)
         th95_player_undo();
@@ -1459,6 +1466,15 @@ static void th95_install_interpolation() {
             patch_call(0x004208FF, th95_present_hook);
         } else {
             printf("th95 present call at 0x4208FF doesn't look like a known one, skipping!\n");
+        }
+    }
+    {
+        BYTE* site = (BYTE*)0x0042379E;
+        if (site[0] == 0xE8 &&
+            *(DWORD*)(site + 1) == 0x00424720 - (0x0042379E + 5)) {
+            patch_call(0x0042379E, th95_fps_update_gate);
+        } else {
+            printf("th95 FPS update call at 0x42379E doesn't look like a known one, skipping!\n");
         }
     }
 
