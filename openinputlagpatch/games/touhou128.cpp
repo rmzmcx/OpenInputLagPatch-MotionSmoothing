@@ -123,8 +123,17 @@ void th128_install_patches() {
 		th128_install_bullet_pixel_snapping();
 }
 
+// PauseInf stays allocated for the game's lifetime; its state at +4 is zero while the pause
+// screen is closed and sub_436740 opens it when the game's pause key is pressed.
+static bool th128_paused() {
+	unsigned char* pause = *(unsigned char**)0x004B8A7C;
+	return pause != nullptr && *(int*)(pause + 4) != 0;
+}
+
 FPSTarget th128_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th128_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004DAFF8;
 		if (input & InputState::Focus)

@@ -2009,6 +2009,8 @@ static void th7_install_interpolation() {
 
 FPSTarget th7_replay_callback() {
     if (CEngine::Instance->state == 2 && ((CGame::Instance->flags >> 3) & 1) != 0) {
+        if ((CGame::Instance->flags & 4) == 0)
+            return FPSTarget::Game;
         auto input = get_input();
         if (input & InputState::Focus)
             return FPSTarget::ReplaySlow;

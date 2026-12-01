@@ -151,6 +151,13 @@ static bool th15_bullets_held() {
 	return ((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0;
 }
 
+// The stage raises bit 4 while its pause menu is up.
+static bool th15_paused() {
+	void* stage = *th15_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th15_pause_flags) & 0x10) != 0;
+}
+
 // How much of a frame's movement a bullet in this state gets. A bullet that is in play moves a
 // whole step, one that is still waiting for its sub-pattern to start moves half of one (0x419390),
 // and one that is in neither state doesn't move at all. 0x200 on a bullet holds it - the game
@@ -1267,6 +1274,8 @@ void th15_install_patches() {
 
 FPSTarget th15_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th15_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004E6D10;
 		if (input & InputState::Focus)

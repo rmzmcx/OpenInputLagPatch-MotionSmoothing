@@ -407,6 +407,13 @@ static bool th13_bullets_held() {
 	return ((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0;
 }
 
+// The stage raises bit 4 while its pause menu is up.
+static bool th13_paused() {
+	void* stage = *th13_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th13_pause_flags) & 0x10) != 0;
+}
+
 // How much of a frame's movement a bullet in this state gets (0x40DB10)
 static float th13_bullet_step_factor(unsigned short state) {
 	switch (state) {
@@ -1253,6 +1260,8 @@ void th13_install_patches() {
 
 FPSTarget th13_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th13_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004E49F0;
 		if (input & InputState::Focus)

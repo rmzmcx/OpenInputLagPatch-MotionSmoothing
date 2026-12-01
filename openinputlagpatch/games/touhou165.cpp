@@ -121,8 +121,16 @@ int __fastcall th165_window_update_hook(void* self) {
 	return CWindowManager__UpdateFast(self);
 }
 
+// sub_43B680 runs the pause menu whenever the game thread's +0x2C8 state is nonzero.
+static bool th165_paused() {
+	unsigned char* game = *(unsigned char**)0x004B564C;
+	return game != nullptr && *(int*)(game + 0x2C8) != 0;
+}
+
 FPSTarget th165_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th165_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004B0FF0;
 		if (input & InputState::Focus)

@@ -521,6 +521,13 @@ static bool th17_bullets_held() {
 	return ((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0 || (flags & 0x400) != 0;
 }
 
+// The stage raises bit 4 while its pause menu is up.
+static bool th17_paused() {
+	void* stage = *th17_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th17_pause_flags) & 0x10) != 0;
+}
+
 // How much of a frame's movement a bullet in this state gets (0x414AE0, the switch on the state at
 // +0xE50). A bullet that is in flight moves a whole step, the ones that are still waiting for
 // their sub-pattern move half of one, and one that is in neither state doesn't move at all.
@@ -1496,6 +1503,8 @@ void th17_install_patches() {
 
 FPSTarget th17_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th17_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004B3230;
 		if (input & InputState::Focus)

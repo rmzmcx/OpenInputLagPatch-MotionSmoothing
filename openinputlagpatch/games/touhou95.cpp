@@ -1575,8 +1575,16 @@ void th95_install_patches() {
         th95_install_bullet_pixel_snapping();
 }
 
+// PauseInf lives for the game's lifetime; +4 is zero while the pause screen is closed.
+static bool th95_paused() {
+    unsigned char* pause = *(unsigned char**)0x004C4E38;
+    return pause != nullptr && *(int*)(pause + 4) != 0;
+}
+
 FPSTarget th95_replay_callback() {
     if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+        if (th95_paused())
+            return FPSTarget::Game;
         // TODO: Reverse engineer this struct instead of being lazy
         auto input = *(DWORD*)0x004BE218;
         if (input & InputState::Focus)

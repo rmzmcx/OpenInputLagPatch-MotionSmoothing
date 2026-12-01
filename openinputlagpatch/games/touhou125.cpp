@@ -249,6 +249,12 @@ static bool th125_objects_held() {
 	return photo_state == 2 || photo_state == 3;
 }
 
+// The scene raises bit 4 while its pause menu is up.
+static bool th125_paused() {
+	void* scene = *(void**)0x004B6898;
+	return scene != nullptr && (*(DWORD*)((char*)scene + 0x60) & 0x10) != 0;
+}
+
 static bool th125_runtime_ready() {
 	if (th125_device() == nullptr ||
 		*th125_text_manager == nullptr ||
@@ -2230,6 +2236,8 @@ void th125_install_patches() {
 
 FPSTarget th125_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th125_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004D8DA0;
 		if (input & InputState::Focus)

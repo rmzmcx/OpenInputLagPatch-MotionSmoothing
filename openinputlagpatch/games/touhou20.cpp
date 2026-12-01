@@ -279,8 +279,13 @@ void th20_install_patches() {
 // object loaded, the other states are the menus, a normal game and so on.
 static const int replay_state = 2;
 
+static bool th20_paused();
+
 FPSTarget th20_replay_callback() {
 	if (*(int*)rebase(0x005C6128) != replay_state || *(DWORD*)rebase(0x005C60FC) == 0)
+		return FPSTarget::Game;
+
+	if (th20_paused())
 		return FPSTarget::Game;
 
 	// While a replay plays back, the input state holds the recorded inputs, which is exactly
@@ -832,6 +837,13 @@ static bool th20_bullets_held() {
 		return false;
 	const unsigned int flags = *(unsigned int*)((char*)thread + th20_thread_flags);
 	return ((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0 || (flags & 0x800) != 0;
+}
+
+// The game thread raises bit 4 when the pause menu opens and clears it when the menu closes.
+static bool th20_paused() {
+	void* thread = *th20_game_thread;
+	return thread != nullptr &&
+		(*(unsigned int*)((char*)thread + th20_thread_flags) & 0x10) != 0;
 }
 
 // The scale a bullet moves by: the one the game copies into its global scale before moving it, or

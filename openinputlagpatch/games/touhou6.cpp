@@ -489,6 +489,8 @@ void th6_install_patches() {
 
 FPSTarget th6_replay_callback() {
     if (CEngine::Instance->state == 2 && CGame::Instance->is_replay) {
+        if (CGame::Instance->pause_state != 0)
+            return FPSTarget::Game;
         auto input = get_input();
         if (input & InputState::Focus)
             return FPSTarget::ReplaySlow;

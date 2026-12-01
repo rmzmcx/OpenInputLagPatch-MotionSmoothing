@@ -508,6 +508,14 @@ static bool th10_held() {
 	return (flags & 2) != 0 && (flags & 0x400) != 0;
 }
 
+// The stage raises bit 4 while its pause menu is up; the pause constructor sets it and the
+// unpause clears it.
+static bool th10_paused() {
+	void* stage = *th10_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th10_pause_flags) & 0x10) != 0;
+}
+
 // How much of a frame's movement a bullet in this state gets (FUN_00406240)
 static float th10_bullet_step_factor(unsigned short state) {
 	switch (state) {
@@ -1847,6 +1855,8 @@ void th10_install_patches() {
 
 FPSTarget th10_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th10_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x00474E30;
 		if (input & InputState::Focus)

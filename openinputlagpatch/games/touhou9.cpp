@@ -377,8 +377,17 @@ int __fastcall th9_window_update_hook(void* self) {
     return CWindowManager__Update(self);
 }
 
+// sub_41AA5F sets CGame+0x13C when its Pause key is pressed, and its update returns early
+// while any of +0x13C..+0x13E is nonzero.
+static bool th9_paused() {
+    const unsigned char* game = (const unsigned char*)CGame::Instance;
+    return game[0x13C] != 0 || game[0x13D] != 0 || game[0x13E] != 0;
+}
+
 FPSTarget th9_replay_callback() {
     if (CGame::Instance->replay && CGame::Instance->replay->is_replay) {
+        if (th9_paused())
+            return FPSTarget::Game;
         auto input = get_input(2);
         if (input & InputState::Focus)
             return FPSTarget::ReplaySlow;

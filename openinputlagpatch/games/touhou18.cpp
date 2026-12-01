@@ -513,6 +513,13 @@ static bool th18_bullets_held() {
 	return *th18_shop_object != nullptr;
 }
 
+// The game thread raises bit 4 while its pause menu is up.
+static bool th18_paused() {
+	void* game = *th18_pause_object;
+	return game != nullptr &&
+		(*(unsigned int*)((char*)game + th18_pause_flags) & 0x10) != 0;
+}
+
 // How much of a frame's movement a bullet in this state gets (FUN_00423E10, the switch on the state
 // at +0xF68). A bullet that is in flight moves a whole step, the ones that are still waiting for
 // their sub-pattern move half of one, and one that is in neither state doesn't move at all.
@@ -1496,6 +1503,8 @@ void th18_install_patches() {
 
 FPSTarget th18_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th18_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004CA210;
 		if (input & InputState::Focus)
