@@ -7,6 +7,40 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-02
+
+### Added
+
+- **`CalcFPS` support for th09 and th09.5** (`474632b`)
+
+  These two games measure their own frame rate over half-second windows and carry the loss into
+  their results and replay processing rate, as th06-th08 do. With `CalcFPS` on, th09 replaces the
+  measurement window at `0x4316C2` with the limiter's measured rate; th095 replaces the rate written
+  at `0x4247A0`, keeping the existing half-second window, lag accounting and FPS text. Both were
+  confirmed in game.
+
+### Fixed
+
+- **th09.5's screen shake is preserved in extra interpolation frames** (`474632b`)
+
+  ScreenInf writes its shake output to `0x4C493C / 0x4C4940`; extra presentations now save and
+  restore these values instead of starting from the cleared state. Confirmed in game.
+
+- **th09 no longer flickers with rueee thprac when interpolation is enabled** (`474632b`)
+
+  rueee thprac's th09 render hook is a five-byte inline hook at `0x42DD51` in the game's frame tail,
+  so the th07/th08 return-site path cannot be used. The patch resolves the source-layout
+  `GameGuiProgress` and `GameGuiRender` symbols, sets progress to 2 and redraws the cached ImGui
+  frame before `EndScene` in each extra presentation. Both `thprac.exe` and `thprac32.dll` layouts
+  are supported. Confirmed in game.
+
+### Unverified
+
+- **th09's screen-shake snapshot has not been tested separately** (`474632b`)
+
+  th09 uses the same snapshot approach as th09.5, but only the code and build have been checked;
+  its shake has not been tested separately in game.
+
 ## 2026-12-01
 
 ### Added
@@ -19,6 +53,13 @@ is also the record of what has actually been verified rather than just what was 
   the panel and live settings such as the bottom-left `ShowOverlay` readout. When a local file
   exists, the panel writes only to it. This also fixes the ImGui style-stack crash when the Config
   tab was opened without a local file.
+
+- **Frame interpolation support for th09** (`e6383d3`)
+
+  Both players, their shots and the straight lasers on both playfields now extrapolate in extra
+  frames. Every extra presentation repeats the complete draw block on menus, loading, pause,
+  gameplay and replays; the D3D8 state block and viewport are saved and restored around it so the
+  overlay does not inherit state left by the game's own Present. Confirmed in game.
 
 ### Fixed
 
@@ -37,6 +78,19 @@ is also the record of what has actually been verified rather than just what was 
   th10-th18, th125 and th20 use their pause flag, th95 and th128 use the `PauseInf` state, and
   th165 uses its game-thread state. th06-th09 keep their existing pause and menu fields. Holding
   either speed key while paused no longer changes the limiter target. Confirmed in the games.
+
+- **The th09 replay pause key is no longer consumed** (`e6383d3`)
+
+  The replay speed callback called `get_input(2)` before the game's own input poll, which consumed
+  the pause key's pressed edge. It now reads the current input state directly without recomputing
+  the edge. Confirmed in game.
+
+- **The FPS text in th09 and th09.5 extra frames no longer fades or jumps** (`e6383d3`)
+
+  th09's FPS function both measures and draws the text, so extras cannot skip it wholesale; the
+  measurement window is held while the text the game frame produced still draws. th095 already
+  separates the measurement from the text, so its extras only skip the measurement and no longer
+  count extra frames as game frames. Both confirmed in game.
 
 ## 2026-11-29
 
