@@ -7,6 +7,26 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-01
+
+### Fixed
+
+- **Touhou 6's main-menu fade no longer speeds up with interpolation** (`7f5cd28`)
+
+  `MainMenu_OnDraw` advances `numFramesSinceActive` while it draws the main menu's dimming
+  rectangle. An extra presentation reruns the whole draw chain, so the counter advanced several
+  times in one game frame and the fade ran visibly fast. Each extra presentation now starts the
+  counter at the value the game's own pass started with, so the extra draws the same opacity, and
+  restores the value that pass ended with afterwards. Confirmed in game.
+
+- **Replay pause menus no longer respond to the fast-forward and slow keys** (`87a1fca`)
+
+  The games used the bullet and interpolation hold predicates as their pause test, but that state
+  does not mean the pause menu is open. Each callback now reads the game's own pause state:
+  th10-th18, th125 and th20 use their pause flag, th95 and th128 use the `PauseInf` state, and
+  th165 uses its game-thread state. th06-th09 keep their existing pause and menu fields. Holding
+  either speed key while paused no longer changes the limiter target. Confirmed in the games.
+
 ## 2026-11-29
 
 ### Fixed
