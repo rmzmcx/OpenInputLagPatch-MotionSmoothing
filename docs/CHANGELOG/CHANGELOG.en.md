@@ -36,6 +36,20 @@ is also the record of what has actually been verified rather than just what was 
 
 ### Unverified
 
+- **th19 v1.10c's `BetterRenderPipeline` no longer depends on interpolation** (`79712bb`)
+
+  `th19_install_anm_layer_index()` used to be installed inside the interpolation branch, so it
+  did nothing when interpolation was off. The index is now installed outside that branch; with
+  interpolation off, `th19_present_poll_hook()` marks the index dirty after each frame's present
+  and the next frame rebuilds it on the first layer draw. Tested without a crash; the rendering
+  result with interpolation off is not yet confirmed.
+
+- **th19 v1.10c's screen shake is preserved in extra interpolation frames** (`79712bb`)
+
+  ScreenInf's linear shake writes the stage camera offset to `0x62C414 / 0x62C418`, which the
+  draw passes copy into the stage object. Extra presentations now save and restore those values.
+  Tested without a crash; the shake's visual result is not yet confirmed.
+
 - **th09's screen-shake snapshot has not been tested separately** (`474632b`)
 
   th09 uses the same snapshot approach as th09.5, but only the code and build have been checked;
