@@ -9,6 +9,17 @@ is also the record of what has actually been verified rather than just what was 
 
 ## 2026-12-01
 
+### Added
+
+- **The ImGui Config tab manages the game-specific configuration file** (`c929f51`)
+
+  The top of the Config tab now shows whether the active file is the game-local ini or the global
+  ini under `%APPDATA%`, with buttons to create or delete the local file. Creating copies the active
+  configuration; deleting removes the local file and reloads the global one. Both actions reload
+  the panel and live settings such as the bottom-left `ShowOverlay` readout. When a local file
+  exists, the panel writes only to it. This also fixes the ImGui style-stack crash when the Config
+  tab was opened without a local file.
+
 ### Fixed
 
 - **Touhou 6's main-menu fade no longer speeds up with interpolation** (`7f5cd28`)
