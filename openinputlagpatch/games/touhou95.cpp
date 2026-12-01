@@ -50,6 +50,27 @@ static void __fastcall th95_fps_update_gate(void* self) {
     th95_fps_update(self);
 }
 
+static void th95_store_measured_fps(unsigned char* window) {
+    *(float*)(window + 0x79C) = Limiter::MeasuredFps();
+}
+
+// 0x4247A0 writes the frame rate the game measured over its 500ms window.
+// Replace that value with the limiter's measured rate; the surrounding lag
+// accounting and the FPS text path stay exactly where the game put them.
+static __declspec(naked) void th95_fps_rate_hook() {
+    __asm {
+        fstp st(0)
+        pushad
+        mov eax, [ebp - 0x14]
+        push eax
+        call th95_store_measured_fps
+        add esp, 4
+        popad
+        mov eax, 004247A6h
+        jmp eax
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Frame skeleton and the presentation boundary
 // ---------------------------------------------------------------------------
@@ -153,6 +174,10 @@ struct Th95SceneState {
     unsigned char anm_draw_cache[0x10];
     unsigned int anm_vertex_buffer_cache;
 
+    // Screen shake output from the ScreenInf effects (436DD0, kinds 1 and 7).
+    float shake_x;
+    float shake_y;
+
     // BackGroundInf is the 0x201C-byte object allocated by 4020C0 at 0x4BDD90. Do not copy the
     // whole object: its head contains the stage-data allocation and layer pointers, and its tail
     // contains Anm resources and chain nodes. Restoring those stale pointers crashes the next stage
@@ -216,6 +241,9 @@ static void th95_capture_scene_state(Th95SceneState* state) {
         state->anm_vertex_buffer_cache =
             *(unsigned int*)((unsigned char*)anm + 0x17C4);
     }
+
+    state->shake_x = *(float*)0x004C493C;
+    state->shake_y = *(float*)0x004C4940;
 
     if (background != nullptr)
     {
@@ -282,6 +310,9 @@ static void th95_restore_scene_state(const Th95SceneState* state) {
             memcpy(vm + 0x30, state->background_vm[i].scale, sizeof(float) * 2);
         }
     }
+
+    *(float*)0x004C493C = state->shake_x;
+    *(float*)0x004C4940 = state->shake_y;
 
     *(void**)(th95_game_window + 0x3C4) = state->view_layer;
     *(unsigned int*)(th95_game_window + 0x3C8) = state->view_layer_index;
@@ -1484,6 +1515,18 @@ static void th95_install_interpolation() {
            Config::Interpolation);
 }
 
+static void th95_install_fps_measurement() {
+    BYTE* site = (BYTE*)0x004247A0;
+    if (site[0] == 0xD9 && site[1] == 0x9A &&
+        site[2] == 0x9C && site[3] == 0x07) {
+        patch_jmp(0x004247A0, th95_fps_rate_hook);
+        BYTE nop = 0x90;
+        patch_bytes(0x004247A5, &nop, sizeof(nop));
+    } else {
+        printf("th095 fps rate store at 0x4247A0 doesn't look like a known one, skipping!\n");
+    }
+}
+
 int __fastcall th95_window_update_hook(void* self) {
     IDirect3DDevice8* device = th95_device();
     if (device != nullptr) {
@@ -1589,6 +1632,8 @@ void th95_install_patches() {
     }
     if (Config::FixBulletPixelSnapping)
         th95_install_bullet_pixel_snapping();
+    if (Config::CalcFPS)
+        th95_install_fps_measurement();
 }
 
 // PauseInf lives for the game's lifetime; +4 is zero while the pause screen is closed.

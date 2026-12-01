@@ -16,7 +16,7 @@ public:
 	// schedule that can drift out of phase with the game's clock.
 	static void TickUntil(double seconds);
 
-	// The frame rate the games that measure their own (Touhou 6, 7 and 8) are told about, for
+	// The frame rate the games that measure their own (Touhou 6 through 9.5) are told about, for
 	// Config::CalcFPS (see the comment on it): those games add one to a counter every frame and work
 	// their frame rate out of it over half second windows, and that reading is the "processing rate"
 	// their results screen shows and a replay records. With CalcFPS on the counter the games add to

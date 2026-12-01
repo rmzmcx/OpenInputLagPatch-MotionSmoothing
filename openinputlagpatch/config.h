@@ -94,7 +94,7 @@ public:
 	static BOOL FixBulletPixelSnapping;
 
 	// Whether the patch should replace the frame rate the game measures for itself, the way vpatch's
-	// CalcFPS=1 does. Touhou 6, 7 and 8 count their own draw passes and work their frame rate out of
+	// CalcFPS=1 does. Touhou 6 through 9.5 count their own draw passes and work their frame rate out of
 	// them over half second windows, and the ratio of that to half a second of frames is the
 	// "processing rate" the results screen shows and a replay records (0.00% is a run that never
 	// fell behind). A window that a load or a scene change lands in reads as a slow one, and the run

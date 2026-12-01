@@ -194,7 +194,7 @@ namespace OilpImgui {
 		{ "FixTH12ScoreDisplay", "Fixes the score display in th12.", "修正 th12 的分数显示。", "th12 のスコア表示を修正します。" },
 		{ "FixPracModeReplayCrash", "Only th12, th13, th14, th15 and th17 have this problem.", "仅风庙城绀天鬼有这个问题。", "この問題が起きるのは th12、th13、th14、th15、th17 のみです。" },
 		{ "FixInputGlitching", "Usually shows up as a stuck key when the picture is switched.", "一般体现在切屏时会卡键。", "画面切り替え時に入力が固着する形で現れます。" },
-		{ "CalcFPS", "Improves the frame rate measurement in th06, th07 and th08. The same feature as vpatch's CalcFPS.", "优化红魔乡、妖妖梦、永夜抄的帧率检测逻辑，和 vpatch 的 CalcFPS 是同一个功能。", "th06、th07、th08 のフレームレート計測を改善します。vpatch の CalcFPS と同じ機能です。" },
+		{ "CalcFPS", "Improves the frame rate measurement in th06 through th09.5. The same feature as vpatch's CalcFPS.", "优化 th06 至 th09.5 的帧率检测逻辑，和 vpatch 的 CalcFPS 是同一个功能。", "th06 から th09.5 のフレームレート計測を改善します。vpatch の CalcFPS と同じ機能です。" },
 		{ "AlwaysBlt", "Lets the window of th06 and th07 keep rendering and presenting while it is inactive, so the picture does not freeze after alt-tabbing.", "让红魔乡和妖妖梦的窗口失去焦点时继续渲染与呈现，避免 Alt+Tab 后画面冻结。", "th06 と th07 のウィンドウが非アクティブでも描画と提示を続け、Alt+Tab 後に画面が固まるのを防ぎます。" },
 		{ "GameOverride", "Usually leave this alone. The numbers each title uses are listed in the README on the GitHub page.", "一般不要乱动！具体哪些数字对应哪些作品可以在 GitHub 界面上的 README 看。", "通常は変更しないでください。各作品に対応する数値は GitHub の README に記載されています。" },
 

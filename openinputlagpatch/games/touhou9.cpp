@@ -22,6 +22,7 @@ static unsigned int th9_diag_last_extras;
 static unsigned int th9_d3d_state_failures;
 static bool th9_drew_frame;
 static bool th9_interpolation_installed;
+static bool th9_in_extra_draw;
 
 int __fastcall th9_render_hook(void* chain);
 char th9_present_hook();
@@ -97,6 +98,8 @@ struct Th9AnmState {
     unsigned int vertex_count;
     unsigned int vertex_pointer1;
     unsigned int vertex_pointer2;
+    float shake_x;
+    float shake_y;
 };
 
 struct Th9FpsState {
@@ -115,6 +118,9 @@ struct Th9FpsState {
 };
 
 struct Th9DrawState {
+    // The three per-field shake offsets live at 0x4B3260 + side * 0xF0, inside the
+    // engine object this block already covers. AnmManager's global shake offset is
+    // outside that object and is stored in Th9AnmState.
     unsigned char engine[th9_engine_size];
     unsigned char effects[th9_effect_vm_count * th9_effect_vm_size];
     unsigned char text[th9_text_manager_size];
@@ -185,6 +191,8 @@ static void th9_snapshot_save(Th9DrawState* state) {
         state->anm.vertex_count = *(unsigned int*)(anm + th9_anm_vertex_count);
         state->anm.vertex_pointer1 = *(unsigned int*)(anm + th9_anm_vertex_pointer1);
         state->anm.vertex_pointer2 = *(unsigned int*)(anm + th9_anm_vertex_pointer2);
+        state->anm.shake_x = *(float*)(anm + 0x1C);
+        state->anm.shake_y = *(float*)(anm + 0x20);
     } else {
         memset(&state->anm, 0, sizeof(state->anm));
     }
@@ -214,6 +222,8 @@ static void th9_snapshot_restore(const Th9DrawState* state) {
         *(unsigned int*)(anm + th9_anm_vertex_count) = state->anm.vertex_count;
         *(unsigned int*)(anm + th9_anm_vertex_pointer1) = state->anm.vertex_pointer1;
         *(unsigned int*)(anm + th9_anm_vertex_pointer2) = state->anm.vertex_pointer2;
+        *(float*)(anm + 0x1C) = state->anm.shake_x;
+        *(float*)(anm + 0x20) = state->anm.shake_y;
     }
 
     th9_fps_state_restore(&state->fps);
@@ -608,6 +618,106 @@ static void th9_fps_window_hold() {
     }
 }
 
+static unsigned int th9_fps_next_update;
+
+static bool th9_fps_measurement_due() {
+    // Extra draws already hold the measurement window; they must still reach the
+    // FPS text path, but must not consume the next game-frame measurement.
+    if (th9_in_extra_draw)
+        return false;
+
+    const unsigned int now = timeGetTime();
+    if (th9_fps_next_update != 0 && now - th9_fps_next_update < 500)
+        return false;
+    th9_fps_next_update = now + 500;
+    return true;
+}
+
+static float th9_measured_fps() {
+    *(unsigned int*)0x004B42CC = 0;
+    return Limiter::MeasuredFps();
+}
+
+// 0x4316C2 starts the game's 500ms frame-rate window. vpatch replaces that
+// instruction and enters its own timing stub; this does the same with the rate
+// the limiter measured. The false branch still reaches 0x4318E5, which draws
+// the FPS text from the live buffer.
+static __declspec(naked) void th9_fps_hook() {
+    __asm {
+        call th9_fps_measurement_due
+        test al, al
+        jz skip
+        call th9_measured_fps
+        sub esp, 8
+        fst dword ptr [ebp - 4]
+        mov eax, 00431805h
+        jmp eax
+    skip:
+        mov eax, 004318E5h
+        jmp eax
+    }
+}
+
+static int* th9_thprac_progress;
+static void* th9_thprac_render;
+static DWORD th9_thprac_next_lookup;
+static bool th9_thprac_unsupported;
+static bool th9_thprac_frame_ready;
+
+static bool th9_resolve_thprac() {
+    if (th9_thprac_progress != nullptr)
+        return true;
+    if (th9_thprac_unsupported)
+        return false;
+
+    const DWORD now = GetTickCount();
+    if (th9_thprac_next_lookup != 0 && (LONG)(now - th9_thprac_next_lookup) < 0)
+        return false;
+    th9_thprac_next_lookup = now + 1000;
+
+    unsigned char* base = (unsigned char*)ToolState::ModuleBase();
+    if (base == nullptr)
+        return false;
+
+    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
+        th9_thprac_unsupported = true;
+        return false;
+    }
+    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) {
+        th9_thprac_unsupported = true;
+        return false;
+    }
+
+    // The two layouts are the rueee thprac.exe and the twc thprac32.dll built from the same
+    // source. Their GameGuiProgress / GameGuiRender offsets are PDB symbols, not disassembly.
+    switch (nt->OptionalHeader.SizeOfImage) {
+    case 0x2B0000:
+        th9_thprac_progress = (int*)(base + 0x284C48);
+        th9_thprac_render = base + 0x067FA0;
+        break;
+    case 0x4CF000:
+        th9_thprac_progress = (int*)(base + 0x395728);
+        th9_thprac_render = base + 0x075290;
+        break;
+    default:
+        th9_thprac_unsupported = true;
+        printf("th09 thprac build is not a supported thprac.exe or thprac32.dll; overlay redraw is left alone\n");
+        return false;
+    }
+    return true;
+}
+
+static void th9_draw_thprac_overlay() {
+    if (!th9_thprac_frame_ready || !th9_resolve_thprac())
+        return;
+
+    // GameGuiRender only draws when GameGuiProgress is 2, and clears it afterwards.
+    *th9_thprac_progress = 2;
+    ((void(__cdecl*)(int))th9_thprac_render)(0);
+}
+
 static bool th9_draw_state_is_current() {
     for (int side = 0; side < 2; side++) {
         unsigned char* background = th9_bgscroll(side);
@@ -652,13 +762,17 @@ static bool th9_extra_draw_pass(float t) {
     ToolState::ReadyToDraw();
 
     th9_advance_objects(t);
+    th9_in_extra_draw = true;
     th9_run_draw_chain((void*)0x004ACFC8);
+    th9_in_extra_draw = false;
     th9_undo_objects();
 
     th9_flush_vertex_buffer(anm);
     device->SetTexture(0, nullptr);
     if (Config::THPGuiUpdateFunc != nullptr)
         Config::THPGuiUpdateFunc();
+    else
+        th9_draw_thprac_overlay();
     device->EndScene();
 
     th9_d3d_state_restore(device, &d3d_state);
@@ -952,6 +1066,8 @@ static void th9_install_bullet_pixel_snapping() {
 }
 
 int __fastcall th9_render_hook(void* chain) {
+    if (th9_resolve_thprac())
+        th9_thprac_frame_ready = *th9_thprac_progress == 2;
     if (!th9_drew_frame)
         th9_snapshot_save(&th9_draw_state);
     const int result = th9_run_draw_chain(chain);
@@ -1035,6 +1151,18 @@ static void th9_install_interpolation() {
     }
 }
 
+static void th9_install_fps_measurement() {
+    BYTE* site = (BYTE*)0x004316C2;
+    if (site[0] == 0x8B && site[1] == 0x0D &&
+        *(DWORD*)(site + 2) == 0x004B42CC) {
+        patch_jmp(0x004316C2, th9_fps_hook);
+        BYTE nop = 0x90;
+        patch_bytes(0x004316C7, &nop, sizeof(nop));
+    } else {
+        printf("th09 fps measurement at 0x4316C2 doesn't look like a known one, skipping!\n");
+    }
+}
+
 void th9_install_patches() {
     {
         // Leave the loop as soon as the frame is due: the game's own wait loop runs at
@@ -1056,6 +1184,8 @@ void th9_install_patches() {
         // window manager in ecx (offset hWnd, 0x4B30B0) - the same shape the hook takes.
         patch_call(0x0042E6A6, th9_window_update_hook);
     }
+    if (Config::CalcFPS)
+        th9_install_fps_measurement();
     if (Config::Interpolation != 0 || Config::InterpolationFPS != 0)
         th9_install_interpolation();
 }
