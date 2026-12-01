@@ -8,6 +8,7 @@
 #include "limiter.h"
 #include "d3d9_hook.h"
 #include "config.h"
+#include "extra_state.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "player_interpolation.h"
@@ -1516,6 +1517,11 @@ static IDirect3DDevice9* th19_device() {
 	return device;
 }
 
+// ScreenInf's linear-shake update writes the stage camera offset to these two floats. The game's
+// own draw passes copy them into the stage object, so an extra presentation must not start from a
+// value left by a previous pass.
+static ExtraFloatState th19_shake = { (float*)rebase(0x0062C414), 2 };
+
 // ---------------------------------------------------------------------------
 // The ANM layer index
 // ---------------------------------------------------------------------------
@@ -1653,6 +1659,7 @@ static void th19_render_hook() {
 	// what it holds once that pass has run - the extra presentations put the first back and have to
 	// come out at the second (see th19_text_record_count above)
 	th19_text_records_save();
+	extra_float_state_save(&th19_shake);
 	th19_anm_mark_layers_dirty();
 	th19_render_objects();
 	th19_text_records_after = th19_text_count();
@@ -1854,7 +1861,9 @@ static void th19_extra_presentation(float t) {
 	// afterwards so an extra pass cannot move the transition a second or third time
 	th19_stage_save();
 	th19_in_extra = true;
+	extra_float_state_begin(&th19_shake);
 	th19_render_objects();
+	extra_float_state_end(&th19_shake);
 	th19_player_check_draw_cache();
 	th19_in_extra = false;
 	th19_stage_restore();
@@ -2030,6 +2039,11 @@ static HRESULT th19_present_hook() {
 // at the target again and stays at that rate after it is lowered - a present is reached once per
 // frame whatever the pacing does. Nothing of the interpolation runs here.
 static HRESULT th19_present_poll_hook() {
+	// The layer index is rebuilt from the lists before the first layer of a frame. With the
+	// interpolation off there is no render hook to mark it dirty, so the present at the end of the
+	// frame does it for the next one.
+	if (Config::BetterRenderPipeline)
+		th19_anm_mark_layers_dirty();
 	Limiter::PollTargetFPS();
 	return d3d9_present_frame(th19_device());
 }
@@ -2179,9 +2193,9 @@ void th19_install_patches() {
 		BYTE patch[] = { 0x90 };
 		patch_bytes(rebase(0x004B71A7), patch, sizeof(patch));
 	}
+	if (Config::BetterRenderPipeline)
+		th19_install_anm_layer_index();
 	if (Config::Interpolation || Config::InterpolationFPS) {
-		if (Config::BetterRenderPipeline)
-			th19_install_anm_layer_index();
 		// Take over the object render, only to remember what the scene is drawn with (see
 		// th19_render_hook); the render itself runs exactly the way it always did
 		static const DWORD render_calls[] = { 0x004B5E32, 0x004B6189, 0x004B65E5, 0x004B76EB };
