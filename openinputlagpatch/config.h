@@ -19,6 +19,16 @@ enum SleepType {
 class Config {
 public:
 	static bool Load();
+	static bool Reload();
+
+	// The game folder's ini overrides the global one when it exists. The overlay writes back to
+	// the file the patch loaded last, and these helpers use the same paths as Load().
+	static bool GlobalConfigPath(wchar_t* path, size_t path_count);
+	static bool LocalConfigPath(wchar_t* path, size_t path_count);
+	static bool HasLocalConfig();
+	static bool ActiveConfigPath(wchar_t* path, size_t path_count);
+	static bool CreateLocalConfig();
+	static bool DeleteLocalConfig();
 
 	static int GameFPS;
 	static BOOL ReplaySpeedControl;

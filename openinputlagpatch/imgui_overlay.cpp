@@ -1,6 +1,4 @@
 #include <Windows.h>
-#include <shlobj.h>
-#include <shlwapi.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -279,6 +277,11 @@ namespace OilpImgui {
 		UiText::Register("info.present", kStrings[0].info_present, kStrings[1].info_present, kStrings[2].info_present);
 		UiText::Register("info.shown", kStrings[0].info_shown, kStrings[1].info_shown, kStrings[2].info_shown);
 		UiText::Register("button.apply", "应用", "Apply", "適用");
+		UiText::Register("config.source", "当前配置文件", "Active config file", "使用中の設定ファイル");
+		UiText::Register("config.local", "游戏独立配置文件", "Game-specific config", "ゲーム専用設定");
+		UiText::Register("config.global", "全局配置文件", "Global config", "グローバル設定");
+		UiText::Register("config.create_local", "创建游戏独立配置文件", "Create game-specific config", "ゲーム専用設定を作成");
+		UiText::Register("config.delete_local", "删除游戏独立配置文件", "Delete game-specific config", "ゲーム専用設定を削除");
 
 		for (const OptionName& name : kOptionName) {
 			char id[192] = {};
@@ -450,21 +453,6 @@ namespace OilpImgui {
 		open = !open;
 	}
 
-	static bool GlobalIniPath(wchar_t* path) {
-		wchar_t appdata[MAX_PATH] = {};
-		if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, appdata)))
-			return false;
-		wchar_t directory[MAX_PATH] = {};
-		wcscpy_s(directory, appdata);
-		PathAppendW(directory, L"ShanghaiAlice");
-		CreateDirectoryW(directory, nullptr);
-		PathAppendW(directory, L"oilp_custom");
-		CreateDirectoryW(directory, nullptr);
-		wcscpy_s(path, MAX_PATH, directory);
-		PathAppendW(path, L"openinputlagpatch.ini");
-		return true;
-	}
-
 	template <typename Char>
 	static std::basic_string<Char> TrimIniText(const std::basic_string<Char>& text) {
 		size_t begin = 0;
@@ -555,13 +543,13 @@ namespace OilpImgui {
 
 	static void WriteIniValue(const wchar_t* section, const wchar_t* key, const wchar_t* value) {
 		wchar_t path[MAX_PATH] = {};
-		if (!GlobalIniPath(path))
+		if (!Config::ActiveConfigPath(path, _countof(path)))
 			return;
 		WritePrivateProfileStringW(section, key, value, path);
 		AddIniSpacing(path, key);
 	}
 
-	// Writes one value back to the global ini, so a change made here survives the restart.
+	// Writes one value back to the ini the patch loaded, so a change made here survives the restart.
 	static void SaveSetting(const wchar_t* section, const wchar_t* key, int value) {
 		wchar_t text[32] = {};
 		swprintf_s(text, L"%d", value);
@@ -708,6 +696,13 @@ namespace OilpImgui {
 		SaveSetting(L"Option", L"GameFPS", Config::GameFPS);
 		SaveSetting(L"Option", L"ReplaySkipFPS", Config::ReplaySkipFPS);
 		SaveSetting(L"Option", L"ReplaySlowFPS", Config::ReplaySlowFPS);
+		rate_drafts_dirty = false;
+	}
+
+	static void ReloadActiveConfig() {
+		Config::Reload();
+		SetLanguage(Config::Language);
+		rate_drafts_ready = false;
 		rate_drafts_dirty = false;
 	}
 
@@ -957,6 +952,26 @@ namespace OilpImgui {
 	// Every key the ini has, in the order the file lists them. Labels come from kOptionName, the
 	// (?) text from kOptionHelp.
 	static void DrawConfigTab() {
+		const bool local = Config::HasLocalConfig();
+		ImGui::Text("%s: %s", T("config.source"), local ? T("config.local") : T("config.global"));
+
+		ImGui::BeginDisabled(local);
+		if (ImGui::Button(T("config.create_local"))) {
+			if (Config::CreateLocalConfig())
+				ReloadActiveConfig();
+			return;
+		}
+		ImGui::EndDisabled(local);
+		ImGui::SameLine();
+		ImGui::BeginDisabled(!local);
+		if (ImGui::Button(T("config.delete_local"))) {
+			if (Config::DeleteLocalConfig())
+				ReloadActiveConfig();
+			return;
+		}
+		ImGui::EndDisabled(!local);
+		ImGui::Separator();
+
 		ImGui::TextDisabled("[Imgui]");
 		OptionBool("UseInGameImguiOverlay", &Config::UseInGameImguiOverlay, L"Imgui", L"UseInGameImguiOverlay", true);
 		OptionBool("ShowPatchAppliedMessage", &Config::ShowPatchAppliedMessage, L"Imgui", L"ShowPatchAppliedMessage", false);

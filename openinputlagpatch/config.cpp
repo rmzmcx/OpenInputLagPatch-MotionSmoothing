@@ -169,6 +169,29 @@ static bool ensure_global_config(wchar_t* path, size_t path_count) {
     return true;
 }
 
+bool Config::GlobalConfigPath(wchar_t* path, size_t path_count) {
+    return ensure_global_config(path, path_count);
+}
+
+bool Config::LocalConfigPath(wchar_t* path, size_t path_count) {
+    if (path == nullptr || path_count == 0 || !GetModuleFileNameW(nullptr, path, (DWORD)path_count))
+        return false;
+    PathRemoveFileSpecW(path);
+    PathAppendW(path, L"openinputlagpatch.ini");
+    return true;
+}
+
+bool Config::HasLocalConfig() {
+    wchar_t path[1024] = {};
+    return LocalConfigPath(path, _countof(path)) && PathFileExistsW(path);
+}
+
+bool Config::ActiveConfigPath(wchar_t* path, size_t path_count) {
+    if (HasLocalConfig())
+        return LocalConfigPath(path, path_count);
+    return GlobalConfigPath(path, path_count);
+}
+
 // A file written before the overlay existed, or one an earlier build appended the section to the
 // end of, gets the [Imgui] section in front of every other one, written the same way as the rest
 // of the file.
@@ -359,6 +382,56 @@ static void load_config_file(const wchar_t* config_path) {
 	LOAD_EXPERIMENTAL_SETTING(BypassNvidiaD3D8Detour, "BypassNvidiaD3D8Detour");
 }
 
+static void reset_config_defaults() {
+	Config::GameFPS = 60;
+	Config::ReplaySpeedControl = TRUE;
+	Config::ReplaySkipFPS = 480;
+	Config::ReplaySlowFPS = 30;
+	Config::BltPrepareTime = 2;
+	Config::Sleep = SleepType::Vpatch;
+	Config::D3D9Ex = TRUE;
+	Config::FullscreenRefreshRate = TargetRefreshRate::Max;
+	Config::ForceRatio43 = FALSE;
+	Config::ShowOverlay = 1;
+	Config::UseInGameImguiOverlay = TRUE;
+	Config::ShowPatchAppliedMessage = TRUE;
+	strcpy_s(Config::OverlayKey, "Ctrl+Shift+O");
+	strcpy_s(Config::DiagKey, "I");
+	Config::Language = 0;
+#ifdef OILP_UI_TEXT_EDITOR
+	Config::DeveloperTextEditor = TRUE;
+#else
+	Config::DeveloperTextEditor = FALSE;
+#endif
+	Config::DebugConsole = FALSE;
+	Config::DebugWait = FALSE;
+	Config::FixTH07CherryBonusDisplay = TRUE;
+	Config::FixTH10ReplayResave = TRUE;
+	Config::FixTH12ScoreDisplay = TRUE;
+	Config::FixPracModeReplayCrash = TRUE;
+	Config::FixInputGlitching = TRUE;
+	Config::FixBulletPixelSnapping = TRUE;
+	Config::CalcFPS = TRUE;
+	Config::Interpolation = 1;
+	Config::InterpolationFPS = 0;
+	Config::BetterRenderPipeline = TRUE;
+	Config::InterpolatePlayerBody = TRUE;
+	Config::InterpolatePlayerShots = TRUE;
+	Config::InterpolateBulletsAndLasers = TRUE;
+	Config::AlwaysBlt = TRUE;
+	Config::GameOverride = TouhouGame::Unknown;
+	Config::BypassNvidiaD3D8Detour = FALSE;
+	Config::AskWindowMode = FALSE;
+	Config::WindowEnabled = FALSE;
+	Config::WindowX = CW_USEDEFAULT;
+	Config::WindowY = CW_USEDEFAULT;
+	Config::WindowWidth = 640;
+	Config::WindowHeight = 480;
+	Config::WindowTitleBar = TRUE;
+	Config::WindowAlwaysOnTop = FALSE;
+	Config::WindowCoverTaskbar = 0;
+}
+
 bool Config::Load() {
 	// The game's own folder is both where its optional ini lives and where Ju.N.Owen would be.
 	wchar_t game_dir[1024] = {};
@@ -367,8 +440,6 @@ bool Config::Load() {
 	PathRemoveFileSpecW(game_dir);
 
 	wchar_t game_config[1024] = {};
-	wcscpy_s(game_config, game_dir);
-	PathAppendW(game_config, L"openinputlagpatch.ini");
 
 	// Global settings first, then the game folder's file overrides the keys it contains.
 	wchar_t global_config[1024] = {};
@@ -378,7 +449,8 @@ bool Config::Load() {
 		ensure_imgui_section(global_config);
 		load_config_file(global_config);
 	}
-	const bool game_loaded = PathFileExistsW(game_config) != FALSE;
+	const bool game_loaded =
+		LocalConfigPath(game_config, _countof(game_config)) && PathFileExistsW(game_config);
 	if (game_loaded)
 		load_config_file(game_config);
 
@@ -420,6 +492,30 @@ bool Config::Load() {
 		Config::Language = 0;
 
 	return true;
+}
+
+bool Config::Reload() {
+	reset_config_defaults();
+	return Load();
+}
+
+bool Config::CreateLocalConfig() {
+	wchar_t local[1024] = {};
+	wchar_t active[1024] = {};
+	if (!LocalConfigPath(local, _countof(local)) || PathFileExistsW(local))
+		return true;
+	if (!ActiveConfigPath(active, _countof(active)))
+		return false;
+	return CopyFileW(active, local, TRUE) != FALSE;
+}
+
+bool Config::DeleteLocalConfig() {
+	wchar_t local[1024] = {};
+	if (!LocalConfigPath(local, _countof(local)))
+		return false;
+	if (!PathFileExistsW(local))
+		return true;
+	return DeleteFileW(local) != FALSE;
 }
 
 #undef LOAD_SETTING
