@@ -2,6 +2,44 @@
 
 [简体中文](Non-AI-CHANGELOG.zh-CN.md) | English | [日本語](Non-AI-CHANGELOG.ja.md)
 
+## v1.15
+- Added frame interpolation support for Phantasmagoria of Flower View
+  - The screen-shake issue with interpolation in Phantasmagoria of Flower View has also been handled, but it has not been tested and may have bugs
+  - The next interpolation update plan: the next update will add support for th12.8 and th16.5. The `v1.00a` version of Unfinished Dream of All Living Ghost will not receive interpolation support, and many of the new features mentioned below will not be added to that version either; support is not planned for now
+- Fixed the missing screen-shake handling for interpolation in Shoot the Bullet and Unfinished Dream of All Living Ghost
+  - Unfinished Dream of All Living Ghost has not been tested in much detail
+- Added an ImGui-based startup prompt and in-game settings, opened in game with `Ctrl+shift+O` by default; the settings UI supports Simplified Chinese, English, and Japanese (note: the English and Japanese descriptions are currently mostly AI translations and may be inaccurate)
+  - Game-specific configuration files can be created, edited, and deleted directly in the ImGui UI
+  - Part of the code for `ShowOverlay`, `BltPrepareTime`, and `FixPracModeReplayCrash` was changed to better support adjustments from the ImGui settings
+- Diagnostic log export improvements
+  - The default diagnostic log key changed from `U` to `I`, and it can now be changed from the ImGui UI or the ini configuration
+  - The diagnostic log hotkey now only triggers while the game is focused
+  - The separate `oilp_display_diag.txt` is now merged into `oilp_diag.txt`
+  - Fixed the player projection counters always reading 0 in the diagnostics for th10, th11, and th12
+  - Added diagnostic log support to every game
+  - Fixed a possible crash when exporting diagnostics in Unfinished Dream of All Living Ghost in earlier versions
+- Added the `Bullet pixel alignment` option (the `FixBulletPixelSnapping` ini key), enabled by default. It draws bullets at their subpixel positions so they look smoother. Small bullets, ring bullets, note bullets, and similar are noticeably affected. All games are supported; Fossilized Wonders already implements this itself, so it was not changed.
+- Added the `Better render pipeline` option (the `BetterRenderPipeline` ini key), enabled by default. It improves the underlying rendering of th16, th17, th18, th19, and th20; the specific effects are as follows:
+  - Fixed the crash in Hidden Star in Four Seasons when too many bullets are cleared during the spring season release
+  - Significantly improved performance in th17, th18, and th20; drops during bullet clearing are significantly reduced
+  - Unfinished Dream of All Living Ghost is supported only in `v1.10c`; it should also improve performance in theory, but it has not been tested thoroughly and may have bugs
+- Added the `Fix replay save errors when repeatedly saving in Mountain of Faith` option
+  (the `FixTH10ReplayResave` ini key), enabled by default. In Mountain of Faith, when saving a replay multiple times from the same run, from the second save onward the frame counter in the lower-right corner is displayed incorrectly and playback starts to desynchronize as the run progresses. This feature fixes the problem at its source
+  - If you already have a replay broken by this problem and want to fix it, take a look at Rueee's [RepViewer](https://github.com/RUEEE/RepViewer); the latest version of that project adds a feature to repair replays broken in this way
+- The game can now interpolate normally even when the logic frame rate is higher than the display refresh rate; interpolation is limited only during replay fast-forward
+- Fixed an issue where changing the game logic frame rate in Embodiment of Scarlet Devil sometimes had no effect (specifically, the frame rate in the lower-right corner stayed high, but the game still ran at 60 fps and some game logic behaved abnormally)
+- Fixed an issue in Embodiment of Scarlet Devil where, during time stop, player interpolation still tried to extrapolate and render the player sprite according to the direction keys
+- Fixed an issue in Embodiment of Scarlet Devil where, with interpolation enabled, the main menu fade-to-black animation played too fast
+- Added `CalcFPS` support for Phantasmagoria of Flower View and Shoot the Bullet
+- Fixed an issue where Mountain of Faith's replay fast-forward in the patch stacked with the game's native acceleration
+- Fixed an issue where the game logic frame rate in 100th Black Market could not be changed by thprac while the patch was in use
+- Fixed an issue where the logic frame rate in Unfinished Dream of All Living Ghost could not be changed by thprac when interpolation was disabled
+- The patch's replay fast-forward and slow-down controls no longer take effect while a replay is paused
+- The patch now forces vsync off only in games whose `custom.exe` does not have `Input Method: Fast`
+- When starting in exclusive fullscreen, if the patch cannot start normally because no suitable resolution is available or for another reason, it no longer reports an error immediately; it shows a prompt and tries to fall back to windowed mode
+- The patch's startup dialogs now support Japanese
+- Changed the window-changing logic for the patch's `[Window]` features to improve compatibility
+- Nicalis is one of the worst and most useless game companies in the world!
 ## v1.14
 - Added frame interpolation support for Double Spoiler (the extremely fast bullets in Spell Card EX-4 are not interpolated to prevent visually seamless bullets)
 - Improved the player interpolation algorithm to eliminate the half-frame visual delay in player interpolation (when paused on some screens, the player may appear to jitter in response to the direction keys, but this has no practical effect)
