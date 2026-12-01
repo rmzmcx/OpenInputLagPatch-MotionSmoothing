@@ -1315,6 +1315,32 @@ static void th6_fps_state_restore(const Th6FpsState* state) {
     *(float*)0x006C6ED0 = state->rate_denominator;
 }
 
+// MainMenu_OnDraw (0x439AD6) advances the main menu fade while it draws the dimming rectangle:
+// numFramesSinceActive at g_MainMenu+0x820C goes up while framesActive (+0x8210) is set and down
+// after it is cleared. Every extra presentation runs the draw chain again, so without this the
+// fade advances once per presentation instead of once per game frame. Put the counter back to the
+// value the game's own draw started with, let the extra advance it to the same value that draw
+// ended with, then restore that value.
+static const unsigned int th6_main_menu_address = 0x006D46C0;
+static const unsigned int th6_main_menu_fade_frames = 0x820C;
+static const unsigned int th6_main_menu_frames_active = 0x8210;
+
+static int th6_main_menu_fade_begin() {
+    const int after = *(int*)(th6_main_menu_address + th6_main_menu_fade_frames);
+    const unsigned int active = *(unsigned int*)(th6_main_menu_address + th6_main_menu_frames_active);
+    int before = 0;
+    if (active != 0)
+        before = after > 0 ? after - 1 : 0;
+    else if (after != 0)
+        before = after + 1;
+    *(int*)(th6_main_menu_address + th6_main_menu_fade_frames) = before;
+    return after;
+}
+
+static void th6_main_menu_fade_end(int after) {
+    *(int*)(th6_main_menu_address + th6_main_menu_fade_frames) = after;
+}
+
 // Where the user's tool builds its frame and where it draws it (see tool_state.h). thprac's th06
 // module hooks the return of Chain::RunCalcChain (0x41CAAC) with its "th06_update" hook to build its
 // overlay frame and the return of Chain::RunDrawChain (0x41CB6D) with its "th06_render" hook to draw
@@ -1411,10 +1437,13 @@ static void th6_extra_presentation(float t) {
     }
 
     // The game counts its own frame rate off this pass (see the comment above), so its state is put
-    // back around it
+    // back around it. The main menu fade counter is advanced by the same pass and has to be put
+    // back as well.
     Th6FpsState fps;
     th6_fps_state_save(&fps);
+    const int menu_fade = th6_main_menu_fade_begin();
     th6_draw_pass();
+    th6_main_menu_fade_end(menu_fade);
     th6_fps_state_restore(&fps);
 
     if (interpolateBulletsAndLasers)
