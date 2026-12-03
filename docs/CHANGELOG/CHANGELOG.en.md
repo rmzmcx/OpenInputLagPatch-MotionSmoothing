@@ -7,6 +7,32 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-03
+
+### Added
+
+- **The ImGui Config tab can reset the global configuration file** (`1df5a82`)
+
+  A `Reset global config` button now sits to the left of the game-specific config button. It
+  replaces `%APPDATA%\ShanghaiAlice\oilp_custom\openinputlagpatch.ini` with the reference config
+  embedded in the DLL and leaves a game-local file untouched. When the global file is active, the
+  panel and live settings are reloaded immediately; with a local file active, only the global file
+  is reset. Confirmed in game.
+
+### Fixed
+
+- **ImGui loads fonts by installed family and charset, and builds only the glyphs the current UI uses** (`9d3dbd8`)
+
+  The overlay used to open `C:\Windows\Fonts\msyh.ttc` and `msgothic.ttc` directly; when those
+  files were missing it fell back to the built-in Latin-only font and every Chinese character
+  became `?`. Fonts are now found through GDI by family and charset, preferring installed
+  Microsoft YaHei, SimHei, SimSun, Yu Gothic, Meiryo and related faces, then searching for another
+  TrueType CJK face and supporting TTC face indices. The atlas no longer contains the full Chinese
+  and Japanese character sets: it builds only the current language's registered UI text and
+  language labels, and rebuilds only when the language, text or raster size changes. The oversized
+  textures and repeated rebuilds that produced white blocks and broken text on low-end systems are
+  gone. Confirmed by the reporter.
+
 ## 2026-12-02
 
 ### Added
