@@ -312,48 +312,29 @@ namespace OilpImgui {
 			range.push_back(*p);
 	}
 
-	// Every character the panels can draw, so the atlas holds them all. The common Chinese set
-	// covers most of it; the editable text and the labels add the rest.
-	static ImVector<ImWchar> chinese_range;
-	static const ImWchar* ChineseRange() {
+	// Only the glyphs the current language's panels can draw: the Latin range for digits and
+	// punctuation, plus every non-ASCII character in the registered strings and the language
+	// labels. The full Chinese and Japanese sets are not loaded.
+	static ImVector<ImWchar> glyph_range;
+	static const ImWchar* UiGlyphRange(int language) {
 		ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-		chinese_range.clear();
-		const ImWchar* common = atlas->GetGlyphRangesChineseSimplifiedCommon();
-		for (const ImWchar* p = common; *p; p++)
-			chinese_range.push_back(*p);
-		UiText::AppendGlyphs(chinese_range, 0);
-		AppendLanguageLabels(chinese_range);
-		chinese_range.push_back(0);
-		return chinese_range.Data;
-	}
-
-	// The Latin set plus the CJK of the language labels: the English font is the Chinese one,
-	// which carries Latin as well, so the labels keep their own scripts.
-	static ImVector<ImWchar> english_range;
-	static const ImWchar* EnglishRange() {
-		ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-		english_range.clear();
+		glyph_range.clear();
 		const ImWchar* latin = atlas->GetGlyphRangesDefault();
 		for (const ImWchar* p = latin; *p; p++)
-			english_range.push_back(*p);
-		UiText::AppendGlyphs(english_range, 1);
-		AppendLanguageLabels(english_range);
-		english_range.push_back(0);
-		return english_range.Data;
+			glyph_range.push_back(*p);
+		UiText::AppendGlyphs(glyph_range, language);
+		AppendLanguageLabels(glyph_range);
+		glyph_range.push_back(0);
+		return glyph_range.Data;
 	}
 
-	// The Japanese set plus the simplified characters the language radio shows
-	static ImVector<ImWchar> japanese_range;
-	static const ImWchar* JapaneseRange() {
-		ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-		japanese_range.clear();
-		const ImWchar* japanese = atlas->GetGlyphRangesJapanese();
-		for (const ImWchar* p = japanese; *p; p++)
-			japanese_range.push_back(*p);
-		UiText::AppendGlyphs(japanese_range, 2);
-		AppendLanguageLabels(japanese_range);
-		japanese_range.push_back(0);
-		return japanese_range.Data;
+	// The language radio labels are the one place where an English font still needs CJK glyphs.
+	static ImVector<ImWchar> label_glyph_range;
+	static const ImWchar* LabelGlyphRange() {
+		label_glyph_range.clear();
+		AppendLanguageLabels(label_glyph_range);
+		label_glyph_range.push_back(0);
+		return label_glyph_range.Data;
 	}
 
 	// The panels are laid out for a 720p picture; larger windows get scaled up so the text and the
@@ -377,35 +358,219 @@ namespace OilpImgui {
 		return 20.0f * DisplayScale();
 	}
 
-	// The system font for a language: whatever the OS has for the script. Falls back to the
-	// built-in font when the file is missing.
+	static int loaded_font_language = -1;
+	static float loaded_font_size;
+
+	struct FontChoice {
+		const wchar_t* family;
+		int face;
+		float scale;
+	};
+
+	static const FontChoice chinese_fonts[] = {
+		{ L"Microsoft YaHei UI Light", 1, 1.0f },
+		{ L"Microsoft YaHei Light", 0, 1.0f },
+		{ L"Microsoft YaHei UI", 0, 1.0f },
+		{ L"微软雅黑", 0, 1.0f },
+		{ L"Microsoft YaHei", 0, 1.0f },
+		{ L"黑体", 0, 0.9f },
+		{ L"SimHei", 0, 0.9f },
+		{ L"宋体", 0, 0.9f },
+		{ L"SimSun", 0, 0.9f },
+	};
+	static const FontChoice english_fonts[] = {
+		{ L"Segoe UI", 0, 1.0f },
+		{ L"Tahoma", 0, 0.88f },
+	};
+	static const FontChoice japanese_fonts[] = {
+		{ L"Yu Gothic UI", 1, 1.0f },
+		{ L"Meiryo UI", 0, 1.0f },
+		{ L"MS UI Gothic", 0, 0.85f },
+		{ L"MS Gothic", 0, 0.85f },
+		{ L"MS Mincho", 0, 0.85f },
+	};
+
+	struct FontSearch {
+		BYTE charset;
+		bool cjk;
+		std::wstring family;
+	};
+
+	static int CALLBACK FontExistsProc(
+		const LOGFONTW*, const TEXTMETRICW*, DWORD type, LPARAM found) {
+		if (type == TRUETYPE_FONTTYPE)
+			*(bool*)found = true;
+		return 0;
+	}
+
+	static int CALLBACK FindFontProc(
+		const LOGFONTW* font, const NEWTEXTMETRICEXW* metrics, DWORD type, LPARAM param) {
+		FontSearch* search = (FontSearch*)param;
+		if (type != TRUETYPE_FONTTYPE)
+			return 1;
+		if ((font->lfPitchAndFamily & 0x3) != VARIABLE_PITCH || font->lfFaceName[0] == L'@')
+			return 1;
+		if (search->cjk) {
+			// Basic Latin and CJK Unified Ideographs, plus punctuation for Japanese.
+			static const unsigned char chinese_bits[] = { 0, 1, 48, 59 };
+			static const unsigned char japanese_bits[] = { 0, 1, 48, 49, 50, 68, 37, 59 };
+			const unsigned char* bits = search->charset == SHIFTJIS_CHARSET
+				? japanese_bits : chinese_bits;
+			const size_t count = search->charset == SHIFTJIS_CHARSET
+				? sizeof(japanese_bits) : sizeof(chinese_bits);
+			for (size_t i = 0; i < count; ++i) {
+				const DWORD mask = 1u << (bits[i] % 32);
+				if ((metrics->ntmFontSig.fsUsb[bits[i] / 32] & mask) == 0)
+					return 1;
+			}
+		} else if (font->lfCharSet != search->charset && font->lfCharSet != DEFAULT_CHARSET) {
+			return 1;
+		}
+		search->family = font->lfFaceName;
+		search->charset = font->lfCharSet;
+		return 0;
+	}
+
+	static bool FontExists(HDC dc, const FontChoice& choice, BYTE charset) {
+		LOGFONTW filter = {};
+		filter.lfCharSet = charset;
+		wcsncpy_s(filter.lfFaceName, choice.family, _TRUNCATE);
+		bool found = false;
+		EnumFontFamiliesExW(dc, &filter, FontExistsProc, (LPARAM)&found, 0);
+		return found;
+	}
+
+	static HFONT FindFallbackFont(HDC dc, BYTE charset, bool cjk, FontChoice& choice) {
+		FontSearch search = { charset, cjk, {} };
+		EnumFontFamiliesExW(dc, nullptr, (FONTENUMPROCW)FindFontProc, (LPARAM)&search, 0);
+		if (search.family.empty())
+			return nullptr;
+		static std::wstring fallback_family;
+		fallback_family = search.family;
+		choice.family = fallback_family.c_str();
+		choice.face = 0;
+		choice.scale = 1.0f;
+		return CreateFontW(0, 0, 0, 0, 0, 0, 0, 0, search.charset,
+			0, 0, 0, 0, choice.family);
+	}
+
+	static HFONT CreateFontForLanguage(
+		HDC dc, int language, FontChoice& choice, BYTE& charset) {
+		const FontChoice* fonts = chinese_fonts;
+		size_t count = sizeof(chinese_fonts) / sizeof(chinese_fonts[0]);
+		charset = GB2312_CHARSET;
+		if (language == 1) {
+			fonts = english_fonts;
+			count = sizeof(english_fonts) / sizeof(english_fonts[0]);
+			charset = ANSI_CHARSET;
+		} else if (language == 2) {
+			fonts = japanese_fonts;
+			count = sizeof(japanese_fonts) / sizeof(japanese_fonts[0]);
+			charset = SHIFTJIS_CHARSET;
+		}
+
+		for (size_t i = 0; i < count; ++i) {
+			if (!FontExists(dc, fonts[i], charset))
+				continue;
+			HFONT font = CreateFontW(0, 0, 0, 0, 0, 0, 0, 0, charset,
+				0, 0, 0, 0, fonts[i].family);
+			if (font != nullptr) {
+				choice = fonts[i];
+				return font;
+			}
+		}
+		return FindFallbackFont(dc, charset, language != 1, choice);
+	}
+
+	struct GdiFontData {
+		void* data = nullptr;
+		DWORD size = 0;
+		DWORD tag = 0;
+	};
+
+	static bool ReadFontData(HDC dc, int language, FontChoice& choice, BYTE& charset, GdiFontData& result) {
+		HFONT gdi_font = CreateFontForLanguage(dc, language, choice, charset);
+		if (gdi_font == nullptr)
+			return false;
+
+		HGDIOBJ previous_font = SelectObject(dc, gdi_font);
+		result.size = GetFontData(dc, 0x66637474, 0, nullptr, 0);
+		if (result.size != GDI_ERROR) {
+			result.tag = 0x66637474;
+		} else {
+			result.size = GetFontData(dc, 0, 0, nullptr, 0);
+			result.tag = 0;
+		}
+		if (result.size != GDI_ERROR && result.size != 0) {
+			result.data = ImGui::MemAlloc(result.size);
+			if (result.data != nullptr &&
+				GetFontData(dc, result.tag, 0, result.data, result.size) == GDI_ERROR) {
+				ImGui::MemFree(result.data);
+				result.data = nullptr;
+			}
+		}
+		SelectObject(dc, previous_font);
+		DeleteObject(gdi_font);
+		return result.data != nullptr;
+	}
+
+	// Loads the current language's font through GDI, so the font is selected by family and
+	// charset instead of by a hardcoded file name. The built-in font is only a last resort.
 	static ImFont* LoadLanguageFont(int language) {
 		ImGuiIO& io = ImGui::GetIO();
-		const char* paths[3] = {
-			"C:\\Windows\\Fonts\\msyh.ttc",
-			"C:\\Windows\\Fonts\\msyh.ttc",
-			"C:\\Windows\\Fonts\\msgothic.ttc",
-		};
-		const ImWchar* ranges[3] = {
-			ChineseRange(),
-			EnglishRange(),
-			JapaneseRange(),
-		};
 		if (language < 0 || language > 2)
 			language = 0;
-		io.Fonts->TexDesiredWidth = 4096;
+
+		const float base_size = FontRasterSize();
+		FontChoice choice = {};
+		BYTE charset = GB2312_CHARSET;
+		HDC dc = CreateCompatibleDC(nullptr);
+		GdiFontData primary;
+		if (dc != nullptr)
+			ReadFontData(dc, language, choice, charset, primary);
+		const std::wstring primary_family =
+			choice.family != nullptr ? choice.family : L"(fallback)";
+
+		io.Fonts->TexDesiredWidth = 0;
 		ImFontConfig cfg;
 		// FreeType hints each glyph onto the pixel grid before the atlas is written, and that is
 		// where the sharper strokes come from. Its rasteriser ignores OversampleH/V and
 		// PixelSnapH, so only the brightness multiplier still applies; 1.25 is thprac's value.
 		cfg.RasterizerMultiply = 1.25f;
-		ImFont* font = io.Fonts->AddFontFromFileTTF(paths[language], FontRasterSize(), &cfg, ranges[language]);
+		cfg.FontNo = primary.tag == 0x66637474 ? choice.face : 0;
+		const float size = base_size * (choice.scale > 0.0f ? choice.scale : 1.0f);
+		ImFont* font = nullptr;
+		if (primary.data != nullptr)
+			font = io.Fonts->AddFontFromMemoryTTF(
+				primary.data, (int)primary.size, size, &cfg, UiGlyphRange(language));
+		const bool loaded_family_font = font != nullptr;
 		if (font == nullptr)
 			font = io.Fonts->AddFontDefault();
+
+		// Segoe UI and Tahoma do not carry the native language labels. Merge a CJK face for
+		// just those labels, the way thprac keeps more than one locale font in its atlas.
+		if (language == 1 && dc != nullptr) {
+			FontChoice label_choice = {};
+			BYTE label_charset = GB2312_CHARSET;
+			GdiFontData label_data;
+			if (ReadFontData(dc, 0, label_choice, label_charset, label_data)) {
+				ImFontConfig merge = cfg;
+				merge.MergeMode = true;
+				merge.FontNo = label_data.tag == 0x66637474 ? label_choice.face : 0;
+				io.Fonts->AddFontFromMemoryTTF(
+					label_data.data, (int)label_data.size, size, &merge, LabelGlyphRange());
+			}
+		}
+		if (dc != nullptr)
+			DeleteDC(dc);
+
 		ImGuiFreeType::BuildFontAtlas(io.Fonts, 0);
-		Trace("font: language=%d path=%s size=%.1f ascent=%.1f loaded=%d atlas=%dx%d\n",
-			language, paths[language], FontRasterSize(), font != nullptr ? font->Ascent : 0.0f,
-			font != nullptr, io.Fonts->TexWidth, io.Fonts->TexHeight);
+		loaded_font_language = language;
+		loaded_font_size = base_size;
+		Trace("font: language=%d family=%ls face=%d size=%.1f ascent=%.1f loaded=%d atlas=%dx%d\n",
+			language, primary_family.c_str(), cfg.FontNo,
+			size, font != nullptr ? font->Ascent : 0.0f, loaded_family_font,
+			io.Fonts->TexWidth, io.Fonts->TexHeight);
 		return font;
 	}
 
@@ -1234,13 +1399,10 @@ namespace OilpImgui {
 		if (calls <= 10)
 			Trace("NewFrame %u: display=%.0fx%.0f\n", calls, ImGui::GetIO().DisplaySize.x,
 				ImGui::GetIO().DisplaySize.y);
-		// A resize changes the size the glyphs have to be rasterised at, so the atlas gets rebuilt
-		const ImFont* current = ImGui::GetIO().FontDefault;
-		if (current != nullptr) {
-			const float delta = current->FontSize - FontRasterSize();
-			if (delta > 0.5f || delta < -0.5f)
-				pending_language = Config::Language;
-		}
+		// A resize changes the size the glyphs have to be rasterised at, so the atlas gets rebuilt.
+		// Keep the size that was actually requested: font->FontSize can differ after rasterisation.
+		if (loaded_font_language != Config::Language || loaded_font_size != FontRasterSize())
+			pending_language = Config::Language;
 		ApplyPendingLanguage();
 		PollCapture();
 		PollHotkey();
