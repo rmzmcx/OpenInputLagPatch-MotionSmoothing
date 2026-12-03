@@ -118,6 +118,40 @@ static const char default_global_ini[] =
     "\r\n"
     "[Experimental]\r\n"
     "BypassNvidiaD3D8Detour = 0\r\n";
+// Writes the reference ini to a path. The resource keeps the full bilingual comments; the static
+// copy is the fallback for a build without the resource.
+static bool write_default_global_config(const wchar_t* path, DWORD creation) {
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, creation, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+
+    bool wrote = false;
+    // FindResource with NULL searches the executable, not this DLL. Get the module that owns this
+    // code so the embedded reference ini is found.
+    HMODULE module = NULL;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        (LPCWSTR)&write_default_global_config, &module);
+    HRSRC resource = module != NULL
+                         ? FindResourceW(module, MAKEINTRESOURCEW(IDR_DEFAULT_INI), RT_RCDATA)
+                         : NULL;
+    if (resource != NULL) {
+        DWORD size = SizeofResource(module, resource);
+        HGLOBAL loaded = LoadResource(module, resource);
+        const void* data = loaded != NULL ? LockResource(loaded) : nullptr;
+        if (data != nullptr && size != 0) {
+            DWORD written = 0;
+            wrote = WriteFile(file, data, size, &written, nullptr) && written == size;
+        }
+    }
+    if (!wrote) {
+        const DWORD size = (DWORD)strlen(default_global_ini);
+        DWORD written = 0;
+        wrote = WriteFile(file, default_global_ini, size, &written, nullptr) && written == size;
+    }
+    CloseHandle(file);
+    return wrote;
+}
+
 // Builds the global path and creates the file with the defaults if this is the first run.
 static bool ensure_global_config(wchar_t* path, size_t path_count) {
     wchar_t appdata[MAX_PATH] = {};
@@ -137,36 +171,9 @@ static bool ensure_global_config(wchar_t* path, size_t path_count) {
 
     if (PathFileExistsW(path))
         return true;
-    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-        return PathFileExistsW(path);
-
-    // The reference ini is embedded as a resource so the generated global file keeps the full
-    // bilingual comments and does not depend on the source file's encoding.
-    bool wrote = false;
-    // FindResource with NULL searches the executable, not this DLL. Get the module that owns this
-    // code so the embedded reference ini is found.
-    HMODULE module = NULL;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        (LPCWSTR)&ensure_global_config, &module);
-    HRSRC resource = module != NULL
-                         ? FindResourceW(module, MAKEINTRESOURCEW(IDR_DEFAULT_INI), RT_RCDATA)
-                         : NULL;
-    if (resource != NULL) {
-        DWORD size = SizeofResource(module, resource);
-        HGLOBAL loaded = LoadResource(module, resource);
-        const void* data = loaded != NULL ? LockResource(loaded) : nullptr;
-        if (data != nullptr && size != 0) {
-            DWORD written = 0;
-            wrote = WriteFile(file, data, size, &written, nullptr) && written == size;
-        }
-    }
-    if (!wrote) {
-        DWORD written = 0;
-        WriteFile(file, default_global_ini, (DWORD)strlen(default_global_ini), &written, nullptr);
-    }
-    CloseHandle(file);
-    return true;
+    if (write_default_global_config(path, CREATE_NEW))
+        return true;
+    return PathFileExistsW(path) != FALSE;
 }
 
 bool Config::GlobalConfigPath(wchar_t* path, size_t path_count) {
@@ -190,6 +197,13 @@ bool Config::ActiveConfigPath(wchar_t* path, size_t path_count) {
     if (HasLocalConfig())
         return LocalConfigPath(path, path_count);
     return GlobalConfigPath(path, path_count);
+}
+
+bool Config::ResetGlobalConfig() {
+    wchar_t path[1024] = {};
+    if (!GlobalConfigPath(path, _countof(path)))
+        return false;
+    return write_default_global_config(path, CREATE_ALWAYS);
 }
 
 // A file written before the overlay existed, or one an earlier build appended the section to the

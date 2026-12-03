@@ -27,6 +27,7 @@ public:
 	static bool LocalConfigPath(wchar_t* path, size_t path_count);
 	static bool HasLocalConfig();
 	static bool ActiveConfigPath(wchar_t* path, size_t path_count);
+	static bool ResetGlobalConfig();
 	static bool CreateLocalConfig();
 	static bool DeleteLocalConfig();
 

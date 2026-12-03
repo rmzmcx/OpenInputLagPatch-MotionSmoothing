@@ -280,6 +280,7 @@ namespace OilpImgui {
 		UiText::Register("config.source", "当前配置文件", "Active config file", "使用中の設定ファイル");
 		UiText::Register("config.local", "游戏独立配置文件", "Game-specific config", "ゲーム専用設定");
 		UiText::Register("config.global", "全局配置文件", "Global config", "グローバル設定");
+		UiText::Register("config.reset_global", "重置全局配置文件", "Reset global config", "グローバル設定をリセット");
 		UiText::Register("config.create_local", "创建游戏独立配置文件", "Create game-specific config", "ゲーム専用設定を作成");
 		UiText::Register("config.delete_local", "删除游戏独立配置文件", "Delete game-specific config", "ゲーム専用設定を削除");
 
@@ -704,6 +705,8 @@ namespace OilpImgui {
 		SetLanguage(Config::Language);
 		rate_drafts_ready = false;
 		rate_drafts_dirty = false;
+		free_game_fps = false;
+		free_skip_fps = false;
 	}
 
 	static float RateLabelWidth() {
@@ -955,6 +958,12 @@ namespace OilpImgui {
 		const bool local = Config::HasLocalConfig();
 		ImGui::Text("%s: %s", T("config.source"), local ? T("config.local") : T("config.global"));
 
+		if (ImGui::Button(T("config.reset_global"))) {
+			if (Config::ResetGlobalConfig() && !local)
+				ReloadActiveConfig();
+			return;
+		}
+		ImGui::SameLine();
 		ImGui::BeginDisabled(local);
 		if (ImGui::Button(T("config.create_local"))) {
 			if (Config::CreateLocalConfig())
