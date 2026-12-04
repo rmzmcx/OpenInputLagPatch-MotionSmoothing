@@ -11,6 +11,17 @@ is also the record of what has actually been verified rather than just what was 
 
 ### Fixed
 
+- **th08 no longer projects any interpolated object during Sakuya's Last Word or a boss-spell deathbomb time stop** (`2c7e4d2`)
+
+  Sakuya's Last Word writes `GameManager::isTimeStopped` through `ecldata_sk.ecl`'s
+  `ins_136(26, 1)`, while a deathbomb inside a boss spell sets bit 10 of `GameManager::flags`.
+  `BulletManager::OnUpdate`, the player-shot update and the enemy update all stop in those states,
+  but the extra presentations still moved the player, familiars, player shots, enemy bullets and
+  enemy straight lasers from the previous measured or predicted step, causing short twitches.
+  Every interpolation advance now checks both states and returns while either one holds the
+  scene, leaving every object at the position the game's own draw used. Normal gameplay keeps the
+  existing per-state bullet steps and straight-laser projection. Confirmed in game.
+
 - **th06's bullet pixel snapping now uses a shared premultiplied packed texture, restoring ring-bullet brightness and reducing texture switches** (`48bbabd`)
 
   The old path created one texture per small bullet sprite and bound each of them during drawing.
