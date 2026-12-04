@@ -12,6 +12,7 @@
 #include "overlay.h"
 #include "tool_state.h"
 #include "player_interpolation.h"
+#include "pixel_snapping.h"
 #include "touhou19.h"
 #include "anm_layer_index.h"
 
@@ -1765,13 +1766,11 @@ void th19_diag_dump() {
 	// side - out of each manager's own counter rather than by walking its list - so a walk that
 	// stopped finding lasers would say so right here: the only difference the two can have is a
 	// laser the draw walk itself leaves out, which is not on screen to project for
-	// Whether the rounding was dropped: 90 90 means the submit really draws at the
-	// fractional position. 0 means the install never ran, -1 means a site did not match.
+	// The conditional path is installed when the draw entry holds its jump.
 	{
-		const DWORD site = rebase(0x004C94F1);
-		fprintf(file, "pixel snapping: %d of 4 frndint replaced, 0x%08X now holds %02X %02X\n",
-			th19_pixel_snapping_patched, site,
-			*(unsigned char*)site, *(unsigned char*)(site + 1));
+		const DWORD site = rebase(0x004C9380);
+		fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x%08X holds %02X\n",
+			th19_pixel_snapping_patched, site, *(unsigned char*)site);
 	}
 	fprintf(file, "lasers: %u in play, %u projected forward, %u line and %u endless (both sides)\n",
 		th19_lasers_in_play, th19_lasers_projected, th19_lasers_line, th19_lasers_infinite);
@@ -2123,8 +2122,8 @@ static unsigned int th19_take_over_presents(DWORD hook_address) {
 //
 // th19 rounds a sprite's four quad vertices to whole pixels when bit 0 of its flags
 // argument is set, which is where a bullet's position stops being fractional. The four
-// frndint below each feed an fsub 0.5: turning the rounding off leaves the subtraction,
-// so what used to be round(v) - 0.5 becomes v - 0.5 - the same quad on its fraction.
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint
+// still round every other sprite.
 //
 // This game has no second layer: the submit function builds the vertices itself from the
 // sprite's own float position and nothing on that path calls the CRT's floor, unlike th10
@@ -2132,21 +2131,55 @@ static unsigned int th19_take_over_presents(DWORD hook_address) {
 //
 // No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased
 // edge, so a sample crossing the sprite rectangle mixes into that gradient.
+static DWORD th19_draw_original;
+
+static bool th19_vm_is_bullet(void* vm) {
+	for (int side = 0; side < 2; ++side) {
+		unsigned char* manager = *(unsigned char**)(th19_side_table + th19_side_stride * side);
+		if (pixel_snapping_vm_in_pool(vm, manager, 0x60, 0x1088, 2001))
+			return true;
+	}
+	return false;
+}
+
+static __declspec(naked) void th19_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, dword ptr [esp + 16]
+		push eax
+		call th19_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 8], 0FEh
+	original:
+		push ebp
+		mov ebp, esp
+		sub esp, 14h
+		push dword ptr [th19_draw_original]
+		ret
+	}
+}
+
 static void th19_install_bullet_pixel_snapping() {
-	static const unsigned int rounding[] = { rebase(0x004C94F1), rebase(0x004C94FF), rebase(0x004C950D), rebase(0x004C951B) };
+	const DWORD draw = rebase(0x004C9380);
+	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
 	th19_pixel_snapping_patched = -1;
-	for (unsigned int i = 0; i < 4; i++) {
-		if (*(BYTE*)rounding[i] != 0xD9 || *(BYTE*)(rounding[i] + 1) != 0xFC) {
-			printf("th19 sprite rounding at 0x%08X doesn't look like a known one, skipping!\n", rounding[i]);
-			return;
-		}
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th19 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
 	}
-	for (unsigned int i = 0; i < 4; i++) {
-		BYTE nop[2] = { 0x90, 0x90 };
-		patch_bytes(rounding[i], nop, sizeof(nop));
-	}
-	th19_pixel_snapping_patched = 4;
-	printf("th19 sprites drawn at their fractional position (rounding dropped, half-pixel kept)\n");
+	th19_draw_original = draw + 6;
+	patch_jmp(draw, th19_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th19_pixel_snapping_patched = 1;
+	printf("th19 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 // The target has to be refreshed from every rendered frame even with the interpolation off (see

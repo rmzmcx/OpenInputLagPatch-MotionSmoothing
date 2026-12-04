@@ -1075,58 +1075,109 @@ static void th10_player_advance(float t) {
 // manager's type 0 sprites go through sub_443080, which passes 1, so a bullet's quad is quantised
 // every frame and the fractional position the extra presentations work out is thrown away there.
 //
-// This does what eagler-touhou's th10 port does (ports/th10/web/cpp/game/AnmRenderer.cpp, `submit`,
-// the `aligned` lambda): the rounding goes, the half-pixel shift and the four stores stay. No copy of
-// the sprite, no second texture, no blend change - the quad keeps the fractional position the game
-// worked out, which is what it would have drawn had it never rounded.
+// th07/th08's pattern is used here: the original rounding is left in place for every sprite except
+// the bullet VMs. The bullet manager's type 0 sprites pass through sub_443080, whose floor calls
+// are redirected to a condition that skips the floor only for a bullet. The call into sub_442670
+// at the end of that function gets the same check before it runs, so only a bullet's draw flag is
+// cleared. Non-bullets therefore take the game's original floor + frndint path, while bullet quads
+// keep the fractional position the extra presentations work out. There is no copy of the sprite
+// and no blend change.
 //
-// The trade is th06's: where a quad edge lands between two texels the linear filter reads past the
-// sprite's own rectangle into its neighbour in the atlas. th07 and th08 pay for a premultiplied copy
-// with a border of its own to keep that out; th10 starts without one, to see the plain port first.
-// 0 until the install runs, then the number of frndint it replaced (4 when it worked), or negative
-// when a site did not look like the known instruction - which the diagnostic reports, so a run that
-// looks unchanged says whether the patch is in at all
+// The trade is th06's: where a bullet quad edge lands between two texels the linear filter reads
+// past the sprite's own rectangle into its neighbour in the atlas. th07 and th08 pay for a
+// premultiplied copy with a border of its own to keep that out; th10 starts without one.
+// 0 until the install runs, then 1 when the conditional patch is in
 static int th10_pixel_snapping_patched;
 
+static bool th10_vm_is_bullet(void* vm) {
+	unsigned char* manager = *(unsigned char**)th10_bullet_manager;
+	if (manager == nullptr || vm == nullptr)
+		return false;
+
+	const unsigned int address = (unsigned int)vm;
+	const unsigned int pool = (unsigned int)manager + 0x60;
+	const unsigned int end = pool + 2001 * 0x7F0;
+	if (address < pool || address >= end)
+		return false;
+	return (address - pool) % 0x7F0 == 8;
+}
+
+// Called with the VM in ESI, the same way sub_443080 holds it. For a bullet, skip the CRT floor
+// and return its argument unchanged; every other sprite goes through the original floor.
+static __declspec(naked) void th10_floor_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, esi
+		push eax
+		call th10_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		jne bullet
+		push 00452FF0h
+		ret
+	bullet:
+		fld qword ptr [esp + 4]
+		ret
+	}
+}
+
+// sub_443080 reaches sub_442670 through the call at 0x443278, just after it pushed 1 as the draw
+// flag. Replacing that call keeps the original entry of sub_442670 intact and avoids replaying its
+// first instruction. The wrapper only changes the flag for a bullet, then enters the original with
+// push/ret so EAX still holds the VM sub_442670 reads into EDI.
+static __declspec(naked) void th10_bullet_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, esi
+		push eax
+		call th10_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		mov byte ptr [esp + 4], 0
+	original:
+		push 00442670h
+		ret
+	}
+}
+
 static void th10_install_bullet_pixel_snapping() {
-	// sub_443080 - the draw function type 0 sprites go through, the bullets among them - floors the
-	// centre-minus-half-extent itself, before sub_442670 ever sees the quad: 0x443146 and 0x443213
-	// store the value to the stack and 0x443149 / 0x443216 call the CRT's floor (0x452FF0), whose
-	// result becomes the quad's left and top edge. That is where a bullet's position is really
-	// quantised. By the time sub_442670 runs, the vertices are already whole numbers, so removing
-	// its four frndint changes nothing at all - which is exactly what a run with only that patch
-	// showed. Each call is replaced by loading the same value straight back off the stack
-	// (`fld qword ptr [esp]`, three bytes plus two NOPs), which leaves the edge on its fraction.
-	static const unsigned int floor_sites[] = { 0x00443149, 0x00443216 };
-	static BYTE drop_floor[] = { 0xDD, 0x04, 0x24, 0x90, 0x90 }; // fld qword ptr [esp]; nop; nop
+	// sub_443080 is the draw function type 0 sprites go through: 0x443149 / 0x443216 call the CRT's
+	// floor (0x452FF0) for a sprite's left and top edges. Redirect both calls; the hook skips the
+	// floor for a bullet and falls through to the original floor for everything else.
 	th10_pixel_snapping_patched = -1;
 	for (unsigned int i = 0; i < 2; i++) {
-		const BYTE* site = (const BYTE*)floor_sites[i];
-		if (site[0] != 0xE8 || *(const DWORD*)(site + 1) != 0x00452FF0 - floor_sites[i] - 5) {
-			printf("th10 floor call at 0x%08X doesn't look like a known one, skipping!\n", floor_sites[i]);
+		const DWORD address = i == 0 ? 0x00443149 : 0x00443216;
+		const BYTE* site = (const BYTE*)address;
+		if (site[0] != 0xE8 || *(const DWORD*)(site + 1) != 0x00452FF0 - address - 5) {
+			printf("th10 floor call at 0x%08X doesn't look like a known one, skipping!\n", address);
 			return;
 		}
 	}
 
-	// The four frndint of sub_442670, which round what those edges came out as. Kept: they are what
-	// the other anchors (1 and 2, which never floored) still go through, and with the floor gone they
-	// now keep the fraction too.
-	static const unsigned int rounding[] = { 0x00442702, 0x00442710, 0x0044271E, 0x0044272C };
-	for (unsigned int i = 0; i < 4; i++) {
-		if (*(BYTE*)rounding[i] != 0xD9 || *(BYTE*)(rounding[i] + 1) != 0xFC) {
-			printf("th10 sprite rounding at 0x%08X doesn't look like a known one, skipping!\n", rounding[i]);
-			return;
-		}
+	static const unsigned int draw_call = 0x00443278;
+	const BYTE* draw_site = (const BYTE*)draw_call;
+	if (draw_site[0] != 0xE8 ||
+		*(const DWORD*)(draw_site + 1) != 0x00442670 - draw_call - 5) {
+		printf("th10 sprite draw call at 0x%08X doesn't look like a known one, skipping!\n", draw_call);
+		return;
 	}
 
-	for (unsigned int i = 0; i < 2; i++)
-		patch_bytes(floor_sites[i], drop_floor, sizeof(drop_floor));
-	for (unsigned int i = 0; i < 4; i++) {
-		BYTE nop[2] = { 0x90, 0x90 };
-		patch_bytes(rounding[i], nop, sizeof(nop));
-	}
-	th10_pixel_snapping_patched = 4;
-	printf("th10 sprites drawn at their fractional position (two floor calls and four frndint dropped)\n");
+	patch_call(0x00443149, th10_floor_hook);
+	patch_call(0x00443216, th10_floor_hook);
+	patch_call(draw_call, th10_bullet_draw_hook);
+	th10_pixel_snapping_patched = 1;
+	printf("th10 bullet sprites keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1378,13 +1429,10 @@ void th10_diag_dump() {
 	fprintf(file, "frames recorded: %u\n", count);
 	fprintf(file, "bullets: %u in play, %u projected forward (last game frame)\n",
 		th10_bullets_in_play, th10_bullets_moved);
-	// Whether the rounding was dropped, and what the first site holds right now: 4 with two NOPs
-	// there means the sprite submit really is drawing at the fractional position. 0 means the
-	// install never ran, -1 means a site did not look like the known instruction.
-	fprintf(file, "pixel snapping: %d of 4 frndint replaced, 0x442702 now holds %02X %02X, floor at "
-				  "0x443149 now holds %02X %02X %02X\n",
-		th10_pixel_snapping_patched, *(unsigned char*)0x00442702, *(unsigned char*)0x00442703,
-		*(unsigned char*)0x00443149, *(unsigned char*)0x0044314A, *(unsigned char*)0x0044314B);
+	// The conditional bullet path is installed when the draw and floor calls hold their jumps.
+	fprintf(file, "pixel snapping: conditional bullet path %d, 0x443278 holds %02X, floor at "
+				  "0x443149 holds %02X\n",
+		th10_pixel_snapping_patched, *(unsigned char*)0x00443278, *(unsigned char*)0x00443149);
 	// Which draw function the bullets on the chains are dispatched to: sub_4451C0 picks one of ten
 	// by ([sprite+0x35C] >> 22) & 0xF, and only type 0 ends in `push 1; call sub_442670`, the one the
 	// rounding above belongs to. Alongside it, how many bullets are on a fraction at all - with whole

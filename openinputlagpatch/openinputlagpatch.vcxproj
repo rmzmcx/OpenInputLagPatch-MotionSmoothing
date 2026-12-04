@@ -208,6 +208,7 @@
     <ClInclude Include="games\touhou9.h" />
     <ClInclude Include="games\touhou95.h" />
     <ClInclude Include="games_def.h" />
+    <ClInclude Include="games\pixel_snapping.h" />
     <ClInclude Include="limiter.h" />
     <ClInclude Include="overlay_font.h" />
     <ClInclude Include="patch_util.h" />

@@ -5,6 +5,7 @@
 #include "limiter.h"
 #include "d3d9_hook.h"
 #include "config.h"
+#include "pixel_snapping.h"
 #include "touhou165.h"
 
 using namespace Touhou165;
@@ -24,30 +25,57 @@ static int th165_pixel_snapping_patched;
 // ---------------------------------------------------------------------------
 //
 // sub_46B6C0 rounds a sprite's four quad vertices to whole pixels when bit 0 of its flags argument
-// is set, and the four frndint at 0x46B799, 0x46B7A7, 0x46B7B5 and 0x46B7C3 each feed an fsub 0.5
-// that turns the rounded value into a pixel boundary. Turning the rounding off leaves the
-// subtraction, so what used to be round(v) - 0.5 becomes v - 0.5 - the same quad on its fraction.
+// is set. The draw function's flag is cleared only for bullet VMs, so its original four frndint
+// still round every other sprite.
 //
 // Like th13 through th19 this game has no second layer: the submit function builds the vertices
 // itself from the sprite's own float position, and nothing on that path calls the CRT's floor.
 //
 // No copy of the sprite either: bullet.anm's atlases are all Format 1 (A8R8G8B8), whose 8-bit
 // antialiased edge absorbs a sample that crosses the sprite rectangle.
+static bool th165_vm_is_bullet(void* vm) {
+	unsigned char* manager = *(unsigned char**)0x004B550C;
+	return pixel_snapping_vm_in_pool(vm, manager, 0x9C, 0xE8C, 2001) ||
+		pixel_snapping_vm_in_pool(vm, manager, 0x71B4E8, 0xE8C, 2001);
+}
+
+static __declspec(naked) void th165_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, dword ptr [esp + 16]
+		push eax
+		call th165_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 8], 0FEh
+	original:
+		push ebp
+		mov ebp, esp
+		sub esp, 14h
+		push 0046B6C6h
+		ret
+	}
+}
+
 static void th165_install_bullet_pixel_snapping() {
-	static const unsigned int rounding[] = { 0x0046B799, 0x0046B7A7, 0x0046B7B5, 0x0046B7C3 };
+	static const unsigned int draw = 0x0046B6C0;
+	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
 	th165_pixel_snapping_patched = -1;
-	for (unsigned int i = 0; i < 4; i++) {
-		if (*(BYTE*)rounding[i] != 0xD9 || *(BYTE*)(rounding[i] + 1) != 0xFC) {
-			printf("th165 sprite rounding at 0x%08X doesn't look like a known one, skipping!\n", rounding[i]);
-			return;
-		}
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th165 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
 	}
-	for (unsigned int i = 0; i < 4; i++) {
-		BYTE nop[2] = { 0x90, 0x90 };
-		patch_bytes(rounding[i], nop, sizeof(nop));
-	}
-	th165_pixel_snapping_patched = 4;
-	printf("th165 sprites drawn at their fractional position (rounding dropped, half-pixel kept)\n");
+	patch_jmp(draw, th165_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th165_pixel_snapping_patched = 1;
+	printf("th165 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th165_install_patches() {
@@ -105,11 +133,8 @@ void th165_diag_dump() {
 	fprintf(file, "D3D9 device: %s\n", d3d9_hooked_device() != nullptr ? "created" : "not yet");
 	fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f\n",
 		Limiter::game_fps, Limiter::PresentRate());
-	// 90 90 means the submit really draws at the fractional position. 0 means the install never
-	// ran, -1 means a site did not match.
-	fprintf(file, "pixel snapping: %d of 4 frndint replaced, 0x0046B799 now holds %02X %02X\n",
-		th165_pixel_snapping_patched,
-		*(unsigned char*)0x0046B799, *(unsigned char*)0x0046B79A);
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x46B6C0 holds %02X\n",
+		th165_pixel_snapping_patched, *(unsigned char*)0x0046B6C0);
 
 	fclose(file);
 	printf("Wrote oilp_diag.txt\n");

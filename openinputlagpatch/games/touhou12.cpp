@@ -10,6 +10,7 @@
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
+#include "pixel_snapping.h"
 #include "touhou12.h"
 #include "player_interpolation.h"
 
@@ -335,13 +336,10 @@ void th12_diag_dump() {
 	fprintf(file, "frames recorded: %u\n", count);
 	fprintf(file, "bullets: %u in play, %u projected forward (last game frame)\n",
 		th12_bullets_in_play, th12_bullets_moved);
-	// Whether both layers were dropped, and what the first site of each holds now: 90 90 and
-	// DD 04 24 mean the sprite submit really draws at the fractional position. 0 means the install
-	// never ran, -1 means a site did not look like the known instruction.
-	fprintf(file, "pixel snapping: %d of 4 frndint replaced, 0x459EFA now holds %02X %02X, "
-				  "floor at 0x45A6A9 now holds %02X %02X %02X\n",
-		th12_pixel_snapping_patched, *(unsigned char*)0x00459EFA, *(unsigned char*)0x00459EFB,
-		*(unsigned char*)0x0045A6A9, *(unsigned char*)0x0045A6AA, *(unsigned char*)0x0045A6AB);
+	// The conditional path is installed when the draw and floor call sites hold their jumps.
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x459E50 holds %02X, "
+				  "floor call at 0x45A6A9 holds %02X\n",
+		th12_pixel_snapping_patched, *(unsigned char*)0x00459E50, *(unsigned char*)0x0045A6A9);
 	fprintf(file, "player: %u body, %u option and %u shot sprite(s) projected (last game frame)\n",
 		th12_body_sprites, th12_option_sprites, th12_shot_sprites);
 	fprintf(file, "player: %u sprite(s) this frame had no movement record (should stay 0)\n",
@@ -1212,18 +1210,65 @@ static void th12_skip_present_setup(DWORD address, size_t size) {
 // 0x459F24, each followed by an fsub 0.5 and gated on test bl, 1. Every draw function reaches them
 // the way th11's do: compute the vertices, then push 1 and commit.
 //
-// Both layers have to go. NOPing only the frndint leaves the vertices whole, which is what th11
-// showed; dropping only the floor would leave the frndint putting them back. The two calls become
-// fld qword ptr [esp] (the value the same code has just stored there) plus two NOPs, so the edges
-// keep their fraction, and the four frndint become NOPs, turning round(v) - 0.5 into v - 0.5.
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint still
+// round every other sprite. The two calls to the CRT's floor in sub_45A570 are also conditional:
+// a bullet keeps the fractional edge, while every other sprite reaches the original floor.
 //
 // No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased edge, the
 // same measurement th10 and th11 give, so a sample crossing the sprite rectangle mixes into that
 // gradient instead of into the neighbour.
+static bool th12_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th12_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0x64, 0x9F8, 2001);
+}
+
+static __declspec(naked) void th12_floor_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, esi
+		push eax
+		call th12_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		jne bullet
+		push 00493290h
+		ret
+	bullet:
+		fld qword ptr [esp + 4]
+		ret
+	}
+}
+
+static __declspec(naked) void th12_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		push eax
+		call th12_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 4], 0FEh
+	original:
+		fld dword ptr ds:[004D47E8h]
+		push 00459E56h
+		ret
+	}
+}
+
 static void th12_install_bullet_pixel_snapping() {
 	static const unsigned int floor_sites[] = { 0x0045A6A9, 0x0045A7AD };
-	static BYTE drop_floor[] = { 0xDD, 0x04, 0x24, 0x90, 0x90 };
-	static const unsigned int rounding[] = { 0x00459EFA, 0x00459F08, 0x00459F16, 0x00459F24 };
+	static const unsigned int draw = 0x00459E50;
+	static const BYTE draw_expected[] = { 0xD9, 0x05, 0xE8, 0x47, 0x4D, 0x00 };
 	th12_pixel_snapping_patched = -1;
 	for (unsigned int i = 0; i < 2; i++) {
 		const BYTE* site = (const BYTE*)floor_sites[i];
@@ -1232,20 +1277,18 @@ static void th12_install_bullet_pixel_snapping() {
 			return;
 		}
 	}
-	for (unsigned int i = 0; i < 4; i++) {
-		if (*(BYTE*)rounding[i] != 0xD9 || *(BYTE*)(rounding[i] + 1) != 0xFC) {
-			printf("th12 sprite rounding at 0x%08X doesn't look like a known one, skipping!\n", rounding[i]);
-			return;
-		}
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th12 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
 	}
-	for (unsigned int i = 0; i < 2; i++)
-		patch_bytes(floor_sites[i], drop_floor, sizeof(drop_floor));
-	for (unsigned int i = 0; i < 4; i++) {
-		BYTE nop[2] = { 0x90, 0x90 };
-		patch_bytes(rounding[i], nop, sizeof(nop));
+	for (unsigned int i = 0; i < 2; i++) {
+		patch_call(floor_sites[i], th12_floor_hook);
 	}
-	th12_pixel_snapping_patched = 4;
-	printf("th12 sprites drawn at their fractional position (two floor calls and four frndint dropped)\n");
+	patch_jmp(draw, th12_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th12_pixel_snapping_patched = 1;
+	printf("th12 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th12_install_patches() {

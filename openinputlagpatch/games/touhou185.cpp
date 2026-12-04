@@ -9,6 +9,7 @@
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
+#include "pixel_snapping.h"
 #include "touhou185.h"
 #include "player_interpolation.h"
 
@@ -932,10 +933,8 @@ void th185_diag_dump() {
 	fprintf(file, "player movement: up to %.2f px per frame since the last dump\n",
 		th185_player_movement);
 	th185_player_movement = 0.0f;
-	// Whether the rounding was dropped: 90 90 means the submit really draws at the
-	// fractional position. 0 means the install never ran, -1 means a site did not match.
-	fprintf(file, "pixel snapping: %d of 4 frndint replaced, 0x00480529 now holds %02X %02X\n",
-		th185_pixel_snapping_patched, *(unsigned char*)0x00480529, *(unsigned char*)(0x00480529 + 1));
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x4803D0 holds %02X\n",
+		th185_pixel_snapping_patched, *(unsigned char*)0x004803D0);
 	fprintf(file, "lasers: %u straight laser(s) in play, %u projected forward\n",
 		th185_lasers_seen, th185_lasers_projected);
 
@@ -1097,8 +1096,8 @@ static void th185_skip_present_setup(DWORD address) {
 //
 // th185 rounds a sprite's four quad vertices to whole pixels when bit 0 of its flags
 // argument is set, which is where a bullet's position stops being fractional. The four
-// frndint below each feed an fsub 0.5: turning the rounding off leaves the subtraction,
-// so what used to be round(v) - 0.5 becomes v - 0.5 - the same quad on its fraction.
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint
+// still round every other sprite.
 //
 // This game has no second layer: the submit function builds the vertices itself from the
 // sprite's own float position and nothing on that path calls the CRT's floor, unlike th10
@@ -1106,21 +1105,48 @@ static void th185_skip_present_setup(DWORD address) {
 //
 // No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased
 // edge, so a sample crossing the sprite rectangle mixes into that gradient.
+static bool th185_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th185_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0xEC, 0xFE4, 2001);
+}
+
+static __declspec(naked) void th185_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, dword ptr [esp + 16]
+		push eax
+		call th185_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 8], 0FEh
+	original:
+		push ebp
+		mov ebp, esp
+		sub esp, 14h
+		push 004803D6h
+		ret
+	}
+}
+
 static void th185_install_bullet_pixel_snapping() {
-	static const unsigned int rounding[] = { 0x00480529, 0x00480537, 0x00480545, 0x00480553 };
+	static const unsigned int draw = 0x004803D0;
+	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
 	th185_pixel_snapping_patched = -1;
-	for (unsigned int i = 0; i < 4; i++) {
-		if (*(BYTE*)rounding[i] != 0xD9 || *(BYTE*)(rounding[i] + 1) != 0xFC) {
-			printf("th185 sprite rounding at 0x%08X doesn't look like a known one, skipping!\n", rounding[i]);
-			return;
-		}
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th185 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
 	}
-	for (unsigned int i = 0; i < 4; i++) {
-		BYTE nop[2] = { 0x90, 0x90 };
-		patch_bytes(rounding[i], nop, sizeof(nop));
-	}
-	th185_pixel_snapping_patched = 4;
-	printf("th185 sprites drawn at their fractional position (rounding dropped, half-pixel kept)\n");
+	patch_jmp(draw, th185_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th185_pixel_snapping_patched = 1;
+	printf("th185 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th185_install_patches() {
