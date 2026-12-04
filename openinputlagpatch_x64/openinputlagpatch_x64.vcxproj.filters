@@ -9,10 +9,10 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\openinputlagpatch\common.cpp"><Filter>Shared</Filter></ClCompile>
-    <ClCompile Include="..\openinputlagpatch\limiter.cpp"><Filter>Shared</Filter></ClCompile>
-    <ClCompile Include="..\openinputlagpatch\patch_util.cpp"><Filter>Shared</Filter></ClCompile>
-    <ClCompile Include="..\openinputlagpatch\sha256.c"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="common\common.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="common\limiter.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="common\patch_util.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="common\sha256.c"><Filter>Shared</Filter></ClCompile>
     <ClCompile Include="d3d11_hook.cpp" />
     <ClCompile Include="dllmain.cpp" />
     <ClCompile Include="overlay_x64.cpp" />
@@ -21,14 +21,16 @@
     <ClCompile Include="games\touhou6nc.cpp"><Filter>Games</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\openinputlagpatch\common.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="..\openinputlagpatch\config.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="..\openinputlagpatch\default_ini.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="..\openinputlagpatch\fps_target.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="..\openinputlagpatch\limiter.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="..\openinputlagpatch\overlay.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="..\openinputlagpatch\patch_util.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="..\openinputlagpatch\sha256.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\common.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\config.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\default_ini.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\fps_target.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\games.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\limiter.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\overlay.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\patch_util.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\player_interpolation.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="common\sha256.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="d3d11_hook.h" />
     <ClInclude Include="x64_config.h" />
     <ClInclude Include="x64_games.h" />

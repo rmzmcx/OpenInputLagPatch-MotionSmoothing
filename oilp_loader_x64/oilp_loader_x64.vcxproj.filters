@@ -6,15 +6,15 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\openinputlagpatch\common.cpp"><Filter>Shared</Filter></ClCompile>
-    <ClCompile Include="..\openinputlagpatch\sha256.c"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="..\openinputlagpatch_x64\common\common.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="..\openinputlagpatch_x64\common\sha256.c"><Filter>Shared</Filter></ClCompile>
     <ClCompile Include="..\openinputlagpatch_x64\x64_games.cpp"><Filter>Shared</Filter></ClCompile>
     <ClCompile Include="main.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\openinputlagpatch\common.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="..\openinputlagpatch\fps_target.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="..\openinputlagpatch\sha256.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="..\openinputlagpatch_x64\common\common.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="..\openinputlagpatch_x64\common\fps_target.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="..\openinputlagpatch_x64\common\sha256.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="..\openinputlagpatch_x64\x64_games.h"><Filter>Shared</Filter></ClInclude>
   </ItemGroup>
 </Project>

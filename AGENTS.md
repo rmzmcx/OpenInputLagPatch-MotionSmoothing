@@ -5,6 +5,8 @@
 ## 工作文件夹规则
 
 - 需求原文： `.\docs\interpolation.md`，**只读、禁止修改**。
+- x86 与 x64 的代码文件保持隔离。x64 工程只引用 `.\openinputlagpatch_x64\` 和
+  `.\oilp_loader_x64\` 下的源文件，不直接编译 `.\openinputlagpatch\` 中的文件。
 - 参考优先级：云端参考仓库 > 本地参考仓库 > 自行逆向分析
   - 仅在参考仓库内查找不到相关信息时才自行进行逆向，任何新逆向都需要先询问并得到我的允许。
 - Github 云端参考仓库：
@@ -25,7 +27,14 @@
 ```
 & 'E:\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe' openinputlagpatch.sln /m /p:Configuration=Release /v:minimal /nologo
 ```
-- `.\build\` 放产物、中间文件和测试构建：`openinputlagpatch.dll`、`oilp_loader.exe`以及 pdb / lib / exp。
+- x64 Release 构建：
+```
+& 'E:\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe' openinputlagpatch.sln /m /p:Configuration=Release /p:Platform=x64 /v:minimal /nologo
+```
+- `.\build\` 放 x86 产物、中间文件和测试构建：`openinputlagpatch.dll`、`oilp_loader.exe`以及 pdb / lib / exp。
+- `.\build\x64\` 放 x64 产物：`openinputlagpatch_x64.dll`、`oilp_loader_x64.exe`以及 pdb。
+- x86 游戏使用 `oilp_loader.exe` 和 `openinputlagpatch.dll`；x64 游戏使用
+  `oilp_loader_x64.exe` 和 `openinputlagpatch_x64.dll`。
 - 不要由 AI 启动游戏，让用户自己部署、启动和测试。
 - 例如：th15 的目录：`E:\东方MotionSmoothing相关\原版游戏\[th15] 东方绀珠传 (汉化版+日文版)\`
 - 用户实测后按 `U` 会在游戏目录导出 `oilp_diag.txt`。先看这个文件再下结论，不要凭猜测下判断。
@@ -34,16 +43,28 @@
 
 - `.\docs\CHANGELOG\`：只放更新记录。
   - `CHANGELOG.en.md` / `CHANGELOG.zh-CN.md` / `CHANGELOG.ja.md`（中英日三版）：等用户确认功能没问题之后才写。只记录已经在游戏里实测确认的改动，标题用 `- **一句话**（`commit`）`，正文分段讲「为什么」，结尾要写清还没做的部分。
-  - `Non-AI-CHANGELOG.zh-CN.md` 由人工书写。未经用户明确允许，AI 严禁改动。
-  - `Non-AI-CHANGELOG.en.md` 与 `Non-AI-CHANGELOG.ja.md` 由 AI 维护，只翻译
-   `Non-AI-CHANGELOG.zh-CN.md` 的内容。严禁增删、改写、纠正或补充原文；发现原文有疑问时先向用户确认。
-- `.\Release\` 只放发布相关：`openinputlagpatch.dll`、`oilp_loader.exe`、发布 zip，以及文档与打 zip 用的暂存目录
+  - `CHANGELOG_x64.en.md` / `CHANGELOG_x64.zh-CN.md` / `CHANGELOG_x64.ja.md`（中英日三版）：x64 部分单独记录，写法和等待实测确认的时机与 x86 版相同。
+- `Non-AI-CHANGELOG.zh-CN.md` 由人工书写。未经用户明确允许，AI 严禁改动。
+- `Non-AI-CHANGELOG.en.md` 与 `Non-AI-CHANGELOG.ja.md` 由 AI 维护，只翻译 `Non-AI-CHANGELOG.zh-CN.md` 的内容。严禁增删、改写、纠正或补充原文；发现原文有疑问时先向用户确认。
+- `.\Release\` 只放发布相关：`x86\`、`x64\`、发布 zip，以及文档与打 zip 用的暂存目录。
+  - `x86\` 放 `openinputlagpatch.dll` 与 `oilp_loader.exe`。
+  - `x64\` 放 `openinputlagpatch_x64.dll` 与 `oilp_loader_x64.exe`。
   - `RELEASE_NOTES_v<ver>.md`：写「v<ver> 改动 / 安装 / 配置 / 校验」，作为 GitHub release 的正文，**不进压缩包**。
   - `UPDATES&USAGES_v<ver>.md`：就是 `RELEASE_NOTES_v<ver>.md` 去掉「校验」那一节，**进压缩包**。
-  - `RELEASE_NOTES_v<ver>.md` `UPDATES&USAGES_v<ver>.md` 都是三段 `<details>`（依次为 `简体中文 / Simplified Chinese`、`日本語 / Japanese` 与 `English / 英文`），标题形如 `# OpenInputLagPatch - Motion Smoothing v1.7（简体中文）` / `# OpenInputLagPatch - Motion Smoothing v1.7（日本語）` / `# OpenInputLagPatch - Motion Smoothing v1.7`，正文小节的写法参考 `.\Release\UPDATES&USAGES_v1.14.md`。「改动」内容必须取自 `.\docs\CHANGELOG\Non-AI-CHANGELOG.zh-CN.md` 的对应版本。AI 不自行补写更新内容；若人工版缺少该版本记录，先在对话中列出本次更新内容，等用户写入人工版后再继续生成发布文档。「安装、配置、校验」等其它发布信息可单独维护。
-  - `dist\`：暂存目录，zip 里就是它里面的几个文件。
+  - `RELEASE_NOTES_v<ver>.md` `UPDATES&USAGES_v<ver>.md` 都是三段 `<details>`（依次为 `简体中文 / Simplified Chinese`、`日本語 / Japanese` 与 `English / 英文`），标题形如 `# OpenInputLagPatch - Motion Smoothing v1.7（简体中文）` / `# OpenInputLagPatch - Motion Smoothing v1.7（日本語）` / `# OpenInputLagPatch - Motion Smoothing v1.7`，正文小节的写法参考 `.\Release\UPDATES&USAGES_v1.14.md`。「改动」内容必须取自 `.\docs\CHANGELOG\Non-AI-CHANGELOG.zh-CN.md` 的对应版本，x86 和 x64 的改动都由用户手动记录。AI 不自行补写更新内容；若人工版缺少该版本记录，先在对话中列出本次更新内容，等用户写入人工版后再继续生成发布文档。「安装、配置、校验」等其它发布信息可单独维护。
+  - `dist\`：暂存目录。发布 zip 的根目录保持同样的平铺结构，`UPDATES&USAGES_v<ver>.md` 与两个文件夹同级，`x86\` 和 `x64\` 内不再套目录。
+```
+dist\
+  x86\
+    openinputlagpatch.dll
+    oilp_loader.exe
+  x64\
+    openinputlagpatch_x64.dll
+    oilp_loader_x64.exe
+  UPDATES&USAGES_v<ver>.md
+```
   - `OpenInputLagPatch-<变体>_v<ver>_<日期>_<commit>.zip`：发布 zip，示例名称 `OpenInputLagPatch-NoMS_v1.6_2026-10-08_679e118.zip`（`NoMS` = 不含补帧的版本；`MS` = 补帧版）。
-    - **发布 zip 里只有三个文件，平铺、不要多套一层目录**：`openinputlagpatch.dll`、`oilp_loader.exe`、`UPDATES&USAGES_v<ver>.md`。
+    - 发布 zip 的根目录只放 `x86\`、`x64\` 与 `UPDATES&USAGES_v<ver>.md`。
 - commit 信息用**长说明**，写清补帧的实现进展与「为什么」，不是 changelog。
 - tag 由用户自己打，历史上是 `v1.4`、`v1.5`、`V1.6`（大小写不一致）。
 

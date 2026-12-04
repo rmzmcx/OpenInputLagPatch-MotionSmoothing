@@ -53,7 +53,7 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\openinputlagpatch_x64;$(ProjectDir)..\openinputlagpatch;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\openinputlagpatch_x64;$(ProjectDir)..\openinputlagpatch_x64\common;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>OILP_X64;OILP_LOADER;_WINDOWS;_CONSOLE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
@@ -85,15 +85,15 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\openinputlagpatch\common.cpp" />
-    <ClCompile Include="..\openinputlagpatch\sha256.c" />
+    <ClCompile Include="..\openinputlagpatch_x64\common\common.cpp" />
+    <ClCompile Include="..\openinputlagpatch_x64\common\sha256.c" />
     <ClCompile Include="..\openinputlagpatch_x64\x64_games.cpp" />
     <ClCompile Include="main.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\openinputlagpatch\common.h" />
-    <ClInclude Include="..\openinputlagpatch\fps_target.h" />
-    <ClInclude Include="..\openinputlagpatch\sha256.h" />
+    <ClInclude Include="..\openinputlagpatch_x64\common\common.h" />
+    <ClInclude Include="..\openinputlagpatch_x64\common\fps_target.h" />
+    <ClInclude Include="..\openinputlagpatch_x64\common\sha256.h" />
     <ClInclude Include="..\openinputlagpatch_x64\x64_games.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

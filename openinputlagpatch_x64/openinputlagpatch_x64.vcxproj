@@ -53,11 +53,11 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)..\openinputlagpatch;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)common;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>OILP_X64;_WINDOWS;_USRDLL;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <ResourceCompile>
-      <AdditionalIncludeDirectories>$(ProjectDir)..\openinputlagpatch;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)common;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ResourceCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -88,10 +88,10 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\openinputlagpatch\common.cpp" />
-    <ClCompile Include="..\openinputlagpatch\limiter.cpp" />
-    <ClCompile Include="..\openinputlagpatch\patch_util.cpp" />
-    <ClCompile Include="..\openinputlagpatch\sha256.c" />
+    <ClCompile Include="common\common.cpp" />
+    <ClCompile Include="common\limiter.cpp" />
+    <ClCompile Include="common\patch_util.cpp" />
+    <ClCompile Include="common\sha256.c" />
     <ClCompile Include="d3d11_hook.cpp" />
     <ClCompile Include="dllmain.cpp" />
     <ClCompile Include="overlay_x64.cpp" />
@@ -100,14 +100,16 @@
     <ClCompile Include="games\touhou6nc.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\openinputlagpatch\common.h" />
-    <ClInclude Include="..\openinputlagpatch\config.h" />
-    <ClInclude Include="..\openinputlagpatch\default_ini.h" />
-    <ClInclude Include="..\openinputlagpatch\fps_target.h" />
-    <ClInclude Include="..\openinputlagpatch\limiter.h" />
-    <ClInclude Include="..\openinputlagpatch\overlay.h" />
-    <ClInclude Include="..\openinputlagpatch\patch_util.h" />
-    <ClInclude Include="..\openinputlagpatch\sha256.h" />
+    <ClInclude Include="common\common.h" />
+    <ClInclude Include="common\config.h" />
+    <ClInclude Include="common\default_ini.h" />
+    <ClInclude Include="common\fps_target.h" />
+    <ClInclude Include="common\games.h" />
+    <ClInclude Include="common\limiter.h" />
+    <ClInclude Include="common\overlay.h" />
+    <ClInclude Include="common\patch_util.h" />
+    <ClInclude Include="common\player_interpolation.h" />
+    <ClInclude Include="common\sha256.h" />
     <ClInclude Include="d3d11_hook.h" />
     <ClInclude Include="x64_config.h" />
     <ClInclude Include="x64_games.h" />
