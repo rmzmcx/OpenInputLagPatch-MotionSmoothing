@@ -162,16 +162,18 @@ static void th6_install_subpixel_sprites() {
 }
 
 // ---------------------------------------------------------------------------
-// Per-sprite textures for the bullets
+// Packed textures for the bullets
 // ---------------------------------------------------------------------------
 //
 // A bullet's rectangle sits edge to edge with its neighbours in etama3/etama4, so a fractional
-// draw position makes the edge samples reach into the sprite next door. The equivalent of clamping
-// the sample to the sprite's own rectangle is to give that sprite a texture of its own: the UV then
-// runs over the whole texture, and D3DTADDRESS_CLAMP pins anything that strays past an edge to that
-// edge's texel. Nothing is squeezed and nothing moves.
+// draw position makes the edge samples reach into the sprite next door. The sprites are copied,
+// premultiplied, into one shared texture with transparent padding around each copy; the UV covers
+// the padded copy but maps onto the original rectangle. A fractional draw then blends the sprite
+// against nothing instead of against the neighbouring sprite, and the premultiplied colour keeps
+// the edge brightness exact when the source blend is ONE. One texture keeps a run of bullet draws
+// from switching textures at every sprite, the way th07 and th08 do it.
 //
-// Only the sprites the bullet manager actually draws get a texture; everything else keeps using the
+// Only the sprites the bullet manager actually draws get a copy; everything else keeps using the
 // atlas exactly as before. The atlas itself is left alone and never released.
 static const unsigned int th6_sprite_entry_size = 0x38;
 static const unsigned int th6_sprite_entries = 2048;
@@ -182,10 +184,30 @@ static const unsigned int th6_bt_size = 0x5C4;       // sizeof(Bullet)
 static const unsigned int th6_bt_state_offset = 0x5BE;
 static unsigned char* th6_bt_manager = (unsigned char*)0x005A5FF8;
 
-static IDirect3DTexture8* th6_bullet_texture[th6_sprite_entries];
 static bool th6_bullet_sprite[th6_sprite_entries];
-static bool th6_bullet_texture_failed[th6_sprite_entries];
 static bool th6_bullet_atlas[th6_texture_entries];
+static const unsigned int th6_bt_array_offset = 0x5600;
+static const unsigned int th6_bullet_vm_size = 0x110;
+static const unsigned int th6_vm_color_offset = 0x7C;
+static const unsigned int th6_vm_flags_offset = 0x80;
+static bool th6_in_bullet_draw;
+static const int th6_pack_width = 1024;
+static const int th6_pack_height = 1024;
+static const int th6_pack_padding = 2;
+static IDirect3DTexture8* th6_pack_texture;
+static int th6_pack_slot = -1;
+static int th6_pack_x, th6_pack_y, th6_pack_row;
+
+struct Th6PackedSprite {
+    unsigned char* copy;
+    IDirect3DTexture8* atlas;
+    float u_scale;
+    float v_scale;
+    float u_offset;
+    float v_offset;
+    bool failed;
+};
+static Th6PackedSprite th6_packed_sprites[th6_sprite_entries];
 
 // The bullet manager only hands out the vms it draws itself. Sprites that belong to the same
 // atlas are pulled in as well: a ring bullet is a circle plus a ring, and the ring can sit in a
@@ -195,13 +217,14 @@ static void th6_collect_bullet_sprites() {
     if (manager == nullptr)
         return;
 
-    unsigned char* bullets = th6_bt_manager + 0x5600;
+    unsigned char* bullets = th6_bt_manager + th6_bt_array_offset;
     for (unsigned int i = 0; i < th6_bt_slots; i++) {
         unsigned char* bullet = bullets + i * th6_bt_size;
         if (*(unsigned short*)(bullet + th6_bt_state_offset) == 0)
             continue;
         for (unsigned int slot = 1; slot <= 4; slot++) {
-            unsigned char* sprite = *(unsigned char**)(bullet + 0x110 * slot + 0xC0);
+            unsigned char* sprite =
+                *(unsigned char**)(bullet + th6_bullet_vm_size * slot + 0xC0);
             if (sprite == nullptr)
                 continue;
             unsigned int offset = (unsigned int)(sprite - manager);
@@ -235,25 +258,186 @@ static void th6_collect_bullet_sprites() {
     }
 }
 
-static IDirect3DTexture8* th6_bullet_texture_for(unsigned char* manager, unsigned char* sprite) {
+static int th6_bullet_sprite_index(unsigned char* vm) {
+    unsigned char* manager = *(unsigned char**)0x006D4588;
+    if (manager == nullptr)
+        return -1;
+
+    const int sprite_id = *(const short*)(vm + 0xB0);
+    if (sprite_id < 0 || (unsigned int)sprite_id >= th6_sprite_entries)
+        return -1;
+    unsigned char* sprite = *(unsigned char**)(vm + 0xC0);
+    unsigned char* original = manager + (size_t)sprite_id * th6_sprite_entry_size;
+    if (sprite != original && sprite != th6_packed_sprites[sprite_id].copy)
+        return -1;
+    return th6_bullet_sprite[sprite_id] ? sprite_id : -1;
+}
+
+static bool th6_vm_is_rotating(unsigned char* vm) {
+    const float* rotation = (const float*)vm;
+    return rotation[0] != 0.0f || rotation[1] != 0.0f || rotation[2] != 0.0f;
+}
+
+static bool th6_vm_is_bullet(unsigned char* vm) {
+    unsigned char* bullets = th6_bt_manager + th6_bt_array_offset;
+    if (vm < bullets || vm >= bullets + th6_bt_slots * th6_bt_size)
+        return false;
+    const unsigned int offset = (unsigned int)(vm - bullets) % th6_bt_size;
+    // Only the head VM is the bullet itself. The four spawn/despawn VMs fade their vertex colour
+    // out; premultiplying those would make the fade brighter than the game's own draw.
+    return offset < th6_bullet_vm_size;
+}
+
+static bool th6_vm_uses_additive_color(unsigned char* vm) {
+    return (*(const unsigned int*)(vm + th6_vm_flags_offset) & (1u << 3)) != 0;
+}
+
+static void th6_premultiply_vertex_color(unsigned char* vm) {
+    unsigned int* color = (unsigned int*)(vm + th6_vm_color_offset);
+    const unsigned int value = *color;
+    const unsigned int a = value >> 24;
+    if (a == 0xFF)
+        return;
+    const unsigned int r = (value >> 16) & 0xFF;
+    const unsigned int g = (value >> 8) & 0xFF;
+    const unsigned int b = value & 0xFF;
+    if (r == a && g == a && b == a)
+        return;
+    *color = (a << 24) | (((r * a + 127) / 255) << 16) |
+             (((g * a + 127) / 255) << 8) | ((b * a + 127) / 255);
+}
+
+static bool th6_bullet_blend_one;
+static DWORD th6_bullet_base_src_blend = D3DBLEND_SRCALPHA;
+
+static void th6_set_src_blend(bool one) {
+    if (th6_bullet_blend_one == one)
+        return;
+    IDirect3DDevice8* device = CEngine::Instance->d3d8_device;
+    if (device == nullptr)
+        return;
+    if (one)
+        device->GetRenderState(D3DRS_SRCBLEND, &th6_bullet_base_src_blend);
+    device->SetRenderState(D3DRS_SRCBLEND, one ? D3DBLEND_ONE : th6_bullet_base_src_blend);
+    th6_bullet_blend_one = one;
+}
+
+static int th6_take_texture_slot(unsigned char* manager) {
+    for (int i = (int)th6_texture_entries; i-- > 0;) {
+        if (*(IDirect3DTexture8**)(manager + th6_anm_textures_offset + i * 4) == nullptr)
+            return i;
+    }
+    return -1;
+}
+
+static bool th6_ensure_pack(unsigned char* manager) {
+    if (th6_pack_texture == nullptr) {
+        IDirect3DDevice8* device = CEngine::Instance->d3d8_device;
+        if (device == nullptr)
+            return false;
+        if (device->CreateTexture(th6_pack_width, th6_pack_height, 1, 0, D3DFMT_A8R8G8B8,
+                D3DPOOL_MANAGED, &th6_pack_texture) != D3D_OK) {
+            th6_pack_texture = nullptr;
+            return false;
+        }
+        D3DLOCKED_RECT target;
+        if (th6_pack_texture->LockRect(0, &target, nullptr, 0) == D3D_OK) {
+            for (int y = 0; y < th6_pack_height; y++)
+                memset((unsigned char*)target.pBits + y * target.Pitch, 0,
+                       (size_t)th6_pack_width * 4);
+            th6_pack_texture->UnlockRect(0);
+        }
+    }
+
+    if (th6_pack_slot < 0 || (unsigned int)th6_pack_slot >= th6_texture_entries ||
+        *(IDirect3DTexture8**)(manager + th6_anm_textures_offset + th6_pack_slot * 4) !=
+            th6_pack_texture) {
+        const int slot = th6_take_texture_slot(manager);
+        if (slot < 0)
+            return false;
+        th6_pack_slot = slot;
+        *(IDirect3DTexture8**)(manager + th6_anm_textures_offset + slot * 4) = th6_pack_texture;
+        for (unsigned int i = 0; i < th6_sprite_entries; i++) {
+            if (th6_packed_sprites[i].copy != nullptr)
+                *(int*)th6_packed_sprites[i].copy = slot;
+        }
+    }
+    return true;
+}
+
+static bool th6_premultiply_row(
+    unsigned char* dst, const unsigned char* src, int pixels, D3DFORMAT format) {
+    if (format == D3DFMT_A4R4G4B4) {
+        for (int i = 0; i < pixels; i++) {
+            const unsigned int v = *(const unsigned short*)(src + i * 2);
+            const unsigned int a = (v >> 12) & 0xF;
+            unsigned char* out = dst + i * 4;
+            out[0] = (unsigned char)(((v & 0xF) * a * 17 + 7) / 15);
+            out[1] = (unsigned char)((((v >> 4) & 0xF) * a * 17 + 7) / 15);
+            out[2] = (unsigned char)((((v >> 8) & 0xF) * a * 17 + 7) / 15);
+            out[3] = (unsigned char)(a * 17);
+        }
+        return true;
+    }
+    if (format == D3DFMT_A1R5G5B5) {
+        for (int i = 0; i < pixels; i++) {
+            const unsigned int v = *(const unsigned short*)(src + i * 2);
+            const unsigned int a = (v >> 15) & 1;
+            unsigned char* out = dst + i * 4;
+            out[0] = (unsigned char)(((v & 0x1F) * 255 / 31) * a);
+            out[1] = (unsigned char)((((v >> 5) & 0x1F) * 255 / 31) * a);
+            out[2] = (unsigned char)((((v >> 10) & 0x1F) * 255 / 31) * a);
+            out[3] = (unsigned char)(a * 255);
+        }
+        return true;
+    }
+    if (format == D3DFMT_R5G6B5) {
+        for (int i = 0; i < pixels; i++) {
+            const unsigned int v = *(const unsigned short*)(src + i * 2);
+            unsigned char* out = dst + i * 4;
+            out[0] = (unsigned char)((v & 0x1F) * 255 / 31);
+            out[1] = (unsigned char)(((v >> 5) & 0x3F) * 255 / 63);
+            out[2] = (unsigned char)(((v >> 11) & 0x1F) * 255 / 31);
+            out[3] = 0xFF;
+        }
+        return true;
+    }
+    if (format == D3DFMT_A8R8G8B8 || format == D3DFMT_X8R8G8B8) {
+        const bool has_alpha = format == D3DFMT_A8R8G8B8;
+        for (int i = 0; i < pixels; i++) {
+            const unsigned int v = *(const unsigned int*)(src + i * 4);
+            const unsigned int a = has_alpha ? ((v >> 24) & 0xFF) : 0xFF;
+            unsigned char* out = dst + i * 4;
+            out[0] = (unsigned char)(((v & 0xFF) * a + 127) / 255);
+            out[1] = (unsigned char)((((v >> 8) & 0xFF) * a + 127) / 255);
+            out[2] = (unsigned char)((((v >> 16) & 0xFF) * a + 127) / 255);
+            out[3] = (unsigned char)a;
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool th6_pack_sprite(
+    unsigned char* manager, unsigned char* sprite, Th6PackedSprite& out) {
     const int texture_index = *(int*)sprite;
     if (texture_index < 0 || (unsigned int)texture_index >= th6_texture_entries)
-        return nullptr;
+        return false;
 
     IDirect3DTexture8* atlas = *(IDirect3DTexture8**)(manager + th6_anm_textures_offset + texture_index * 4);
     if (atlas == nullptr)
-        return nullptr;
+        return false;
 
     const int width = (int)(*(float*)(sprite + 0x30) + 0.5f);
     const int height = (int)(*(float*)(sprite + 0x2C) + 0.5f);
     const int left = (int)(*(float*)(sprite + 0x04) + 0.5f);
     const int top = (int)(*(float*)(sprite + 0x08) + 0.5f);
     if (width <= 0 || height <= 0 || width > 256 || height > 256)
-        return nullptr;
+        return false;
 
     D3DSURFACE_DESC description;
     if (atlas->GetLevelDesc(0, &description) != D3D_OK)
-        return nullptr;
+        return false;
 
     unsigned int bpp;
     switch (description.Format) {
@@ -267,92 +451,167 @@ static IDirect3DTexture8* th6_bullet_texture_for(unsigned char* manager, unsigne
         bpp = 2;
         break;
     default:
-        return nullptr;
+        return false;
     }
 
     D3DLOCKED_RECT source_rect;
     if (atlas->LockRect(0, &source_rect, nullptr, D3DLOCK_READONLY) != D3D_OK)
-        return nullptr;
+        return false;
 
-    IDirect3DTexture8* target = nullptr;
-    if (CEngine::Instance->d3d8_device->CreateTexture(width, height, 1, 0, description.Format,
-            D3DPOOL_MANAGED, &target) != D3D_OK) {
+    if (!th6_ensure_pack(manager)) {
         atlas->UnlockRect(0);
-        return nullptr;
+        return false;
     }
 
-    D3DLOCKED_RECT target_rect;
-    if (target->LockRect(0, &target_rect, nullptr, 0) != D3D_OK) {
+    const int block_width = width + th6_pack_padding * 2;
+    const int block_height = height + th6_pack_padding * 2;
+    if (th6_pack_x + block_width > th6_pack_width) {
+        th6_pack_x = 0;
+        th6_pack_y += th6_pack_row;
+        th6_pack_row = 0;
+    }
+    if (th6_pack_y + block_height > th6_pack_height) {
         atlas->UnlockRect(0);
-        target->Release();
-        return nullptr;
+        return false;
+    }
+    const int packed_x = th6_pack_x;
+    const int packed_y = th6_pack_y;
+    th6_pack_x += block_width;
+    if (block_height > th6_pack_row)
+        th6_pack_row = block_height;
+
+    D3DLOCKED_RECT target_rect;
+    if (th6_pack_texture->LockRect(0, &target_rect, nullptr, 0) != D3D_OK) {
+        atlas->UnlockRect(0);
+        return false;
     }
 
     for (int y = 0; y < height; y++) {
         const int sy = top + y;
         if (sy < 0 || sy >= (int)description.Height)
             continue;
-        unsigned char* source_row = (unsigned char*)source_rect.pBits + sy * source_rect.Pitch;
-        unsigned char* target_row = (unsigned char*)target_rect.pBits + y * target_rect.Pitch;
-        for (int x = 0; x < width; x++) {
-            const int sx = left + x;
-            if (sx < 0 || sx >= (int)description.Width)
-                continue;
-            memcpy(target_row + x * bpp, source_row + sx * bpp, bpp);
+        const int first = left < 0 ? -left : 0;
+        int count = (int)description.Width - left - first;
+        if (count > width)
+            count = width;
+        if (count <= 0)
+            continue;
+        unsigned char* target_row = (unsigned char*)target_rect.pBits +
+                                    (packed_y + th6_pack_padding + y) * target_rect.Pitch +
+                                    (packed_x + th6_pack_padding) * 4;
+        const unsigned char* source_row =
+            (const unsigned char*)source_rect.pBits + sy * source_rect.Pitch;
+        if (!th6_premultiply_row(target_row + first * 4, source_row + (left + first) * bpp,
+                count, description.Format)) {
+            atlas->UnlockRect(0);
+            th6_pack_texture->UnlockRect(0);
+            return false;
         }
     }
 
     atlas->UnlockRect(0);
-    target->UnlockRect(0);
-    return target;
+    th6_pack_texture->UnlockRect(0);
+
+    if (out.copy == nullptr) {
+        out.copy = (unsigned char*)malloc(th6_sprite_entry_size);
+        if (out.copy == nullptr)
+            return false;
+    }
+    memcpy(out.copy, sprite, th6_sprite_entry_size);
+    *(int*)out.copy = th6_pack_slot;
+    out.atlas = atlas;
+    out.u_scale = (float)width / (float)th6_pack_width;
+    out.v_scale = (float)height / (float)th6_pack_height;
+    out.u_offset = (float)(packed_x + th6_pack_padding) / (float)th6_pack_width;
+    out.v_offset = (float)(packed_y + th6_pack_padding) / (float)th6_pack_height;
+    out.failed = false;
+    return true;
 }
 
-static void th6_bind_bullet_texture(unsigned char* vm) {
+static bool th6_ensure_packed_sprite(unsigned char* vm, int index) {
+    unsigned char* manager = *(unsigned char**)0x006D4588;
+    if (manager == nullptr)
+        return false;
+
+    if (index < 0 || (unsigned int)index >= th6_sprite_entries)
+        return false;
+    unsigned char* sprite = manager + (size_t)index * th6_sprite_entry_size;
+    if (!th6_bullet_sprite[index])
+        return false;
+
+    const int texture_index = *(int*)sprite;
+    if (texture_index < 0 || (unsigned int)texture_index >= th6_texture_entries)
+        return false;
+
+    IDirect3DTexture8* atlas =
+        *(IDirect3DTexture8**)(manager + th6_anm_textures_offset + texture_index * 4);
+    if (atlas == nullptr)
+        return false;
+
+    Th6PackedSprite& cached = th6_packed_sprites[index];
+    bool rebuild = false;
+    if (cached.atlas != atlas) {
+        cached.atlas = atlas;
+        cached.failed = false;
+        rebuild = true;
+    }
+    if (cached.failed)
+        return false;
+    if (cached.copy != nullptr && !rebuild) {
+        if (!th6_ensure_pack(manager))
+            return false;
+        *(void**)(vm + 0xC0) = cached.copy;
+        return true;
+    }
+    if (!th6_pack_sprite(manager, sprite, cached)) {
+        cached.failed = true;
+        return false;
+    }
+    *(void**)(vm + 0xC0) = cached.copy;
+    return true;
+}
+
+static void th6_bind_packed_texture(unsigned char* vm) {
+    if (!th6_in_bullet_draw || !th6_vm_is_bullet(vm))
+        return;
+    if (th6_vm_uses_additive_color(vm))
+        return;
+
+    const int index = th6_bullet_sprite_index(vm);
+    if (index < 0)
+        return;
+    Th6PackedSprite& packed = th6_packed_sprites[index];
+    if (packed.copy == nullptr || *(void**)(vm + 0xC0) != packed.copy)
+        return;
     unsigned char* manager = *(unsigned char**)0x006D4588;
     if (manager == nullptr)
         return;
 
-    unsigned char* sprite = *(unsigned char**)(vm + 0xC0);
-    if (sprite == nullptr)
-        return;
-
-    const unsigned int offset = (unsigned int)(sprite - manager);
-    if (offset >= th6_sprite_entries * th6_sprite_entry_size || offset % th6_sprite_entry_size != 0)
-        return;
-    const unsigned int index = offset / th6_sprite_entry_size;
-    if (!th6_bullet_sprite[index])
-        return;
-
-    if (th6_bullet_texture[index] == nullptr) {
-        if (th6_bullet_texture_failed[index])
-            return;
-        th6_bullet_texture[index] = th6_bullet_texture_for(manager, sprite);
-        if (th6_bullet_texture[index] == nullptr) {
-            th6_bullet_texture_failed[index] = true;
-            return;
-        }
-    }
-
     IDirect3DDevice8* device = CEngine::Instance->d3d8_device;
-    IDirect3DTexture8* texture = th6_bullet_texture[index];
-    device->SetTexture(0, texture);
-    // The whole texture is this one sprite, so the UV rectangle becomes the unit square
+    if (device == nullptr)
+        return;
+    if (*(IDirect3DTexture8**)(manager + 0x210B8) != th6_pack_texture) {
+        device->SetTexture(0, th6_pack_texture);
+        *(IDirect3DTexture8**)(manager + 0x210B8) = th6_pack_texture;
+    }
     D3DMATRIX matrix;
     memset(&matrix, 0, sizeof(matrix));
-    matrix._11 = 1.0f;
-    matrix._22 = 1.0f;
+    matrix._11 = packed.u_scale;
+    matrix._22 = packed.v_scale;
     matrix._33 = 1.0f;
     matrix._44 = 1.0f;
+    matrix._31 = packed.u_offset;
+    matrix._32 = packed.v_offset;
     device->SetTransform(D3DTS_TEXTURE0, &matrix);
-    *(void**)(manager + 0x210B8) = texture; // AnmManager::currentTexture
+    th6_set_src_blend(true);
 }
 
-static __declspec(naked) void th6_bullet_texture_hook() {
+static __declspec(naked) void th6_packed_texture_hook() {
     __asm {
         pushad
         mov eax, [ebp + 8]
         push eax
-        call th6_bind_bullet_texture
+        call th6_bind_packed_texture
         add esp, 4
         popad
         // The instruction the jump displaced, then on with the draw
@@ -369,33 +628,64 @@ static void th6_install_bullet_textures() {
         return;
     }
 
-    patch_jmp(0x00433875, th6_bullet_texture_hook);
+    patch_jmp(0x00433875, th6_packed_texture_hook);
 
-    // Anything that strays past a sprite's own texture edge is pinned to that edge
-    IDirect3DDevice8* device = CEngine::Instance->d3d8_device;
-    if (device != nullptr) {
-        device->SetTextureStageState(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
-        device->SetTextureStageState(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
-    }
-    printf("th06 bullet sprites given their own clamped textures\n");
+    // The pack has cleared texels around every copy, so the game's own WRAP mode can stay.
+    printf("th06 bullet sprites packed into one premultiplied texture\n");
+}
+
+typedef int (__cdecl* Th6BulletDrawCallback)(void*);
+
+// Runs the bullet manager's draw with the premultiplied-blend flag around it, and puts the
+// source blend back before anything else in the draw chain runs.
+static int __cdecl th6_bullet_draw_wrapper(void* manager) {
+    static Th6BulletDrawCallback original = (Th6BulletDrawCallback)0x00416500;
+    th6_in_bullet_draw = true;
+    const int result = original(manager);
+    th6_in_bullet_draw = false;
+    th6_set_src_blend(false);
+    return result;
+}
+
+static void th6_install_bullet_draw_wrapper() {
+    *(void**)(0x005A5FD8 + 4) = (void*)&th6_bullet_draw_wrapper;
+}
+
+static void th6_restore_bullet_sprite(unsigned char* vm, int index) {
+    unsigned char* manager = *(unsigned char**)0x006D4588;
+    if (manager == nullptr || index < 0 || (unsigned int)index >= th6_sprite_entries)
+        return;
+    *(void**)(vm + 0xC0) = manager + (size_t)index * th6_sprite_entry_size;
 }
 
 // Draw3D rounds the sprite's centre before it builds the world matrix, and the subpixel patch removes
 // that rounding. Text, the HUD, the player and everything else that is not a bullet still wants it:
 // their positions are whole pixels by design, and letting them drift makes their edges sample
-// outside their own rectangle. The rounding is put back at the entry for every sprite whose atlas
-// never held a bullet, so only the bullet atlases keep the float.
+// outside their own rectangle. The rounding is put back at the entry for every VM outside the
+// bullet array, so only bullets keep the float.
 static void th6_apply_pixel_centres(unsigned char* vm) {
     unsigned char* manager = *(unsigned char**)0x006D4588;
-    if (manager == nullptr)
+    if (manager == nullptr) {
+        th6_set_src_blend(false);
         return;
+    }
 
-    unsigned char* sprite = *(unsigned char**)(vm + 0xC0);
-    if (sprite != nullptr) {
-        const int texture_index = *(int*)sprite;
-        if (texture_index >= 0 && (unsigned int)texture_index < th6_texture_entries &&
-            th6_bullet_atlas[texture_index])
-            return;
+    const int bullet_index = th6_bullet_sprite_index(vm);
+    const bool bullet = th6_in_bullet_draw && th6_vm_is_bullet(vm);
+    const bool premultiplied_bullet = bullet && bullet_index >= 0 &&
+        !th6_vm_is_rotating(vm) && !th6_vm_uses_additive_color(vm);
+    if (premultiplied_bullet && th6_ensure_packed_sprite(vm, bullet_index)) {
+        th6_premultiply_vertex_color(vm);
+        th6_set_src_blend(true);
+        return;
+    }
+    th6_set_src_blend(false);
+
+    // Rotating, additive and not-yet-copied bullets keep their fractional position as well, but
+    // every other sprite gets the original rounding back.
+    if (bullet) {
+        th6_restore_bullet_sprite(vm, bullet_index);
+        return;
     }
 
     float* pos = (float*)(vm + 0x90);
@@ -589,9 +879,12 @@ static void th6_draw_pass() {
         engine->d3d8_device->SetViewport(&engine->viewport);
     }
     engine->d3d8_device->BeginScene();
+    if (Config::FixBulletPixelSnapping)
+        th6_install_bullet_draw_wrapper();
     CChainManager__UpdateDrawChain(CChainManager::Instance);
     engine->d3d8_device->EndScene();
     engine->d3d8_device->SetTexture(0, 0);
+    th6_set_src_blend(false);
 }
 
 // g_Supervisor.viewport. The play field is drawn inside a viewport of its own, and it is written from
