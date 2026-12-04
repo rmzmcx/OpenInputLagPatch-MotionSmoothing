@@ -10,6 +10,7 @@
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
+#include "pixel_snapping.h"
 #include "touhou125.h"
 #include "player_interpolation.h"
 
@@ -247,6 +248,12 @@ static bool th125_objects_held() {
 	const DWORD photo_state =
 		*(DWORD*)(player + th125_player_camera + th125_player_camera_state);
 	return photo_state == 2 || photo_state == 3;
+}
+
+// The scene raises bit 4 while its pause menu is up.
+static bool th125_paused() {
+	void* scene = *(void**)0x004B6898;
+	return scene != nullptr && (*(DWORD*)((char*)scene + 0x60) & 0x10) != 0;
 }
 
 static bool th125_runtime_ready() {
@@ -1857,10 +1864,13 @@ struct Th125DiagFrame {
 
 static Th125DiagFrame th125_diag_frames[th125_diag_frames_max];
 static unsigned int th125_diag_count;
-static bool th125_diag_key_down;
 static LARGE_INTEGER th125_perf_freq;
 
-static void th125_diag_dump() {
+// Set by th125_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
+// replaced, -1 when a site did not match. Only the dump reads it.
+static int th125_pixel_snapping_patched;
+
+void th125_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -1907,6 +1917,10 @@ static void th125_diag_dump() {
 		"(th12.5 special case)\n",
 		th125_bullets_in_play, th125_bullets_projected,
 		th125_bullets_fast_excluded);
+	// The conditional path is installed when the draw and floor call sites hold their jumps.
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x458850 holds %02X, "
+				  "floor call at 0x4591D1 holds %02X\n",
+		th125_pixel_snapping_patched, *(unsigned char*)0x00458850, *(unsigned char*)0x004591D1);
 	unsigned char* player = (unsigned char*)*th125_player_manager;
 	const int photo_state = player != nullptr
 		? *(int*)(player + th125_player_camera + th125_player_camera_state)
@@ -2030,7 +2044,7 @@ static HRESULT th125_present_hook() {
 
 	double rate = Limiter::PresentRate();
 	if (SUCCEEDED(result) && th125_frame_ready && rate > 0.0 &&
-		Limiter::game_fps > 0.0 && !Limiter::PresentingEveryNthFrame()) {
+		Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -2073,15 +2087,6 @@ static HRESULT th125_present_hook() {
 	++th125_diag_count;
 	th125_frame_ready = false;
 
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th125_diag_key_down) {
-			th125_diag_key_down = true;
-			th125_diag_dump();
-		}
-	} else {
-		th125_diag_key_down = false;
-	}
-
 	return result;
 }
 
@@ -2097,6 +2102,98 @@ static void th125_skip_present_setup(DWORD address, size_t size) {
 int __stdcall th125_window_update_hook(void* self) {
 	Limiter::Tick();
 	return CWindowManager__UpdateFast(self);
+}
+
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+// ---------------------------------------------------------------------------
+//
+// The same two layers as th11 and th12. sub_459080 builds the four vertices and calls the CRT's
+// floor (0x48CEC0) twice - 0x4591D1 for the left edge, 0x4592D5 for the top edge, both preceded by
+// fstp qword [esp] (DD 1C 24) - and sub_458850 then rounds what came out, with the four frndint at
+// 0x4588FA, 0x458908, 0x458916 and 0x458924, each followed by an fsub 0.5 and gated on test bl, 1.
+// Every draw function reaches them the way th11's and th12's do: compute the vertices with
+// sub_459080, then push 1 and commit with sub_458850.
+//
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint still
+// round every other sprite. The two calls to the CRT's floor in sub_459080 are also conditional:
+// a bullet keeps the fractional edge, while every other sprite reaches the original floor.
+//
+// No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 at 256x256, the same measurement th10
+// through th12 give, so a sample crossing the sprite rectangle mixes into the 8-bit antialiased edge
+// rather than into its neighbour.
+static bool th125_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th125_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0x64, 0xA34, 2001);
+}
+
+static __declspec(naked) void th125_floor_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, esi
+		push eax
+		call th125_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		jne bullet
+		push 0048CEC0h
+		ret
+	bullet:
+		fld qword ptr [esp + 4]
+		ret
+	}
+}
+
+static __declspec(naked) void th125_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		push eax
+		call th125_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 4], 0FEh
+	original:
+		fld dword ptr ds:[004D8CD0h]
+		push 00458856h
+		ret
+	}
+}
+
+static void th125_install_bullet_pixel_snapping() {
+	static const unsigned int floor_sites[] = { 0x004591D1, 0x004592D5 };
+	static const unsigned int draw = 0x00458850;
+	static const BYTE draw_expected[] = { 0xD9, 0x05, 0xD0, 0x8C, 0x4D, 0x00 };
+	th125_pixel_snapping_patched = -1;
+	for (unsigned int i = 0; i < 2; i++) {
+		const BYTE* site = (const BYTE*)floor_sites[i];
+		if (site[0] != 0xE8 || *(const DWORD*)(site + 1) != 0x0048CEC0 - floor_sites[i] - 5) {
+			printf("th125 floor call at 0x%08X doesn't look like a known one, skipping!\n", floor_sites[i]);
+			return;
+		}
+	}
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th125 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		patch_call(floor_sites[i], th125_floor_hook);
+	}
+	patch_jmp(draw, th125_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th125_pixel_snapping_patched = 1;
+	printf("th125 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th125_install_patches() {
@@ -2176,10 +2273,14 @@ void th125_install_patches() {
 			Config::InterpolationFPS ? (int)Config::InterpolationFPS : Config::Interpolation);
 		overlay_set_present_rate_follow_text(true);
 	}
+	if (Config::FixBulletPixelSnapping)
+		th125_install_bullet_pixel_snapping();
 }
 
 FPSTarget th125_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th125_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004D8DA0;
 		if (input & InputState::Focus)

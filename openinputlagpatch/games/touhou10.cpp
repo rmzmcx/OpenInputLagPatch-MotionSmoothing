@@ -66,7 +66,7 @@ static void __declspec(naked) th10_finish_replay() {
 	}
 }
 
-static void th10_replay_present_tick() {
+static void th10_replay_tick() {
 	if (!th10_replay_exit_pending)
 		return;
 	if (--th10_replay_exit_frames != 0)
@@ -145,6 +145,7 @@ static void __declspec(naked) th10_stage_end_branch_hook() {
 
 int __stdcall th10_window_update_hook(void* self) {
 	Limiter::Tick();
+	th10_replay_tick();
 	return CWindowManager__Update(self);
 }
 
@@ -507,6 +508,14 @@ static bool th10_held() {
 	return (flags & 2) != 0 && (flags & 0x400) != 0;
 }
 
+// The stage raises bit 4 while its pause menu is up; the pause constructor sets it and the
+// unpause clears it.
+static bool th10_paused() {
+	void* stage = *th10_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th10_pause_flags) & 0x10) != 0;
+}
+
 // How much of a frame's movement a bullet in this state gets (FUN_00406240)
 static float th10_bullet_step_factor(unsigned short state) {
 	switch (state) {
@@ -839,10 +848,7 @@ static float th10_player_movement;
 static void th10_player_measure() {
 	++th10_motion_frame;
 	th10_sprites_untracked = 0;
-	th10_body_sprites = 0;
-	th10_option_sprites_moved = 0;
 	th10_options_held = 0;
-	th10_shot_sprites_moved = 0;
 	th10_shots_in_flight = 0;
 
 	// The shots, from the pool the player keeps them in (see th10_player_shots above)
@@ -980,7 +986,9 @@ static PlayerInterpolation::Step th10_player_predicted_step() {
 }
 
 // Moves the player and everything it put on screen t frames ahead of the state the game is in, and
-// remembers what it changed
+// remembers what it changed. The three counters below are reset here rather than in the measurement
+// pass: this is where they are filled in, and the dump reads whatever the last extra presentation
+// left, so that is the run it has to describe.
 static void th10_player_advance(float t) {
 	th10_body_sprites = 0;
 	th10_option_sprites_moved = 0;
@@ -1054,6 +1062,122 @@ static void th10_player_advance(float t) {
 			++th10_shot_sprites_moved;
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+// ---------------------------------------------------------------------------
+//
+// The sprite submit every 2D sprite goes through, sub_442670 (0x442670), rounds its four vertices to
+// whole pixels when bit 0 of its draw flags is set: the block at 0x4426FC rounds x of vertices 0 and
+// 1 and y of vertices 0 and 2 with four frndint at 0x442702, 0x442710, 0x44271E and 0x44272C, each
+// followed by fsub 0.5 (0x4700EC) before the four results are written to their pairs. The bullet
+// manager's type 0 sprites go through sub_443080, which passes 1, so a bullet's quad is quantised
+// every frame and the fractional position the extra presentations work out is thrown away there.
+//
+// th07/th08's pattern is used here: the original rounding is left in place for every sprite except
+// the bullet VMs. The bullet manager's type 0 sprites pass through sub_443080, whose floor calls
+// are redirected to a condition that skips the floor only for a bullet. The call into sub_442670
+// at the end of that function gets the same check before it runs, so only a bullet's draw flag is
+// cleared. Non-bullets therefore take the game's original floor + frndint path, while bullet quads
+// keep the fractional position the extra presentations work out. There is no copy of the sprite
+// and no blend change.
+//
+// The trade is th06's: where a bullet quad edge lands between two texels the linear filter reads
+// past the sprite's own rectangle into its neighbour in the atlas. th07 and th08 pay for a
+// premultiplied copy with a border of its own to keep that out; th10 starts without one.
+// 0 until the install runs, then 1 when the conditional patch is in
+static int th10_pixel_snapping_patched;
+
+static bool th10_vm_is_bullet(void* vm) {
+	unsigned char* manager = *(unsigned char**)th10_bullet_manager;
+	if (manager == nullptr || vm == nullptr)
+		return false;
+
+	const unsigned int address = (unsigned int)vm;
+	const unsigned int pool = (unsigned int)manager + 0x60;
+	const unsigned int end = pool + 2001 * 0x7F0;
+	if (address < pool || address >= end)
+		return false;
+	return (address - pool) % 0x7F0 == 8;
+}
+
+// Called with the VM in ESI, the same way sub_443080 holds it. For a bullet, skip the CRT floor
+// and return its argument unchanged; every other sprite goes through the original floor.
+static __declspec(naked) void th10_floor_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, esi
+		push eax
+		call th10_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		jne bullet
+		push 00452FF0h
+		ret
+	bullet:
+		fld qword ptr [esp + 4]
+		ret
+	}
+}
+
+// sub_443080 reaches sub_442670 through the call at 0x443278, just after it pushed 1 as the draw
+// flag. Replacing that call keeps the original entry of sub_442670 intact and avoids replaying its
+// first instruction. The wrapper only changes the flag for a bullet, then enters the original with
+// push/ret so EAX still holds the VM sub_442670 reads into EDI.
+static __declspec(naked) void th10_bullet_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, esi
+		push eax
+		call th10_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		mov byte ptr [esp + 4], 0
+	original:
+		push 00442670h
+		ret
+	}
+}
+
+static void th10_install_bullet_pixel_snapping() {
+	// sub_443080 is the draw function type 0 sprites go through: 0x443149 / 0x443216 call the CRT's
+	// floor (0x452FF0) for a sprite's left and top edges. Redirect both calls; the hook skips the
+	// floor for a bullet and falls through to the original floor for everything else.
+	th10_pixel_snapping_patched = -1;
+	for (unsigned int i = 0; i < 2; i++) {
+		const DWORD address = i == 0 ? 0x00443149 : 0x00443216;
+		const BYTE* site = (const BYTE*)address;
+		if (site[0] != 0xE8 || *(const DWORD*)(site + 1) != 0x00452FF0 - address - 5) {
+			printf("th10 floor call at 0x%08X doesn't look like a known one, skipping!\n", address);
+			return;
+		}
+	}
+
+	static const unsigned int draw_call = 0x00443278;
+	const BYTE* draw_site = (const BYTE*)draw_call;
+	if (draw_site[0] != 0xE8 ||
+		*(const DWORD*)(draw_site + 1) != 0x00442670 - draw_call - 5) {
+		printf("th10 sprite draw call at 0x%08X doesn't look like a known one, skipping!\n", draw_call);
+		return;
+	}
+
+	patch_call(0x00443149, th10_floor_hook);
+	patch_call(0x00443216, th10_floor_hook);
+	patch_call(draw_call, th10_bullet_draw_hook);
+	th10_pixel_snapping_patched = 1;
+	printf("th10 bullet sprites keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -1280,11 +1404,10 @@ struct Th10DiagFrame {
 };
 static Th10DiagFrame th10_diag_frames[th10_diag_frames_max];
 static unsigned int th10_diag_count;
-static bool th10_diag_key_down;
 
 static LARGE_INTEGER th10_perf_freq;
 
-static void th10_diag_dump() {
+void th10_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -1306,6 +1429,40 @@ static void th10_diag_dump() {
 	fprintf(file, "frames recorded: %u\n", count);
 	fprintf(file, "bullets: %u in play, %u projected forward (last game frame)\n",
 		th10_bullets_in_play, th10_bullets_moved);
+	// The conditional bullet path is installed when the draw and floor calls hold their jumps.
+	fprintf(file, "pixel snapping: conditional bullet path %d, 0x443278 holds %02X, floor at "
+				  "0x443149 holds %02X\n",
+		th10_pixel_snapping_patched, *(unsigned char*)0x00443278, *(unsigned char*)0x00443149);
+	// Which draw function the bullets on the chains are dispatched to: sub_4451C0 picks one of ten
+	// by ([sprite+0x35C] >> 22) & 0xF, and only type 0 ends in `push 1; call sub_442670`, the one the
+	// rounding above belongs to. Alongside it, how many bullets are on a fraction at all - with whole
+	// positions there is nothing for the rounding to take away, and nothing for the patch to fix.
+	{
+		unsigned int types[10] = {};
+		unsigned int live = 0;
+		unsigned int fractional = 0;
+		unsigned char* manager = *(unsigned char**)th10_bullet_manager;
+		if (manager != nullptr) {
+			for (size_t column = 0; column < th10_bullet_columns; ++column) {
+				for (unsigned char* bullet =
+						 *(unsigned char**)((char*)manager + th10_bullet_lists + column * 4);
+					 bullet != nullptr; bullet = *(unsigned char**)(bullet + th10_bullet_next)) {
+					const unsigned int flags = *(unsigned int*)(bullet + 8 + 0x35C);
+					const unsigned int type = (flags >> 22) & 0xF;
+					if (type < 10)
+						types[type]++;
+					const float x = *(float*)(bullet + th10_bullet_position);
+					if (x != (float)(int)x)
+						++fractional;
+					++live;
+				}
+			}
+		}
+		fprintf(file, "bullets: %u on the chains (draw type 0:%u 1:%u 2:%u 3:%u 4:%u 5:%u 6:%u 7:%u "
+					  "8:%u 9:%u), %u on a fraction\n",
+			live, types[0], types[1], types[2], types[3], types[4], types[5], types[6], types[7],
+			types[8], types[9], fractional);
+	}
 	fprintf(file, "lasers: %u in play, %u projected forward (last game frame)\n",
 		th10_lasers_in_play, th10_lasers_projected);
 	fprintf(file, "player: %u body, %u option and %u shot sprite(s) projected (last game frame, %u shot(s) in flight)\n",
@@ -1473,7 +1630,7 @@ static HRESULT th10_present_hook() {
 	present_time[0] = base;
 
 	double rate = Limiter::PresentRate();
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && !Limiter::PresentingEveryNthFrame()) {
+	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -1531,16 +1688,6 @@ static HRESULT th10_present_hook() {
 		++th10_diag_count;
 	}
 
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th10_diag_key_down) {
-			th10_diag_key_down = true;
-			th10_diag_dump();
-		}
-	} else {
-		th10_diag_key_down = false;
-	}
-
-	th10_replay_present_tick();
 	return result;
 }
 
@@ -1572,6 +1719,42 @@ static void th10_skip_present_setup(DWORD address, size_t size) {
 	for (size_t i = 5; i < size; ++i)
 		patch[i] = 0x90;
 	patch_bytes(address, patch, size);
+}
+
+// A replay save sums each stage's frame count into its stage header (0x429CAC) so the file records
+// how many frames that stage lasted. The packed length next to it is cleared before the sum
+// (0x429C0B); the frame count is not. Saving the same run a second time therefore writes twice the
+// real count, a third time three times, and the game reads each stage up to that count when playing
+// the replay back - past the real end of the stage's data, into the next stage's header and inputs.
+// th11 and th12 gate the whole sum on a "saved once" flag on the replay manager and leave the first
+// save's numbers alone after that; th10 predates that flag. Clearing the count the way the length
+// already is gives the same result without one, because every save then computes what the first one
+// did. The first save itself is untouched: the count is still zero when it runs.
+//
+// The site is the length's own clear, 7 bytes for 5 of a call plus two nops. eax has to survive -
+// the code right after it (0x429C12) stores eax into one of the function's locals.
+static void __declspec(naked) th10_replay_save_clear_stage() {
+	__asm {
+		push eax
+		mov dword ptr [ecx+4], 0
+		mov dword ptr [ecx+8], 0
+		pop eax
+		ret
+	}
+}
+
+static void th10_install_replay_resave_fix() {
+	// mov dword ptr [ecx+8], 0
+	static const BYTE expected[] = { 0xC7, 0x41, 0x08, 0x00, 0x00, 0x00, 0x00 };
+	BYTE* site = (BYTE*)0x00429C0B;
+	if (memcmp(site, expected, sizeof(expected)) != 0) {
+		printf("th10 replay stage clear at 0x429C0B doesn't look like the known one, skipping!\n");
+		return;
+	}
+	patch_call(0x00429C0B, (void*)th10_replay_save_clear_stage);
+	BYTE nops[2] = { 0x90, 0x90 };
+	patch_bytes(site + 5, nops, sizeof(nops));
+	printf("Replay save: th10 clears each stage's frame count before summing it\n");
 }
 
 void th10_install_patches() {
@@ -1712,10 +1895,16 @@ void th10_install_patches() {
 		// (the overlay readouts are Config::ShowOverlay's business; see Limiter::Initialize)
 		overlay_set_present_rate_follow_text(true);
 	}
+	if (Config::FixTH10ReplayResave)
+		th10_install_replay_resave_fix();
+	if (Config::FixBulletPixelSnapping)
+		th10_install_bullet_pixel_snapping();
 }
 
 FPSTarget th10_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th10_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x00474E30;
 		if (input & InputState::Focus)

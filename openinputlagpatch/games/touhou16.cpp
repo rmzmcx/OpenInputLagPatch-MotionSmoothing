@@ -10,6 +10,7 @@
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
+#include "pixel_snapping.h"
 #include "touhou16.h"
 #include "player_interpolation.h"
 #include "replay_practice_end.h"
@@ -30,6 +31,7 @@ static const ReplayPracticeGuard th16_replay_practice_guard = {
 
 int __fastcall th16_window_update_hook(void* self) {
 	Limiter::Tick();
+	replay_practice_tick();
 	return CWindowManager__UpdateFast(self);
 }
 
@@ -150,6 +152,269 @@ static void th16_text_records_restore() {
 // many pixels away from the one the game's own pass drew - the same pattern as th08's and th20's
 // shake). The value the game's pass started with is therefore put back around every extra pass.
 static ExtraFloatState th16_shake = { (float*)0x004C1788, 2 };
+
+// ---------------------------------------------------------------------------
+// The ANM layer lists
+// ---------------------------------------------------------------------------
+//
+// The two tick functions build a separate list for every layer while they walk the world and UI
+// lists. A child VM is added to its layer before the parent that owns it runs. When the parent
+// deletes itself, the destructor removes both from the world/UI lists, but the layer list is only
+// singly linked through AnmVm+0x5A8 and the child is left on it. The draw pass then walks a
+// dangling pointer.
+//
+// The same walk also frees a parent before its children. The child's destructor then writes
+// through the child-list node inside the already-freed parent, which is the other crash in the
+// report.
+//
+// Run the two ticks here instead of afterwards. Each VM is appended to the same layer lists in the
+// same order as the original, but a VM that is marked for deletion is unlinked from its layer
+// immediately, and children are put in the deletion list before their parent so the walk frees
+// every child while the parent is still alive.
+// The layer lists stay singly linked for the draw functions. The fourth word of each of the two
+// embedded ZunListNodes in AnmVm (+0x574 and +0x584) is only ever zeroed by the game, so they hold
+// the previous link and the tick generation that makes the removal O(1).
+static auto th16_anm_tick_vm = (int(__thiscall*)(void*))0x0045F980;
+static auto th16_anm_free_vm = (int(__thiscall*)(void*, void*))0x0046EAB0;
+
+static const size_t th16_anm_world_layers = 36;
+static const size_t th16_anm_ui_layers = 7;
+static const size_t th16_anm_layer_world_heads = 0x1C6FC30;
+static const size_t th16_anm_layer_ui_heads = 0x1C7D3A0;
+static const size_t th16_anm_layer_stride = 0x5FC;
+static const size_t th16_anm_layer_next = 0x5A8;
+static const size_t th16_anm_layer_prev = 0x574;
+static const size_t th16_anm_layer_generation = 0x584;
+static const size_t th16_anm_layer = 0x18;
+static const size_t th16_anm_flags = 0x534;
+static const size_t th16_anm_world_head = 0xDC;
+static const size_t th16_anm_ui_head = 0xE4;
+static const size_t th16_anm_child_head = 0x58C;
+static const size_t th16_anm_delete_node = 0x598;
+
+static unsigned int th16_anm_world_generation = 0;
+static unsigned int th16_anm_ui_generation = 0;
+static void* th16_anm_layer_tails[th16_anm_world_layers + th16_anm_ui_layers] = {};
+
+// The tick callbacks and the layer draw both run under the manager's critical section. Hold the
+// same lock for the whole walk so a draw cannot see a layer list while it is being changed.
+static void th16_anm_lock() {
+	if (*(BYTE*)0x004C10B6 != 0) {
+		EnterCriticalSection((LPCRITICAL_SECTION)0x004C1030);
+		++*(BYTE*)0x004C10B1;
+	}
+}
+
+static void th16_anm_unlock() {
+	if (*(BYTE*)0x004C10B6 != 0) {
+		LeaveCriticalSection((LPCRITICAL_SECTION)0x004C1030);
+		--*(BYTE*)0x004C10B1;
+	}
+}
+
+static int th16_anm_world_layer(int layer) {
+	if (layer >= 36 && layer <= 42)
+		layer -= 12;
+	return layer >= 0 && layer < (int)th16_anm_world_layers ? layer : -1;
+}
+
+static int th16_anm_ui_layer(int layer) {
+	if (layer >= 24 && layer <= 31)
+		layer += 12;
+	else if (layer < 36 || layer > 42)
+		layer = 38;
+	return layer >= 36 && layer <= 42 ? layer : -1;
+}
+
+static char* th16_anm_layer_head(void* manager, int layer) {
+	if (layer < 0)
+		return nullptr;
+	if (layer < (int)th16_anm_world_layers)
+		return (char*)manager + th16_anm_layer_world_heads +
+			(size_t)layer * th16_anm_layer_stride + th16_anm_layer_next;
+	if (layer < (int)(th16_anm_world_layers + th16_anm_ui_layers))
+		return (char*)manager + th16_anm_layer_ui_heads +
+			(size_t)(layer - th16_anm_world_layers) * th16_anm_layer_stride + th16_anm_layer_next;
+	return nullptr;
+}
+
+static unsigned int& th16_anm_generation_for(int layer) {
+	return layer < (int)th16_anm_world_layers ? th16_anm_world_generation : th16_anm_ui_generation;
+}
+
+static void th16_anm_clear_layers(void* manager, bool ui) {
+	size_t count = ui ? th16_anm_ui_layers : th16_anm_world_layers;
+	size_t base = ui ? th16_anm_layer_ui_heads : th16_anm_layer_world_heads;
+	size_t first = ui ? th16_anm_world_layers : 0;
+	for (size_t i = 0; i < count; ++i) {
+		char* head = (char*)manager + base + i * th16_anm_layer_stride;
+		*(void**)(head + th16_anm_layer_next) = nullptr;
+		th16_anm_layer_tails[first + i] = nullptr;
+	}
+}
+
+static void th16_anm_insert_layer(void* manager, void* vm, int layer) {
+	char* head = th16_anm_layer_head(manager, layer);
+	if (head == nullptr)
+		return;
+	void* tail = th16_anm_layer_tails[layer];
+	*(void**)((char*)vm + th16_anm_layer_next) = nullptr;
+	*(void**)((char*)vm + th16_anm_layer_prev) = tail;
+	if (tail != nullptr)
+		*(void**)((char*)tail + th16_anm_layer_next) = vm;
+	else
+		*(void**)head = vm;
+	th16_anm_layer_tails[layer] = vm;
+	*(unsigned int*)((char*)vm + th16_anm_layer_generation) =
+		th16_anm_generation_for(layer);
+}
+
+static void th16_anm_remove_layer(void* manager, void* vm) {
+	int layer = *(int*)((char*)vm + th16_anm_layer);
+	char* head = th16_anm_layer_head(manager, layer);
+	if (head == nullptr)
+		return;
+	if (*(unsigned int*)((char*)vm + th16_anm_layer_generation) !=
+		th16_anm_generation_for(layer))
+		return;
+
+	void* previous = *(void**)((char*)vm + th16_anm_layer_prev);
+	void* next = *(void**)((char*)vm + th16_anm_layer_next);
+	// A VM can be copied whole (script state included), so a matching generation does not by itself
+	// prove this exact pointer is in the list. Only unlink when the neighbouring link points back.
+	if (previous != nullptr) {
+		if (*(void**)((char*)previous + th16_anm_layer_next) != vm)
+			goto clear;
+		*(void**)((char*)previous + th16_anm_layer_next) = next;
+	} else if (*(void**)head == vm) {
+		*(void**)head = next;
+	} else {
+		goto clear;
+	}
+	if (next != nullptr) {
+		if (*(void**)((char*)next + th16_anm_layer_prev) == vm)
+			*(void**)((char*)next + th16_anm_layer_prev) = previous;
+	} else if (th16_anm_layer_tails[layer] == vm) {
+		th16_anm_layer_tails[layer] = previous;
+	}
+clear:
+	*(void**)((char*)vm + th16_anm_layer_next) = nullptr;
+	*(void**)((char*)vm + th16_anm_layer_prev) = nullptr;
+	*(unsigned int*)((char*)vm + th16_anm_layer_generation) = 0;
+}
+
+// The deletion list is walked from the front. Walk the children first and append the parent after
+// them, so every descendant is destroyed while the parent is still alive. A child that ended by
+// itself earlier in the same tick is already in front of the parent too.
+static void th16_anm_mark_deleted(void* manager, void* vm, void* list) {
+	unsigned int flags = *(unsigned int*)((char*)vm + th16_anm_flags);
+	th16_anm_remove_layer(manager, vm);
+
+	for (char* child = *(char**)((char*)vm + th16_anm_child_head); child != nullptr; ) {
+		char* next = *(char**)(child + 4);
+		th16_anm_mark_deleted(manager, *(void**)child, list);
+		child = next;
+	}
+
+	if ((flags & 0x60) != 0x40) {
+		char* node = (char*)vm + th16_anm_delete_node;
+		void* tail = *(void**)((char*)list + 12);
+		*(void**)(node) = vm;
+		*(void**)(node + 4) = nullptr;
+		*(void**)(node + 8) = list;
+		*(void**)(node + 12) = nullptr;
+		if (tail != nullptr)
+			*(void**)((char*)tail + 4) = node;
+		else
+			*(void**)((char*)list + 4) = node;
+		*(void**)((char*)list + 12) = node;
+	}
+
+	*(unsigned int*)((char*)vm + th16_anm_flags) = (flags & ~0x20u) | 0x40u;
+	*(void**)((char*)vm + 0x5AC) = nullptr;
+	*(void**)((char*)vm + 0x5B0) = nullptr;
+	*(void**)((char*)vm + th16_anm_layer_prev) = nullptr;
+	*(unsigned int*)((char*)vm + th16_anm_layer_generation) = 0;
+}
+
+static int th16_anm_tick_list(void* manager, bool ui) {
+	th16_anm_lock();
+
+	th16_anm_clear_layers(manager, ui);
+	unsigned int& generation = ui ? th16_anm_ui_generation : th16_anm_world_generation;
+	++generation;
+	if (generation == 0)
+		++generation;
+	if (ui)
+		*(unsigned int*)((char*)manager + 0xD8) = 0;
+
+	char list[16] = {};
+	size_t head_offset = ui ? th16_anm_ui_head : th16_anm_world_head;
+	for (char* node = *(char**)((char*)manager + head_offset); node != nullptr; ) {
+		char* next = *(char**)(node + 4);
+		void* vm = *(void**)node;
+		unsigned int flags = *(unsigned int*)((char*)vm + th16_anm_flags);
+		unsigned int skip = flags & 0x60;
+		if (skip == 0x20) {
+			th16_anm_mark_deleted(manager, vm, list);
+		} else if (skip == 0) {
+			if (th16_anm_tick_vm(vm) != 0) {
+				th16_anm_mark_deleted(manager, vm, list);
+			} else {
+				int layer = *(int*)((char*)vm + th16_anm_layer);
+				layer = ui ? th16_anm_ui_layer(layer) : th16_anm_world_layer(layer);
+				if (layer >= 0) {
+					*(int*)((char*)vm + th16_anm_layer) = layer;
+					th16_anm_insert_layer(manager, vm, layer);
+					++*(unsigned int*)((char*)manager + 0xD8);
+				}
+			}
+		}
+		node = next;
+	}
+
+	for (char* node = *(char**)(list + 4); node != nullptr; ) {
+		char* next = *(char**)(node + 4);
+		// The destructor also unlinks its deletion-list node. Its unlink code assumes the node
+		// was prepended (the previous pointer goes straight to the list base), which is not how
+		// this tail-ordered list is built. Clear the two links so it leaves the list alone; this
+		// walk already has the next node.
+		*(void**)(node + 4) = nullptr;
+		*(void**)(node + 8) = nullptr;
+		th16_anm_free_vm(manager, *(void**)node);
+		node = next;
+	}
+
+	th16_anm_unlock();
+	return 1;
+}
+
+static int __fastcall th16_anm_world_tick(void* self, void* unused) {
+	return th16_anm_tick_list(self, false);
+}
+
+static int __fastcall th16_anm_ui_tick(void* self, void* unused) {
+	return th16_anm_tick_list(self, true);
+}
+
+static void th16_install_better_render_pipeline() {
+	if (!Config::BetterRenderPipeline)
+		return;
+
+	BYTE* world = (BYTE*)0x0046E340;
+	if (world[0] == 0x55 && world[1] == 0x8B && world[2] == 0xEC) {
+		patch_jmp(0x0046E340, (void*)th16_anm_world_tick);
+	} else {
+		printf("th16 world tick at 0x46E340 doesn't look like the known one, skipping!\n");
+	}
+
+	BYTE* ui = (BYTE*)0x0046E490;
+	if (ui[0] == 0x55 && ui[1] == 0x8B && ui[2] == 0xEC) {
+		patch_jmp(0x0046E490, (void*)th16_anm_ui_tick);
+	} else {
+		printf("th16 UI tick at 0x46E490 doesn't look like the known one, skipping!\n");
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Frame interpolation: the stage object's transition state
@@ -351,6 +616,13 @@ static bool th16_bullets_held() {
 	// bits, the draw task for bit 2, and the walk for bit 0x400 (which skips every bullet's own
 	// update while the picture is held)
 	return ((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0 || (flags & 0x400) != 0;
+}
+
+// The stage raises bit 4 while its pause menu is up.
+static bool th16_paused() {
+	void* stage = *th16_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th16_pause_flags) & 0x10) != 0;
 }
 
 // How much of a frame's movement a bullet in this state gets (0x411E70, the switch on the state at
@@ -925,11 +1197,14 @@ struct Th16DiagFrame {
 };
 static Th16DiagFrame th16_diag_frames[th16_diag_frames_max];
 static unsigned int th16_diag_count;
-static bool th16_diag_key_down;
 
 static LARGE_INTEGER th16_perf_freq;
 
-static void th16_diag_dump() {
+// Set by th16_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
+// replaced, -1 when a site did not match. Only the dump reads it.
+static int th16_pixel_snapping_patched;
+
+void th16_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -958,6 +1233,8 @@ static void th16_diag_dump() {
 	fprintf(file, "player movement: up to %.2f px per frame since the last dump\n",
 		th16_player_movement);
 	th16_player_movement = 0.0f;
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x465280 holds %02X\n",
+		th16_pixel_snapping_patched, *(unsigned char*)0x00465280);
 	fprintf(file, "lasers: %u straight laser(s) in play (the curve ones are left alone)\n",
 		th16_lasers_seen);
 
@@ -1096,7 +1373,7 @@ static HRESULT th16_present_hook() {
 	double rate = Limiter::PresentRate();
 	// Nothing more to present if the presentation that just happened failed (a lost device, for
 	// example) - the game's own code right after this handles that
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && !Limiter::PresentingEveryNthFrame()) {
+	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -1156,16 +1433,6 @@ static HRESULT th16_present_hook() {
 	}
 
 	// U dumps the diagnostics
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th16_diag_key_down) {
-			th16_diag_key_down = true;
-			th16_diag_dump();
-		}
-	} else {
-		th16_diag_key_down = false;
-	}
-
-	replay_practice_present_tick();
 	return result;
 }
 
@@ -1182,6 +1449,65 @@ static void th16_skip_present_setup(DWORD address) {
 	for (size_t i = 5; i < th16_present_setup_size; ++i)
 		patch[i] = 0x90;
 	patch_bytes(address, patch, sizeof(patch));
+}
+
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+//
+// th16 rounds a sprite's four quad vertices to whole pixels when bit 0 of its flags
+// argument is set, which is where a bullet's position stops being fractional. The four
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint
+// still round every other sprite.
+//
+// This game has no second layer: the submit function builds the vertices itself from the
+// sprite's own float position and nothing on that path calls the CRT's floor, unlike th10
+// through th125 where a separate vertex function floored the edges first.
+//
+// No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased
+// edge, so a sample crossing the sprite rectangle mixes into that gradient.
+static bool th16_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th16_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0x9C, 0x1478, 2001) ||
+		pixel_snapping_vm_in_pool(vm, manager, 0x9FFE94, 0x1478, 2001);
+}
+
+static __declspec(naked) void th16_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, dword ptr [esp + 16]
+		push eax
+		call th16_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 8], 0FEh
+	original:
+		push ebp
+		mov ebp, esp
+		sub esp, 14h
+		push 00465286h
+		ret
+	}
+}
+
+static void th16_install_bullet_pixel_snapping() {
+	static const unsigned int draw = 0x00465280;
+	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
+	th16_pixel_snapping_patched = -1;
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th16 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
+	}
+	patch_jmp(draw, th16_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th16_pixel_snapping_patched = 1;
+	printf("th16 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th16_install_patches() {
@@ -1229,6 +1555,7 @@ void th16_install_patches() {
 		BYTE patch[] = { 0xEB };
 		patch_bytes(0x00448E62, patch, sizeof(patch));
 	}
+	th16_install_better_render_pipeline();
 	if (Config::Interpolation || Config::InterpolationFPS) {
 		// Take over the object render, only to remember the viewport the scene is drawn with (see
 		// th16_render_hook); the render itself runs exactly the way it always did
@@ -1285,10 +1612,14 @@ void th16_install_patches() {
 		// frame rate and slowdown readout thprac draws there (see overlay.h)
 		overlay_set_present_rate_follow_text(true);
 	}
+	if (Config::FixBulletPixelSnapping)
+		th16_install_bullet_pixel_snapping();
 }
 
 FPSTarget th16_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th16_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004A50B0;
 		if (input & InputState::Focus)

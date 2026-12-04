@@ -11,6 +11,7 @@
 #include "config.h"
 #include "overlay.h"
 #include "player_interpolation.h"
+#include "pixel_snapping.h"
 #include "touhou143.h"
 
 using namespace Touhou143;
@@ -347,6 +348,13 @@ static bool th143_bullets_held() {
 		return false;
 	const unsigned int flags = *(unsigned int*)((char*)pause + th143_pause_flags);
 	return ((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0 || (flags & 0x400) != 0;
+}
+
+// The stage raises bit 4 while its pause menu is up.
+static bool th143_paused() {
+	void* stage = *th143_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th143_pause_flags) & 0x10) != 0;
 }
 
 static float th143_bullet_step_factor(
@@ -1084,10 +1092,13 @@ struct Th143DiagFrame {
 };
 static Th143DiagFrame th143_diag_frames[th143_diag_frames_max];
 static unsigned int th143_diag_count;
-static bool th143_diag_key_down;
 static LARGE_INTEGER th143_perf_freq;
 
-static void th143_diag_dump() {
+// Set by th143_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
+// replaced, -1 when a site did not match. Only the dump reads it.
+static int th143_pixel_snapping_patched;
+
+void th143_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -1120,6 +1131,8 @@ static void th143_diag_dump() {
 	fprintf(file, "player movement: up to %.2f px per frame since the last dump\n",
 		th143_player_movement);
 	th143_player_movement = 0.0f;
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x47A0B0 holds %02X\n",
+		th143_pixel_snapping_patched, *(unsigned char*)0x0047A0B0);
 	fprintf(file, "lasers: %u Line/Infinite in play, %u projected forward "
 		"(Curve and Beam are left alone)\n",
 		th143_lasers_seen, th143_lasers_projected);
@@ -1180,7 +1193,7 @@ static HRESULT th143_present_hook() {
 
 	double rate = Limiter::PresentRate();
 	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 &&
-		!Limiter::PresentingEveryNthFrame()) {
+		Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -1220,15 +1233,6 @@ static HRESULT th143_present_hook() {
 		frame.present_time[p] = p < presents ? present_time[p] : base;
 	++th143_diag_count;
 
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th143_diag_key_down) {
-			th143_diag_key_down = true;
-			th143_diag_dump();
-		}
-	} else {
-		th143_diag_key_down = false;
-	}
-
 	return result;
 }
 
@@ -1240,6 +1244,64 @@ static void th143_skip_present_setup(DWORD address) {
 	for (size_t i = 5; i < size; ++i)
 		patch[i] = 0x90;
 	patch_bytes(address, patch, sizeof(patch));
+}
+
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+//
+// th143 rounds a sprite's four quad vertices to whole pixels when bit 0 of its flags
+// argument is set, which is where a bullet's position stops being fractional. The four
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint
+// still round every other sprite.
+//
+// This game has no second layer: the submit function builds the vertices itself from the
+// sprite's own float position and nothing on that path calls the CRT's floor, unlike th10
+// through th125 where a separate vertex function floored the edges first.
+//
+// No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased
+// edge, so a sample crossing the sprite rectangle mixes into that gradient.
+static bool th143_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th143_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0x8C, 0x13F4, 2001);
+}
+
+static __declspec(naked) void th143_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, dword ptr [esp + 16]
+		push eax
+		call th143_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 8], 0FEh
+	original:
+		push ebp
+		mov ebp, esp
+		sub esp, 14h
+		push 0047A0B6h
+		ret
+	}
+}
+
+static void th143_install_bullet_pixel_snapping() {
+	static const unsigned int draw = 0x0047A0B0;
+	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
+	th143_pixel_snapping_patched = -1;
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th143 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
+	}
+	patch_jmp(draw, th143_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th143_pixel_snapping_patched = 1;
+	printf("th143 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th143_install_patches() {
@@ -1310,10 +1372,14 @@ void th143_install_patches() {
 			Config::InterpolationFPS ? (int)Config::InterpolationFPS : Config::Interpolation);
 		overlay_set_present_rate_follow_text(true);
 	}
+	if (Config::FixBulletPixelSnapping)
+		th143_install_bullet_pixel_snapping();
 }
 
 FPSTarget th143_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th143_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004E19D0;
 		if (input & InputState::Focus)

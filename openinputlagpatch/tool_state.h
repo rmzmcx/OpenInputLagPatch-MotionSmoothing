@@ -29,4 +29,7 @@ namespace ToolState {
 	// object render, for example) draws the overlay the tool built. Does nothing until the value
 	// has been found, and nothing at all when there's no tool.
 	void ReadyToDraw();
+
+	// The tool module's loaded base, or nullptr while it is not loaded.
+	void* ModuleBase();
 }

@@ -7,6 +7,938 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-04
+
+### Fixed
+
+- **Interpolation recovers immediately after a high logic frame rate returns to normal (introduced in v1.15)** (`1307230`)
+
+  When the presentation target was below the logic rate, `Limiter::ExtraPresentations()` still added
+  a negative fraction for every frame. Raising GameFPS far above the target accumulated a large
+  negative carry, and returning to 60 FPS left interpolation disabled until that carry was paid
+  back. The carry is now a non-negative phase: it is cleared when either rate changes or when the
+  target is at or below the logic rate, and surplus beyond the per-frame cap of 32 is discarded
+  instead of being carried. Fractional targets keep their exact average; 60 logic frames with a
+  144 target still produce the `1,1,2,1,2` extra-presentation sequence. Confirmed in game.
+
+- **`FixBulletPixelSnapping` for th10-th19 now only disables rounding for VMs in the bullet manager, leaving items, HUD and other sprites on the game's path (introduced in v1.15)** (`60cf3db`)
+
+  The v1.15 pixel-snapping change removed floor and frndint from the draw path, so blue points, P
+  items, faith items, lives, bombs, score and the season gauge also used the subpixel path; some
+  elements stopped rendering or took the wrong colour. The game's original rounding path is back,
+  and only a VM inside that game's bullet-manager pool is selected: only a bullet VM clears bit 0 of
+  its draw flag and keeps the subpixel position. This covers th10-th19 plus th12.5, th12.8, th14.3,
+  th16.5 and th18.5; th19 also handles both side managers and rebases the addresses for ASLR.
+  Confirmed in game.
+
+- **th08 no longer projects any interpolated object during Sakuya's Last Word or a boss-spell deathbomb time stop** (`2c7e4d2`)
+
+  Sakuya's Last Word writes `GameManager::isTimeStopped` through `ecldata_sk.ecl`'s
+  `ins_136(26, 1)`, while a deathbomb inside a boss spell sets bit 10 of `GameManager::flags`.
+  `BulletManager::OnUpdate`, the player-shot update and the enemy update all stop in those states,
+  but the extra presentations still moved the player, familiars, player shots, enemy bullets and
+  enemy straight lasers from the previous measured or predicted step, causing short twitches.
+  Every interpolation advance now checks both states and returns while either one holds the
+  scene, leaving every object at the position the game's own draw used. Normal gameplay keeps the
+  existing per-state bullet steps and straight-laser projection. Confirmed in game.
+
+- **th06's bullet pixel snapping now uses a shared premultiplied packed texture, restoring ring-bullet brightness and reducing texture switches** (`48bbabd`)
+
+  The old path created one texture per small bullet sprite and bound each of them during drawing.
+  The copies kept straight alpha, so linear filtering darkened thin edges such as the ring bullet.
+  The sprites are now premultiplied into one shared `1024x1024` `A8R8G8B8` texture with two
+  transparent texels around each rectangle. An `AnmLoadedSprite` copy points its `textureId` at a
+  reserved `AnmManager::textures[]` slot; `Draw3D` binds the single packed texture directly, and the
+  texture-matrix hook only maps the unit UV rectangle onto the packed copy. Bullet heads are drawn
+  with `SRCBLEND = ONE`, and their vertex colours are premultiplied to match the texture. The cache
+  tracks the source atlas and rebuilds a rectangle after a reload. Confirmed in game.
+
+  The existing range is unchanged: only small head-bullet sprites are packed. Rotating bullets and
+  large sprites such as `BIG_BALL` keep the old path.
+
+## 2026-12-03
+
+### Added
+
+- **The ImGui Config tab can reset the global configuration file** (`1df5a82`)
+
+  A `Reset global config` button now sits to the left of the game-specific config button. It
+  replaces `%APPDATA%\ShanghaiAlice\oilp_custom\openinputlagpatch.ini` with the reference config
+  embedded in the DLL and leaves a game-local file untouched. When the global file is active, the
+  panel and live settings are reloaded immediately; with a local file active, only the global file
+  is reset. Confirmed in game.
+
+### Fixed
+
+- **ImGui loads fonts by installed family and charset, and builds only the glyphs the current UI uses** (`9d3dbd8`)
+
+  The overlay used to open `C:\Windows\Fonts\msyh.ttc` and `msgothic.ttc` directly; when those
+  files were missing it fell back to the built-in Latin-only font and every Chinese character
+  became `?`. Fonts are now found through GDI by family and charset, preferring installed
+  Microsoft YaHei, SimHei, SimSun, Yu Gothic, Meiryo and related faces, then searching for another
+  TrueType CJK face and supporting TTC face indices. The atlas no longer contains the full Chinese
+  and Japanese character sets: it builds only the current language's registered UI text and
+  language labels, and rebuilds only when the language, text or raster size changes. The oversized
+  textures and repeated rebuilds that produced white blocks and broken text on low-end systems are
+  gone. Confirmed by the reporter.
+
+## 2026-12-02
+
+### Added
+
+- **`CalcFPS` support for th09 and th09.5** (`474632b`)
+
+  These two games measure their own frame rate over half-second windows and carry the loss into
+  their results and replay processing rate, as th06-th08 do. With `CalcFPS` on, th09 replaces the
+  measurement window at `0x4316C2` with the limiter's measured rate; th095 replaces the rate written
+  at `0x4247A0`, keeping the existing half-second window, lag accounting and FPS text. Both were
+  confirmed in game.
+
+### Fixed
+
+- **th09.5's screen shake is preserved in extra interpolation frames** (`474632b`)
+
+  ScreenInf writes its shake output to `0x4C493C / 0x4C4940`; extra presentations now save and
+  restore these values instead of starting from the cleared state. Confirmed in game.
+
+- **th09 no longer flickers with rueee thprac when interpolation is enabled** (`474632b`)
+
+  rueee thprac's th09 render hook is a five-byte inline hook at `0x42DD51` in the game's frame tail,
+  so the th07/th08 return-site path cannot be used. The patch resolves the source-layout
+  `GameGuiProgress` and `GameGuiRender` symbols, sets progress to 2 and redraws the cached ImGui
+  frame before `EndScene` in each extra presentation. Both `thprac.exe` and `thprac32.dll` layouts
+  are supported. Confirmed in game.
+
+### Unverified
+
+- **th19 v1.10c's `BetterRenderPipeline` no longer depends on interpolation** (`79712bb`)
+
+  `th19_install_anm_layer_index()` used to be installed inside the interpolation branch, so it
+  did nothing when interpolation was off. The index is now installed outside that branch; with
+  interpolation off, `th19_present_poll_hook()` marks the index dirty after each frame's present
+  and the next frame rebuilds it on the first layer draw. Tested without a crash; the rendering
+  result with interpolation off is not yet confirmed.
+
+- **th19 v1.10c's screen shake is preserved in extra interpolation frames** (`79712bb`)
+
+  ScreenInf's linear shake writes the stage camera offset to `0x62C414 / 0x62C418`, which the
+  draw passes copy into the stage object. Extra presentations now save and restore those values.
+  Tested without a crash; the shake's visual result is not yet confirmed.
+
+- **th09's screen-shake snapshot has not been tested separately** (`474632b`)
+
+  th09 uses the same snapshot approach as th09.5, but only the code and build have been checked;
+  its shake has not been tested separately in game.
+
+## 2026-12-01
+
+### Added
+
+- **The ImGui Config tab manages the game-specific configuration file** (`c929f51`)
+
+  The top of the Config tab now shows whether the active file is the game-local ini or the global
+  ini under `%APPDATA%`, with buttons to create or delete the local file. Creating copies the active
+  configuration; deleting removes the local file and reloads the global one. Both actions reload
+  the panel and live settings such as the bottom-left `ShowOverlay` readout. When a local file
+  exists, the panel writes only to it. This also fixes the ImGui style-stack crash when the Config
+  tab was opened without a local file.
+
+- **Frame interpolation support for th09** (`e6383d3`)
+
+  Both players, their shots and the straight lasers on both playfields now extrapolate in extra
+  frames. Every extra presentation repeats the complete draw block on menus, loading, pause,
+  gameplay and replays; the D3D8 state block and viewport are saved and restored around it so the
+  overlay does not inherit state left by the game's own Present. Confirmed in game.
+
+### Fixed
+
+- **Touhou 6's main-menu fade no longer speeds up with interpolation** (`7f5cd28`)
+
+  `MainMenu_OnDraw` advances `numFramesSinceActive` while it draws the main menu's dimming
+  rectangle. An extra presentation reruns the whole draw chain, so the counter advanced several
+  times in one game frame and the fade ran visibly fast. Each extra presentation now starts the
+  counter at the value the game's own pass started with, so the extra draws the same opacity, and
+  restores the value that pass ended with afterwards. Confirmed in game.
+
+- **Replay pause menus no longer respond to the fast-forward and slow keys** (`87a1fca`)
+
+  The games used the bullet and interpolation hold predicates as their pause test, but that state
+  does not mean the pause menu is open. Each callback now reads the game's own pause state:
+  th10-th18, th125 and th20 use their pause flag, th95 and th128 use the `PauseInf` state, and
+  th165 uses its game-thread state. th06-th09 keep their existing pause and menu fields. Holding
+  either speed key while paused no longer changes the limiter target. Confirmed in the games.
+
+- **The th09 replay pause key is no longer consumed** (`e6383d3`)
+
+  The replay speed callback called `get_input(2)` before the game's own input poll, which consumed
+  the pause key's pressed edge. It now reads the current input state directly without recomputing
+  the edge. Confirmed in game.
+
+- **The FPS text in th09 and th09.5 extra frames no longer fades or jumps** (`e6383d3`)
+
+  th09's FPS function both measures and draws the text, so extras cannot skip it wholesale; the
+  measurement window is held while the text the game frame produced still draws. th095 already
+  separates the measurement from the text, so its extras only skip the measurement and no longer
+  count extra frames as game frames. Both confirmed in game.
+
+## 2026-11-29
+
+### Fixed
+
+- **Touhou 6 stops projecting the player and orbs while time is stopped** (`3dbbe03`)
+
+  The game returns from its whole update at the top while time is stopped, but
+  `th6_player_advance()` still read the keys and predicted a movement step, so extra
+  presentations produced a direction-dependent visual drift. It now saves the drawn positions of
+  the player and both orbs and returns before reading input, predicting movement, or applying a
+  measured step. The existing undo path still restores the saved positions after every extra
+  presentation.
+
+- **Touhou 18.5 follows thprac's GameFPS** (`d8c52f2`)
+
+  thprac's th18.5 module points the frame-period operand at `0x475306` at its own `fps_dbl`; the
+  value is `1 / fps` in seconds. The oilp limiter had no external-rate callback for this game and
+  kept waiting for `Config::GameFPS`, so the thprac value had no effect. The adapter now reads the
+  operand, recognises that it no longer points at the original `0x4BC798`, converts the period to
+  frames per second, and exposes it through `Limiter::external_game_fps`. The original `1/60`
+  path is unchanged.
+
+- **Performance readout switching, render-time line, and help markers** (`87c4195`)
+
+  `ShowOverlay` is now read while drawing, and the actual-presentation rate also follows the
+  interpolation state. Turning off the render-time line clears its old text instead of leaving a
+  frozen reading. The D3D8 overlay is created lazily, and D3D9 releases and recreates it around a
+  device reset. The ImGui `(?)` markers, restart notes, and key-field tooltip were adjusted and
+  the three language strings were kept in sync. This change was confirmed in game.
+
+- **The diagnostic key defaults to `I` and only exports while the game is focused** (`7cbb1b2`)
+
+  The diagnostic key now uses `Config::DiagKey` instead of a fixed `U`; the default and reference
+  configuration use `I`. The D3D8 and D3D9 checks now require both the key edge and the game window
+  in the foreground, so a key pressed while the game is unfocused does not update `oilp_diag.txt`.
+
+## 2026-11-28
+
+### Added
+
+- **New `BetterRenderPipeline`: ANM sprites are indexed by layer** (`222c01d`)
+
+  `BetterRenderPipeline` is the first entry under `[Rendering]` in the reference config, enabled
+  by default, and shown as `更好的底层渲染机制` in the in-game panel with Chinese, English and
+  Japanese text. For th16-th20, each layer draw no longer scans the whole world/UI list. Before a
+  draw pass, active animations are partitioned into external buckets by layer; the buckets hold
+  pointers only and never write to an `AnmVm` field. Bucket order matches the game's own list
+  order, and the original layer callbacks, render states and camera setup remain in place. If the
+  index capacity is exceeded, or the render hook cannot be installed at all three sites, the game
+  falls back to the direct scan.
+
+  th20 has 50 draw callbacks, and each one scans both the primary and secondary animation lists.
+  The index is built once at the start of each draw pass, and the remaining callbacks read their
+  bucket directly. In the pressure-test log the index reported `2 of 2` and `overflow: no`, and
+  the bullet count matched the manager's own count. Under heavy load the extra presentations were
+  dropped by design, averaging `2.673` per frame with no index failure.
+
+### Fixed
+
+- **Touhou 16 crashes during heavy bullet cancellation, and the HUD colours and elements fail to
+  render** (`222c01d`)
+
+  The original layer lists kept deleted sprites, and a parent freed before its children in the
+  same tick left the child's destructor writing into released storage. The patch now builds an
+  external index per layer, keeps the original tail-insertion order, and retires children before
+  parents. Lives, bombs, score and the season gauge render correctly again, and sustained heavy
+  cancellation no longer crashes after the first one or two waves as the original did.
+
+- **Touhou 17 and 18 hang on normal exit** (`222c01d`)
+
+  The previous version hooked the manager destructor, but the saved original pointer still
+  pointed at the patched entry, so exiting re-entered the hook. That path is gone, normal exit
+  works again, and the rendering improvement remains effective on both games.
+
+### Not verified
+
+- **Touhou 19's rendering index has not been tested in game** (`222c01d`)
+
+  th19 uses the same external bucket layout as th20. The code is wired in, but no in-game
+  rendering test has been done yet; it should be verified when a suitable test case is available.
+
+## 2026-11-23
+
+### Added
+
+- **Developer text editor and baked Release text** (`95a550e`)
+
+  Changing overlay wording used to mean editing `imgui_overlay.cpp`, rebuilding and restarting the
+  game just to check one sentence. The text now lives in `ui_text.*`: each entry has a stable ID,
+  Simplified Chinese/English/Japanese defaults and an optional override, and the panels read every
+  label through that ID. In a Developer build, `Ctrl+Shift+E` opens the text editor, which can
+  search by ID or text, edit the current language, save, reload, reset one entry or reset everything.
+  The panels update as the text changes.
+
+  Overrides live in `%APPDATA%\ShanghaiAlice\oilp_custom\ui_text.ini` under `[zh]`, `[en]` and `[ja]`.
+  `[Developer] TextEditor` controls the runtime editor; Developer defaults to 1, and setting it to 0
+  and restarting turns the editor off.
+
+  Release no longer reads `ui_text.ini`. Before building one, run
+  `powershell -NoProfile -ExecutionPolicy Bypass -File tools\bake_ui_text.ps1`; it writes the current
+  ini to `openinputlagpatch\ui_text_baked.inc`, and `UiText::ApplyBaked()` compiles that text into the
+  DLL. The solution has a new `Developer` configuration, and the editor source is compiled only under
+  `OILP_UI_TEXT_EDITOR`; the Release DLL contains no editor entry point, `Ctrl+Shift+E` handler or save
+  path. `AGENTS.md` records the whole workflow.
+
+  The font atlas now collects the overridden text for the current language and rebuilds on a language
+  switch. The Japanese UI names Simplified Chinese `簡体字中国語` and includes the required glyphs.
+
+### Fixed
+
+- **Chinese input and thprac compatibility** (`95a550e`)
+
+  thprac disables the IME with `ImmAssociateContext(hwnd, 0)` at startup, and its own Win32 backend
+  does not handle `WM_IME_COMPOSITION`. The editor now creates an IME context only while it is open
+  and restores the previous state on close, reads committed text from `GCS_RESULTSTR`, and sets
+  `io.ImeWindowHandle` so the candidate window follows the field.
+
+  After an IME commit, the ANSI `WM_CHAR` echo generated by the same key is ignored for 50ms and the
+  double-byte pending state is cleared, preventing extra colons, question marks and broken glyphs.
+  While the editor is open, `editor_input.cpp` hooks DirectInput's `GetDeviceState` and
+  `GetDeviceData` and clears the game keyboard state, so typing cannot trigger the game's exit and
+  other keys. The hooks are installed once and guarded against recursion, so chaining with thprac
+  cannot exhaust the stack.
+
+- **Overlay layout, frame-rate apply and ini writes** (`95a550e`)
+
+  The two hotkey fields now use a fixed label column and start at the same x. `Game logic frame rate`,
+  `Replay fast-forward rate` and `Replay slow rate` share one label column; the slow slider is now
+  300 wide like the fast-forward slider, with the free-adjust checkbox excluded from that length.
+
+  The three rate values are drafts. Dragging them does not write `Config`; changing any of them shows
+  an Apply button below the slow rate, and clicking it writes all three values and saves them.
+
+  `GameOverride` alone can go down to `-1`; other integer options keep the 0 minimum. Overlay writes
+  now normalize their target ini line to `key = value`, including previously half-spaced forms such
+  as `key =0` and `key= 0`, while leaving the rest of the file and its encoding alone. `Bullet subpixel
+  alignment` moved above interpolation to match the `[Rendering]` order in the ini.
+
+### Known issues
+
+This is a Developer-branch checkpoint. The text editor, IME echo filter, DirectInput blocking and
+layout still need more in-game testing; the editor is a development tool and must be baked away before
+a release. The existing issues remain:
+
+- The key page still accepts only A-Z/0-9 as the main key; capturing `F1` or an arrow key falls back
+  to the default `O`.
+- `DiagKey` is displayed and written to the ini but the diagnostic hotkey is still hardcoded to `U`.
+- The font paths are fixed to `C:\Windows\Fonts\msyh.ttc` and `msgothic.ttc`; missing files can leave
+  some Chinese or Japanese glyphs blank.
+- `Trace()` still creates `<game>.imgui.log` in the game folder.
+
+## 2026-11-21
+
+### Added
+
+- **In-game ImGui settings overlay** (`ac6c61f`)
+
+  Interpolation, frame rates and window settings used to require leaving the game, editing an ini and
+  restarting. The settings are now in a panel opened with `Ctrl+Shift+O`, and a change is written
+  immediately to `%APPDATA%\ShanghaiAlice\oilp_custom\openinputlagpatch.ini`. A file with the same
+  name in the game folder still overrides the global values at startup, so a local configuration
+  will put back its own values on the next launch.
+
+  The new `[Imgui]` section has five keys. `UseInGameImguiOverlay` is the master switch and is read
+  once, so it takes a restart; `ShowPatchAppliedMessage` controls the three-second notice in the
+  bottom right at startup; `OverlayKey` and `DiagKey` store hotkey text; `Language` is 0 for
+  Simplified Chinese, 1 for English and 2 for Japanese. When an older global ini has no section, or
+  has it away from the top, `ensure_imgui_section()` moves it before the first section so the
+  defaults are reachable.
+
+  The panel has three tabs. The settings tab rebuilds every key from the ini: interpolation modes,
+  frame-rate sliders, checkboxes, integer fields and radio buttons, with read-only values left on
+  the information tab. Names and `(?)` help are available in all three languages, and options that
+  are only read at startup show a restart note. The keys tab captures a combination after a hotkey
+  field is clicked. Switching languages clears the font atlas, rasterises the new script through
+  FreeType and invalidates the D3D8/D3D9 device objects. The information tab shows the logic rate,
+  presentation target and actual presentation rate.
+
+  The layout is based on 720p, scaled between 0.8 and 2.0, and the font is rasterised again when
+  the resolution changes. The window is centred and kept within 92% of the picture. Opening the
+  panel releases the cursor clip and shows the software cursor; closing it puts the pointer back in
+  the window centre.
+
+  What each part does:
+
+  | File | Role |
+  |---|---|
+  | `imgui_overlay.cpp` / `.h` | Creates the ImGui context, installs the window hook, draws the three tabs, writes settings back, captures hotkeys, switches language and fonts, scales the UI, shows the startup notice and writes the `Trace()` debug log |
+  | `imgui/` | Dear ImGui 1.82 core, DX8/DX9/Win32 backends and the FreeType font-atlas builder |
+  | `freetype/` | FreeType 2.13.3 headers and the static `freetype.lib`, used by `imgui_freetype.cpp` |
+  | `d3d8_hook.cpp` / `d3d9_hook.cpp` | Initialise and draw the panel from Present/EndScene; invalidate font textures and vertex/index buffers on Reset; redraw the previous frame's draw data when interpolation presents around the Present hook |
+  | `config.cpp` / `config.h` | `[Imgui]` defaults, loading and the `ensure_imgui_section()` migration |
+  | `openinputlagpatch.ini` | Puts `[Imgui]` at the top of the reference config and lists the five keys |
+  | `common.cpp` / `common.h` | The new fullscreen-mode message, translated message boxes and cursor release |
+  | `openinputlagpatch.vcxproj` | Adds the ImGui sources, FreeType include path and `freetype.lib` link |
+
+  `Trace()` creates a file such as `th10.imgui.log` (`<game>.imgui.log`) in the game folder and
+  records the font atlas, installation state and the display size of the first ten frames. It is a
+  development aid for the font work, not a user feature.
+
+- **Message boxes have Japanese text and follow the system language** (`ac6c61f`)
+
+  `UiMessageText` grew from English and Chinese to English, Chinese and Japanese, and every startup,
+  device-creation, resolution and debug message gained a Japanese column. Language selection is no
+  longer "Chinese or English": it checks the user UI language, the system UI language and then the
+  system locale, and selects Simplified Chinese, Japanese or English. While a message box is open,
+  the cursor clip is released and the cursor is shown; the previous show count is restored on close,
+  so the pointer can reach the dialog outside the game window.
+
+  A warning was added for a display that refuses the requested exclusive-fullscreen resolution and
+  leaves the game windowed. `D3D9 CreateDevice` now tries the patched parameters, then the game's
+  own parameters, then a window, and only reports a CreateDevice/CreateDeviceEx failure after all
+  three fail.
+
+### Fixed
+
+- **Practice replay endings count logic frames again** (`ac6c61f`)
+
+  `b211b97` added the hold to practice replays in th10 and th13-th17, but the countdown was only
+  called from each game's present hook, and that hook sits inside
+  `if (Config::Interpolation || Config::InterpolationFPS)`. With interpolation off, the hold was still
+  installed while its countdown never ran, so `pending_finish_frames` could not reach zero, stage
+  progression stayed suppressed and the ending animation never finished. With interpolation on, the
+  countdown decreased once per presentation, so the intended 120 or 90 logic frames were split into
+  several presentations and the stay became several times shorter.
+
+  `replay_practice_present_tick()` is now `replay_practice_tick()` and is called from the
+  `window_update_hook` of th10, th13, th14, th15, th16 and th17, once per logic frame alongside
+  `Limiter::Tick()`. th10's local `th10_replay_present_tick()` became `th10_replay_tick()` and moved
+  into `th10_window_update_hook`. The tick no longer checks `Config::FixPracModeReplayCrash`: whether
+  the patch was installed is decided at startup, and turning the option off during a replay must not
+  leave an installed hold with no release path.
+
+  `ReplayPracticeScoreDisplayFrames = 120` and th10's 90 are therefore logic-frame counts again.
+  th10's `th10_finish_replay()` is also called from the window update now instead of changing the
+  scene from the render path. The th07 cherry/spell-bonus fix, th10 replay re-save fix, th12 score fix
+  and practice-replay fix are code patches written once at startup, so the panel marks all four as
+  taking effect after a restart.
+
+- **D3D9/D3D8 no longer force the window mode through the presentation parameters** (`ac6c61f`)
+
+  `modify_presentation_parameters()` and D3D8's `apply_window_override()` used to write
+  `D3DPRESENT_PARAMETERS::Windowed` again from the boot-time choice. The window already exists with
+  the game's own setting, so changing only the presentation parameters left the back buffer and the
+  window disagreeing. On virtual or remote displays D3D9 could also ask for a fullscreen mode the
+  adapter does not list, and `CreateDevice` failed outright. For th06-th095, where the mode is chosen
+  at boot, `WindowMode::OnD3DCreate()` now rewrites the game's own windowed flag after it reads its
+  config and before it creates the window, and the presentation parameters are left alone.
+
+  D3D9 also sets `PresentationInterval` to immediate only in games without their own Fast input
+  mode. From th11 on, Fast already presents without waiting for vertical blank, and changing the
+  interval again fights it. `CreateDevice_hook` keeps the game's original parameters and tries the
+  patched parameters, the original ones, then a window. `Reset_hook` releases the ImGui font texture
+  and buffers before resetting, and the D3D8 Reset does the same. When D3D8 interpolation presents
+  around the Present hook, it redraws the previous ImGui draw data so the panel does not flicker.
+
+  `BltPrepareTime` wrapped around when a negative value in the ini was read as unsigned. It is now
+  checked as signed: a negative value becomes 2ms, and only values above 16ms are clamped to 16ms.
+
+### Known issues
+
+`ac6c61f` is a development checkpoint and still has many bugs; it is not a stable build. The current
+code alone confirms these:
+
+- The keys tab can capture `F1`, arrow keys and similar, but `ParseHotkey()` only accepts A-Z/0-9 as
+  the main key. Such a capture falls back to the default `O`, so the displayed hotkey and the real
+  one differ.
+- `DiagKey` is displayed and written to the ini but not used; the D3D8/D3D9 diagnostic hotkey is
+  still hardcoded to `U`.
+- The panel writes only the global ini, which a game-folder ini can override. Local-config users see
+  their change disappear after a restart.
+- The font paths are fixed to `C:\Windows\Fonts\msyh.ttc` and `msgothic.ttc`. When either is
+  missing the built-in font is used and Chinese or Japanese text can be incomplete.
+- `Trace()` creates `<game>.imgui.log` in the game folder and currently has no switch.
+
+The other issues in `docs/KNOWN_ISSUES.md` are not all fixed, and that file is not complete either.
+
+## 2026-11-20
+
+### Fixed
+
+- **D3D8 games stop dropping presents, and interpolation only yields to replay fast-forward** (`4796aed`)
+
+  The D3D8 present hook used `ShouldPresent()` to drop presents whenever the target was above the
+  display refresh rate, and turned D3D8 interpolation off with them. Once the presentation interval
+  became immediate, presents no longer blocked on the display, so the thinning only pushed output
+  below the logic rate: 90 logic frames with `*2` on a 60Hz display produced 90 presents, and 45 once
+  the thinning took effect.
+
+  `ShouldPresent()`, `present_every` and `PresentingEveryNthFrame()` are gone. `Present_hook` passes
+  every game frame to the original Present and increments `present_calls`. `InterpolationAllowed()`
+  is now only `!replay_skipping`; `UpdateTargetFPS()` sets it for `FPSTarget::ReplaySkip`, where the
+  extra presentations would compete with the skip for the same logic frames.
+
+  th07, th08 and th095 use `InterpolationAllowed()` too, count requested extras and extras dropped
+  at the deadline, and print asked, dropped and D3D8 present calls in `oilp_diag.txt`. th06 follows
+  in `be76e77`. A multiplier, the display rate and the largest multiple no longer stop interpolating
+  merely because the logic rate is above the display refresh.
+
+- **Changing GameFPS in th06 changes the game speed again** (`be76e77`)
+
+  th06 scales every frame's logic by `g_Supervisor.framerateMultiplier` (`0x6C6EC4`). Its refresh
+  detection sets that to `60 / measured rate`, and the fullscreen branch replaces it with 0.8 when a
+  frame takes between 0.6 and 0.865 of a 60fps frame. OilP pacing 75 frames of 13.3ms lands in that
+  range, so 75 frames stepping 0.8 each still moved at 60. A 0.857 or 0.8 left by the menu history
+  could also keep 60fps slow, and `ReplayManager` refuses it because the value is below 0.99.
+
+  `th6_update_calc_chain_hook` now writes `1.0` to `0x6C6EC4` every frame. This matches what vpatch
+  gets by skipping the window/fullscreen test at `0x420896`, which lets the window branch's
+  `framerateMultiplier = 1.0` run in every mode, and it also repairs a 60fps value left too low.
+  th06's interpolation gate uses `InterpolationAllowed()` and records requested extras, dropped
+  extras and present calls like the other D3D8 games.
+
+## 2026-11-19
+
+### Fixed
+
+- **The other 13 D3D9 games let a forced presentation rate through** (`f435a3a`)
+
+  `90dd457` only changed th15. The present hooks in th10, 11, 12, 12.5, 13, 14, 14.3, 16, 17, 18,
+  18.5, 19 and 20 still used `!Limiter::PresentingEveryNthFrame()`, so 90 logic frames with `*240` on
+  a 60Hz display still stopped at 90fps. All thirteen now use `Limiter::InterpolationAllowed()`.
+
+  th06, 07, 08 and 095 were left alone then because their interpolation also tested
+  `Limiter::ShouldPresent()`, the same gate the D3D8 present hook used. Letting the extras through
+  there would have given them a third of the frames they should get; `4796aed` handled that gate
+  together with the extras accounting.
+
+  Measured with 90 logic frames, `*240` and a 60Hz display: th11, 12.5, 12 (105fps logic), 13, 14.3,
+  14, 16, 17, 18.5 and 18 were within half a percent of 240fps, th10 reached 237.5, th19 230.6 and
+  th20 234.8.
+
+## 2026-11-18
+
+### Added
+
+- **th09's bullets are drawn at their real position** (`b84ff75`)
+
+  Phantasmagoria of Flower View needs more than dropping the rounding. The atlas is `A4R4G4B4` with
+  16 alpha levels and the sprites sit edge to edge, measuring the same as th07/th08's `etama.png`
+  (168 sprites, 16 levels, 13.8% mid, 10 clear / 142 semi / 16 opaque), so a sample at a fractional
+  position reaches into its neighbour.
+
+  The vertex side is `sub_43A0F0`: four `frndint` (`0x43A180`, `0x43A18E`, `0x43A19C`, `0x43A1AA`)
+  each followed by an `fsub 0.5`, gated on `0x43A106`'s `test al, 1`. One layer only.
+
+  The edges get th06's treatment rather than th07/th08's premultiplied copy, because `sub_43A030`
+  sets `SRCBLEND` to `ONE` or `INVSRCALPHA` from `vm+0x1F8` bits 4-5, and a premultiplied copy
+  drawn with `ONE` would come out brighter. Each sprite instead gets a texture of its own with the
+  UV over the whole of it and the address mode set to `CLAMP`.
+
+  Three patches carry that: the `frndint` become NOPs, the 6-byte prologue at `0x43A0F0` becomes a
+  jump, and `0x43A504`'s `push offset` is hooked to set the address mode between the blend and the
+  quad submission.
+
+  The game had neither a diagnostic module nor a D3D8 Present hook, so the key produced nothing;
+  both are wired up here.
+
+  Confirmed in game: 128 sprites got their own texture, edges intact.
+
+- **th165's bullets are drawn at their real position** (`4b6a70f`)
+
+  Violet Detector keeps the single layer: four `frndint` in `sub_46B6C0` (`0x46B799`, `0x46B7A7`,
+  `0x46B7B5`, `0x46B7C3`), with the callers building the vertices from the sprite's own float
+  position and never calling `floor`.
+
+  Every entry of `bullet.anm` is `A8R8G8B8`, whose antialiased edge absorbs a sample that crosses
+  the sprite rectangle, so no copy is needed. The dump module is added the same way as for th09.
+
+  Confirmed in game: 4 of 4 with `90 90`.
+
+- **th095's bullets are drawn at their real position** (`29d6761`)
+
+  Shoot the Bullet has two layers, the shape th11, th12, th125 and th128 have: `sub_43F4A0` both
+  calls the submit function `sub_43ECD0` and calls the CRT's `floor` (0x4865C0) once for the left
+  edge at `0x43F576` and once for the top at `0x43F68C`. The submit side has the four `frndint` at
+  `0x43ED77`, `0x43ED85`, `0x43ED93` and `0x43EDA1`. Both layers go.
+
+  The atlas is mixed, but 281 of 318 sprites are `A8R8G8B8` (`etama.png` 229 plus `etama6.png` 52),
+  whose antialiased edge is enough, so no copy is made. The remaining 37 sixteen-bit sprites live in
+  `etama2` and `etama3` and are left alone, the same trade th10 through th128 make.
+
+  The game's diagnostic had been written long ago but declared static and never registered, so the
+  key produced nothing; it is wired up here.
+
+  Confirmed in game: 4 of 4 with `90 90` and `DD 04 24`, 837 bullets on the draw chains.
+
+### Fixed
+
+- **th19 follows the frame rate target again with the interpolation off** (`d75b5fa`)
+
+  The logic frame rate used to be re-read only by `Limiter::TickUntil()`, which the frame function
+  reaches only while its own clock still says the next frame is ahead of it. Push the target above
+  what the game can keep up with and the value freezes: the game keeps running at a rate it can no
+  longer hold, and lowering it again changes nothing. thprac's FPS option goes through the same
+  channel (the variable at `0x4B6090`), so the value the player edits is the one that stopped
+  being read.
+
+  With the interpolation on, `th19_present_hook` polls it every frame; the problem only showed with
+  `Interpolation = 0`, where none of the five present call sites was taken over. Follow th20's
+  `04495d0` and install a present hook that only polls the target and presents the game's frame,
+  for whenever the interpolation is off.
+
+  The present sites and the hook address are parameters of `th19_hook_present` now, and the device
+  comes from `th19_device()`, which falls back to the game's own pointer at `[0x62BB48]` when the
+  patch's D3D9 hook isn't installed - otherwise every present would return a failure the game
+  reads as a lost device.
+
+  Confirmed in game: raising and lowering the frame rate recovers immediately with the
+  interpolation on and off. v1.00a has no present table, so this covers v1.10c.
+
+- **th10 no longer doubles the per-stage frame counts of a replay saved again** (`20ff925`)
+
+  A replay save sums each stage's frame count into its stage header, and unlike the packed length
+  next to it, the count is not cleared before the sum. A second save of the same run therefore
+  writes twice the real count, a third three times. The number is not just a readout: the loader
+  stores `end = frame_data + 6 * count`, so playback runs past the real end of the stage's data and
+  takes the next stage's header and inputs as this stage's keys, and the run stops reproducing from
+  the end of the first stage. The frame rate readout in the bottom right jumps with it.
+
+  From th11 on, the save function gates the sum on a "saved once" bit on the replay manager
+  (`+0x1D8` and `+0x1DC`). th10 has no such field, so the count is cleared before the sum the way
+  the length already is: every save computes what the first one did, and the second, third and
+  later files match it. A first save is untouched because the count is still zero then.
+
+  Confirmed in game: four saves of one run, all with correct counts, playing back as recorded and
+  with a steady readout.
+
+- **th15's forced presentation rate is no longer stopped by the display refresh** (`90dd457`)
+
+  Interpolation used to be skipped whole whenever `PresentingEveryNthFrame()` was true. That test was
+  based on whether the logic rate was above the display refresh, so 60Hz, 75fps logic and `*240` was
+  treated as "logic above refresh" and interpolation stopped, leaving 75fps. The requested 240
+  presentations have nothing to do with the logic rate.
+
+  `Limiter::InterpolationAllowed()` changed the rule: with a forced `*N`, interpolation only yields
+  once the logic rate reaches N. th15's present hook was the first to use it. On 60Hz with 75fps
+  logic and `*240`, the measured rate went from 1.000 presents per frame and 75.3fps to 3.14 and
+  236fps; 60fps logic with `*240` stayed at 4.000 and 240fps. `4796aed` later replaced this
+  intermediate rule; the final code only stops for replay fast-forward.
+
+## 2026-11-17
+
+### Added
+
+- **th128 and th13 through th19 draw their bullets at the real position** (`cc29764`)
+
+  This batch splits in two. th128 has the shape th10 through th125 had: `sub_45F110` calls the CRT's
+  `floor` for the left and top edges (`0x45F25D` / `0x45F35D`), then `sub_45E920` rounds with four
+  `frndint` (`0x45E9C9`, `0x45E9D7`, `0x45E9E5`, `0x45E9F3`). Both layers go.
+
+  From th13 the engine changed. The submit function adds the sprite's own float position straight
+  into the quad (th13 reads `a2+0xD0` and `a2+0xD4`), and nothing on that path calls `floor` - the
+  few places that do belong to UI and camera code. So these nine only lose the four `frndint`, which
+  is what th07 and th08 needed:
+
+  | Game | Submit | Four `frndint` |
+  |---|---|---|
+  | th13 | `sub_467350` | `0x4673F9` / `0x467407` / `0x467415` / `0x467423` |
+  | th14 | `sub_4756E0` | `0x4757BA` / `0x4757C8` / `0x4757D6` / `0x4757E4` |
+  | th143 | `sub_47A0B0` | `0x47A189` / `0x47A197` / `0x47A1A5` / `0x47A1B3` |
+  | th15 | `sub_47DBA0` | `0x47DC79` / `0x47DC87` / `0x47DC95` / `0x47DCA3` |
+  | th16 | `sub_465280` | `0x465359` / `0x465367` / `0x465375` / `0x465383` |
+  | th17 | `sub_46C8B0` | `0x46C989` / `0x46C997` / `0x46C9A5` / `0x46C9B3` |
+  | th18 | `sub_47DCE0` | `0x47DE49` / `0x47DE57` / `0x47DE65` / `0x47DE73` |
+  | th185 | `sub_4803D0` | `0x480529` / `0x480537` / `0x480545` / `0x480553` |
+  | th19 | `sub_4C9380` | `0x4C94F1` / `0x4C94FF` / `0x4C950D` / `0x4C951B` |
+
+  th19 is the only executable here with `Dynamic base`, so its sites go through that game's
+  `rebase()`. On the run here it loaded at `0x00D10000` and the dump reported `0x00DD94F1`, which is
+  that base plus the RVA.
+
+  Every bullet atlas in the batch is Format 1 (`A8R8G8B8`) with an 8-bit antialiased edge - `etama.png`
+  for th128, `bullet1.png` from th13 on - so none of them needs a premultiplied copy. th17, th18,
+  th185 and th19 could not be unpacked because thtk stops at archive version 17; they are treated
+  like the seven that were checked.
+
+  th128 also gets its first diagnostic. `get_diag_dump_function` had no `Th128` case and
+  `touhou128.cpp` held only the limiter, input, D3D9Ex and replay patches, so the key produced
+  nothing there; it now writes `oilp_diag.txt` with both rounding sites.
+
+  Confirmed in game: all ten report 4 of 4 and `90 90` (th128 also `DD 04 24` for its floor), and
+  bullets move at sub-pixel positions.
+
+### Fixed
+
+- **th19 took the game down when the dump was exported** (`cc29764`)
+
+  The dump line used `%s` for the site address while passing a byte value (`0x90`), so `printf`
+  treated it as a string pointer and read `0x00000090`. The crash record says exactly that -
+  `read at 0x00000090` with `esi=0x90` - and its module list puts `th19.exe` at `0x00D10000`, which
+  also confirms the ASLR fired. The line now rebases once into a local and prints it with `%08X`.
+
+## 2026-11-16
+
+### Added
+
+- **th10's bullets are drawn at their real position** (`8d97885`)
+
+  th10 does not quantise where the earlier games do. `sub_442670` does carry four `frndint`
+  (`0x00442702`, `0x00442710`, `0x0044271E`, `0x0044272C`), each followed by `fsub 0.5`, and the
+  bullets do reach it through `sub_443080`'s `push 1` - but turning those into NOPs changed nothing
+  at all on screen.
+
+  The quantising is one layer up: `sub_443080` floors the centre-minus-half-extent itself, at
+  `0x00443149` for the x edge and `0x00443216` for the y edge, both through the CRT's `floor`
+  (`0x00452FF0`). By the time the four `frndint` see those vertices they are already whole numbers.
+
+  Both calls become `fld qword [esp]` (the value the same code has just stored there) plus two NOPs,
+  which leaves the edge on its fraction, and the four `frndint` go too for the anchors 1 and 2 that
+  never floored.
+
+  No copy of the sprite, no second texture and no blend change, which is where eagler-touhou's th10
+  port arrives from the other side - the geometry it rewrote never had the floor, so its `submit`
+  only subtracts 0.5. The trade is that an edge landing between two texels still lets the linear
+  filter read into the neighbouring sprite in the atlas; th07 and th08 avoid that with a
+  premultiplied copy that carries its own border, and the same can be added here. The other way
+  round, every sprite with the flag set keeps its fraction, text and HUD included.
+
+  Confirmed in game: the bullets move smoothly and nothing looks wrong.
+
+  Not covered yet: the streaking at an edge - a thin line across the large bullets, a paler ring
+  bullet - comes out of that trade and is left as it is; th07's and th08's copies are the answer if
+  it matters.
+
+- **th11's bullets are drawn at their real position** (`f2f556f`)
+
+  Subterranean Animism is the same shape as Mountain of Faith. `sub_44F880` does carry the four
+  `frndint` (`0x44F92A`, `0x44F938`, `0x44F946`, `0x44F954`), each followed by an `fsub 0.5` and
+  gated on `test bl, 1`, and turning them into NOPs changed nothing on screen.
+
+  The quantising is one layer up. `sub_4500B0` calls `sub_44FE30` to build the four vertices, then
+  `sub_44F880` to round them and write the UVs. In the centred branch `sub_44FE30` calls
+  `sub_4520C0` for the left edge and again for the top edge, and that is a `floor` wrapper: it loads
+  its argument, calls the CRT's `floor` (`0x486590`) and returns. By the time the four `frndint` run
+  the vertices are whole numbers, so checking only the callers of `sub_44F880` reports "no second
+  layer" and is wrong.
+
+  The two patches match Mountain of Faith: the call at `0x4520D2` becomes `fld qword [esp]` plus two
+  NOPs, and the four `frndint` become NOPs. `sub_4520C0`'s only callers are the two sites inside
+  `sub_44FE30`, so nothing else sees the change.
+
+  No copy of the sprite: `bullet.anm`'s `etama.png` is `A8R8G8B8` with 256 sprites and an 8-bit
+  antialiased edge (182 alpha levels, a third of them partial), the same measurement Mountain of
+  Faith gives, so a sample crossing the sprite rectangle mixes into that gradient.
+
+  The dump reports both halves, which is what makes a patch that lands but changes nothing visible:
+  `pixel snapping: 4 of 4 frndint replaced ... floor at 0x4520D2 now holds DD 04 24`.
+
+  Confirmed in game: bullets move at sub-pixel positions.
+
+- **th12's bullets are drawn at their real position** (`4465f31`)
+
+  Undefined Fantastic Object has the same two layers. The commit side is `sub_459E50`'s four
+  `frndint` (`0x459EFA`, `0x459F08`, `0x459F16`, `0x459F24`), each followed by an `fsub 0.5` and
+  gated on `test bl, 1`.
+
+  The vertex side is `sub_45A570`, whose signature (`a1@ebx, a2@edi, a3@esi, a4, a5`) matches th11's
+  `sub_44FE30` word for word. It calls the CRT's `floor` (`0x493290`) once for the left edge at
+  `0x45A6A9` and once for the top edge at `0x45A7AD`, each preceded by `fstp qword [esp]`, so
+  replacing the call with `fld qword [esp]` reloads the same value.
+
+  Both layers go: dropping only the `frndint` is not enough, as th11 showed, and dropping only the
+  `floor` would leave the `frndint` putting the rounding back. Every draw function computes the
+  vertices with `sub_45A570`, then pushes 1 and commits.
+
+  The atlas is `A8R8G8B8` with an 8-bit antialiased edge, the same as th10 and th11, so no copy is
+  needed.
+
+  Confirmed in game: bullets move at sub-pixel positions.
+
+- **th125's bullets are drawn at their real position** (`62ecb1f`)
+
+  Double Spoiler has the same two layers. The commit side is `sub_458850`'s four `frndint`
+  (`0x4588FA`, `0x458908`, `0x458916`, `0x458924`), each followed by an `fsub 0.5` and gated on
+  `test bl, 1`.
+
+  The vertex side is `sub_459080`, which calls the CRT's `floor` (`0x48CEC0`) once for the left edge
+  at `0x4591D1` and once for the top edge at `0x4592D5`, each preceded by `fstp qword [esp]`, so
+  replacing the call with `fld qword [esp]` reloads the same value. Draw functions compute the
+  vertices with `sub_459080`, then push 1 and commit, the same shape as th11 and th12.
+
+  The atlas is `A8R8G8B8` with an 8-bit antialiased edge, so no copy is needed. The dump reports
+  both layers; that run had 253 bullets in play, all 253 projected forward.
+
+  Confirmed in game: bullets move at sub-pixel positions.
+
+### Fixed
+
+- **The player projection counters read as zero in th10, th11 and th12** (`8d97885`)
+
+  Those three reset their body, option and shot counters at the top of the measurement pass and fill
+  them in from the advance pass later in the same frame. The key used to be read at the end of each
+  game's own present hook, after the extras, so the dump saw the filled values; when the export moved
+  into the D3D9 Present hook (`35bece9`) it began reading just before them, and has been reporting
+  zero for a projection that was working all along.
+
+  The three counters are now reset only where they are filled in, so the dump describes the last
+  extra presentation. Counters that describe the pool - shots in flight, option motions a focus hold
+  zeroed, sprites with no movement record - keep their reset in the measurement pass, because that is
+  the pass that fills them.
+
+  Every other game was checked the same way: each counter the dump reads was traced to where it is
+  reset and where it is accumulated, and only these three pair a measurement-pass reset with an
+  advance-pass accumulation. The frame count, the lag samples, the frame rate readouts and the
+  present time table are each written from one place and cannot be caught between halves.
+
+## 2026-11-15
+
+### Added
+
+- **th08's bullets are drawn at their real position** (`6cde4bc`)
+
+  Imperishable Night's `AnmManager::DrawInner` is shaped like Perfect Cherry Blossom's: four
+  `frndint` at `0x00462959`, `0x00462967`, `0x00462975` and `0x00462983`, each followed by
+  `fsub 0.5` (the constant at `0x004B847C`), and the block only runs when `drawFlags & 1` is set
+  (`0x00462949`). `DrawNoRotation` (`0x00462FF0`) is the entry that passes 1.
+
+  This game adds `Draw2DNoRound` (`0x00463470`) and `DrawNoRotationNoRound` (`0x00463800`), both of
+  which pass 0, so the first question was which entry the bullets take.
+  `BulletManager::DrawSingleBullet` (`0x00432F20`) copies the bullet's own position into the vm and
+  hands it to `AnmManager::Draw2D` (`0x00433057` calls `0x00463210`); `Draw2D` branches to
+  `DrawNoRotation` when `rotation.z` is 0 (`0x00463233` calls `0x00462FF0`), which ends in
+  `DrawInner(vm, 1)`. Neither NoRound entry is on any path the bullet manager takes.
+
+  The change is th07's: the four `frndint` become NOPs, a jump at the head of `DrawInner` rounds for
+  everything that is not a bullet, and the bullet sprites are drawn from premultiplied copies with
+  two cleared texels around them, shelved into one shared 1024×1024 `A8R8G8B8` texture with the
+  fractional offset in the UV. The blend changes once entering the bullet run and once leaving it.
+
+  The vms are found from structure sizes: `bullets[]` starts at `g_BulletManager + 0x1A880`, `0x601`
+  slots of `0x10B8` (behind 32 type templates of `0xD44`), `sizeof(AnmVm) = 0x2A4`. A slot carries
+  five vms, the bullet at the head and the four spawn effects at `+0x2A4`, `+0x548`, `+0x7EC` and
+  `+0xA90`; only the head is replaced, for the reason th07 excluded the effects. Vms on the rotating
+  path are left alone.
+
+  Two differences from th07. The sprite carries its own texture here (`AnmLoadedSprite+0x04`), so a
+  copy only has to point at the packed texture and rewrite `uvStart`/`uvEnd`; nothing has to be taken
+  out of the manager's texture list. The cache also checks the texture the sprite points at, because
+  the anm manager reloads its sprite arrays on a stage change and a new array can land on an old
+  address - comparing pointers alone would hand an old copy to a new sprite.
+
+  The atlas measures as `D3DFMT_A4R4G4B4` (`atlas format 26` in the diagnostic), so the copies use
+  eight bit channels.
+
+  Confirmed in game: correct in both configurations, with interpolation off and on (60/180Hz, three
+  presentations per frame) - no bleeding from the neighbouring sprites, no colour shift, nothing
+  missing. Two saturated bullet runs with interpolation on (1519 bullets of 2 sprites, 603 bullets of
+  8 sprites) each projected every bullet forward, reported `0 last failure` and `atlas format 26`,
+  and put all 300 frames on three presentations (`average 3.000`, `effective 180.004 presents/s`,
+  `interval max 7.66ms`). The processing rate stayed at 1.0000 throughout.
+
+  Not covered yet: the thinner edge is the same geometry th07 ran into.
+
+## 2026-11-14
+
+### Added
+
+- **th06's round bullets are drawn at their real position instead of being quantised to whole pixels** (`01085b8`)
+
+  `AnmManager::Draw2` in EoSD rounds the sprite centre to whole pixels before handing it to D3D
+  (`AnmManager.cpp:910-911`, the two `frndint` at `0x433658` and `0x433693`). Everything that goes
+  through it - the round bullets, the player's own shots, text, the HUD - can only move a whole
+  pixel at a time, so the fractional positions the interpolation extrapolates to are thrown away
+  again when the sprite is drawn and several extra frames in a row show the same pixel.
+
+  Those two instructions are now NOPs, so the matrix gets the fractional position with the same
+  half-pixel shift. `Draw`, `DrawNoRotation` and `Draw3` are untouched.
+
+  Removing the rounding alone exposes a second problem. The sprite rectangles in the original
+  atlases sit edge to edge (`etama3` packs 154 sprites at 16 pixel steps with no gap at all,
+  checked against `th06CM.DAT`), so a fractional position makes the edge pixels sample just
+  outside the rectangle and the neighbouring sprite bleeds in. The remake keeps two pixels between
+  sprites in its own data; here the same is done at runtime: every small bullet sprite gets a
+  texture of its own, its UV rectangle becomes the whole texture, and `D3DTADDRESS_CLAMP` pins a
+  straying sample to that sprite's own edge. Nothing is scaled or squeezed, and no atlas is
+  modified or released.
+
+  Sprites outside the bullet atlases are rounded again at the entry of `Draw2`, so text, the HUD,
+  the player and the enemies keep the pixel alignment they had.
+
+  Confirmed in game: the round bullets and the ring bullets move smoothly at 60/180Hz without
+  streaking, darkening or missing corners, and the text and HUD are unchanged. `oilp_diag.txt`
+  over 300 frames shows 3 presentations per frame (2.993 average, 176.2/s), 294 bullets projected
+  forward, and no errors.
+
+  Not covered yet: the rotating bullets go through `Draw3`, and `BIG_BALL` with the larger bullet
+  sprites still draws from the atlas.
+
+- **th07's bullets are drawn at their real position** (`35bece9`)
+
+  Perfect Cherry Blossom's `AnmManager::DrawInner` quantises the same way: four `frndint` at
+  `0x0044F059`, `0x0044F067`, `0x0044F075` and `0x0044F083`, each followed by `fsub 0.5`. Only the
+  `drawFlags & 1` path (`DrawNoRotation`) reaches it; the rotating path never rounded.
+
+  The four `frndint` become NOPs, the half-pixel shift and the vertex copies stay, and a jump at the
+  head of `DrawInner` puts the rounding back for everything that is not a bullet. The bullet atlas
+  packs its rectangles edge to edge as well, so a fractional position reaches into its neighbour: a
+  thin line across the large bullets, a paler ring bullet with a nick out of its edge.
+
+  The edge-copy ring used for th06 is not the answer here. Once the rounding is gone the edge samples
+  against nothing rather than against the neighbour, and stretching the sprite's own edge around it
+  only pulls that edge thin. Instead each bullet sprite's rectangle is premultiplied and copied into
+  one shared 1024×1024 `A8R8G8B8` texture, with two cleared texels around it, and the whole
+  fractional offset goes into the UV. What the sampler blends past the edge is transparent, which is
+  what shifting an already drawn picture by a fraction of a pixel does. Premultiplied makes that
+  exact: `ONE / INVSRCALPHA` puts `colour * alpha` in the target, which is what `SRCALPHA` put there,
+  and the vertex colour carries its own alpha so `vertexAlpha` is not lost.
+
+  The source atlas is `D3DFMT_A4R4G4B4`; four bit alpha premultiplied would round the edge away
+  before it is filtered, so the copies use eight bit channels. The blend changes once on the way into
+  the bullet run and once on the way out, each time after `AnmManager::Flush`, so the two blends
+  never share a batch.
+
+  The test is built on structure sizes rather than guessed addresses: `bullets[]` starts at
+  `g_BulletManager + 0xB8C0`, `sizeof(Bullet) = 0xD68`, `sizeof(AnmVm) = 0x24C`. A bullet carries five
+  vms: the bullet itself at the head and four spawn effects behind it. The effects fade their vertex
+  colour out, and a premultiplied copy of a fading sprite comes out brighter by exactly that fade, so
+  only the head vm is replaced. Vms that rotate are left alone as well; they were never rounded.
+
+  Confirmed in game at 60/180Hz: the ring and large bullets move smoothly, with no lines and no pale
+  edges, the spawn effects keep the brightness the game gives them, and the hit box stops jittering.
+
+  Not covered: a shifted edge pixel really covers a fraction of a pixel, where the original always
+  covered all of one because its position had been quantised, so a side-by-side comparison shows the
+  edge one shade thinner. Alpha test, the rotating path and the spawn effects are ruled out; what is
+  left comes from the geometry itself, and raising the copy resolution would trade it for a different
+  look.
+
+### Changed
+
+- **The draw-side settings move to `[Rendering]`, with a new `FixBulletPixelSnapping`** (`01085b8`)
+
+  `[Interpolation]` is renamed to `[Rendering]`; the interpolation master switch and its three
+  sub-switches stay there, with the sub-switches indented to show the relationship.
+  `FixBulletPixelSnapping` sits above the master switch, is on by default, and is meant to be
+  shared by later games.
+
+  Existing files keep working: the value is read from `[Rendering]` first, then `[Interpolation]`,
+  then `[Option]` (the oldest layout). The three readme configuration blocks are now identical;
+  `README.ja.md` had been left at a much older revision and was missing `FixTH12ScoreDisplay`,
+  `FixPracModeReplayCrash`, the interpolation sub-switches and this option, and `README.en.md` was
+  missing `FixTH07Cherry&BonusDisplay`.
+
+- **The `U` diagnostic export no longer depends on interpolation, and writes one `oilp_diag.txt`** (`35bece9`)
+
+  The `U` key used to be read inside each of the eighteen games, on paths that only run when
+  interpolation is on, so with interpolation off the key did nothing. What people want to look into
+  is usually exactly "why is interpolation not taking effect", and the export depended on the very
+  thing under question.
+
+  The key is now read in the D3D8 and D3D9 Present hooks, which are installed either way. Pressing
+  it calls the game's own diagnostic dump first and then appends the presentation pipeline's own
+  record.
+
+  That record used to go to a separate `oilp_display_diag.txt`. It now follows the game's dump in
+  `oilp_diag.txt`, so one press gives one file instead of two to read side by side.
+
 ## 2026-11-12
 
 ### Fixed

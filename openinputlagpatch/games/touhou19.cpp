@@ -8,10 +8,13 @@
 #include "limiter.h"
 #include "d3d9_hook.h"
 #include "config.h"
+#include "extra_state.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "player_interpolation.h"
+#include "pixel_snapping.h"
 #include "touhou19.h"
+#include "anm_layer_index.h"
 
 using namespace Touhou19;
 
@@ -1505,10 +1508,144 @@ static int __fastcall th19_fade_create_extra_guard(int a1, int a2, int a3, int a
 	return th19_fade_create(a1, a2, a3, a4, a5, a6, a7);
 }
 
+// The device the game draws with. The patch's own D3D9 hook only exists when Config::D3D9Ex
+// installed it, so with that off the game's own pointer is what there is to present with
+// (same as th20_device in touhou20.cpp).
+static IDirect3DDevice9* th19_device() {
+	IDirect3DDevice9* device = d3d9_hooked_device();
+	if (device == nullptr)
+		device = *(IDirect3DDevice9**)rebase(0x0062BB48);
+	return device;
+}
+
+// ScreenInf's linear-shake update writes the stage camera offset to these two floats. The game's
+// own draw passes copy them into the stage object, so an extra presentation must not start from a
+// value left by a previous pass.
+static ExtraFloatState th19_shake = { (float*)rebase(0x0062C414), 2 };
+
+// ---------------------------------------------------------------------------
+// The ANM layer index
+// ---------------------------------------------------------------------------
+//
+// th19 has one pair of world/UI sprite lists per side, and the common layer draw scans both lists
+// of both sides for every layer. The interpolation replays that walk for every extra presentation.
+// The four lists are partitioned once before a render walk, with the same layer remapping the
+// draw uses; a layer then visits only its bucket. The buckets live outside the VMs because the
+// original draw uses AnmVm+0x51C as a temporary list node.
+static auto th19_anm_prepare_layer = (void(__thiscall*)(void*, int, int))rebase(0x004CC030);
+static auto th19_anm_draw_sprite = (int(__thiscall*)(void*, void*))rebase(0x004C50F0);
+static auto th19_anm_lock_mutex = (int(__cdecl*)(void*))rebase(0x0046230C);
+static auto th19_anm_unlock_mutex = (int(__cdecl*)(void*))rebase(0x0046231D);
+static void* const th19_anm_mutex = (void*)rebase(0x0062AEC8);
+
+static AnmLayerSortedIndex th19_anm_layers[2][2];
+static bool th19_anm_layers_dirty = true;
+
+static const size_t th19_anm_layer = 0x18;
+static const size_t th19_anm_flags = 0x578;
+static const size_t th19_anm_world_heads[2] = { 0x714, 0x734 };
+static const size_t th19_anm_ui_heads[2] = { 0x71C, 0x73C };
+
+static int th19_anm_world_layer(int layer) {
+	if (layer >= 44 && layer <= 51)
+		layer -= 15;
+	else if (layer == 43)
+		layer = 26;
+	return layer >= 0 ? layer : -1;
+}
+
+static int th19_anm_ui_layer(int layer) {
+	if (layer >= 29 && layer <= 36)
+		layer += 15;
+	else if (layer != 26)
+		layer = 45;
+	else
+		layer = 43;
+	return layer;
+}
+
+static void th19_anm_count_list(void* manager, int side, int list, bool count) {
+	size_t head = list == 0 ? th19_anm_world_heads[side] : th19_anm_ui_heads[side];
+	AnmLayerSortedIndex& index = th19_anm_layers[side][list];
+	for (char* node = *(char**)((char*)manager + head); node != nullptr;
+		 node = *(char**)(node + 4)) {
+		void* vm = *(void**)node;
+		if (*(unsigned int*)((char*)vm + th19_anm_flags) != 0)
+			continue;
+		int layer = *(int*)((char*)vm + th19_anm_layer);
+		layer = list == 0 ? th19_anm_world_layer(layer) : th19_anm_ui_layer(layer);
+		if (layer < 0)
+			continue;
+		if (count)
+			index.Count((unsigned int)layer);
+		else
+			index.Add((unsigned int)layer, vm);
+	}
+}
+
+static void th19_anm_rebuild_layers() {
+	void* manager = *(void**)rebase(0x005D19BC);
+	for (int side = 0; side < 2; ++side) {
+		th19_anm_layers[side][0].Clear();
+		th19_anm_layers[side][1].Clear();
+	}
+	if (manager == nullptr)
+		return;
+
+	for (int side = 0; side < 2; ++side) {
+		for (int list = 0; list < 2; ++list) {
+			th19_anm_count_list(manager, side, list, true);
+			th19_anm_layers[side][list].Prepare();
+			th19_anm_count_list(manager, side, list, false);
+		}
+	}
+}
+
+static int __fastcall th19_anm_draw_layer(void* self, void* unused, int layer) {
+	if (th19_anm_lock_mutex(th19_anm_mutex) != 0)
+		return 1;
+	if (th19_anm_layers_dirty) {
+		th19_anm_rebuild_layers();
+		th19_anm_layers_dirty = false;
+	}
+
+	if (layer >= 0 && layer < (int)AnmLayerSortedIndex::kMaxLayers) {
+		for (int side = 0; side < 2; ++side) {
+			for (int list = 0; list < 2; ++list) {
+				AnmLayerSortedIndex& index = th19_anm_layers[side][list];
+				unsigned int count = index.LayerCount((unsigned int)layer);
+				if (count == 0)
+					continue;
+				th19_anm_prepare_layer(self, layer, side);
+				unsigned int begin = index.Begin((unsigned int)layer);
+				unsigned int end = index.End((unsigned int)layer);
+				for (unsigned int i = begin; i < end; ++i)
+					th19_anm_draw_sprite(self, index.At(i));
+				((unsigned int*)self)[53] += count;
+			}
+		}
+	}
+	th19_anm_unlock_mutex(th19_anm_mutex);
+	return 1;
+}
+
+static void th19_anm_mark_layers_dirty() {
+	th19_anm_layers_dirty = true;
+}
+
+static void th19_install_anm_layer_index() {
+	BYTE* draw = (BYTE*)rebase(0x004CC5A0);
+	if (draw[0] == 0x55 && draw[1] == 0x8B && draw[2] == 0xEC) {
+		patch_jmp(rebase(0x004CC5A0), (void*)th19_anm_draw_layer);
+	} else {
+		printf("th19 layer draw at 0x4CC5A0 doesn't look like the known one, skipping!\n");
+	}
+}
+
 // Remembers what the scene is about to be drawn with, then lets the game's own render run exactly
 // as it always did
 static void th19_render_hook() {
-	IDirect3DDevice9* device = d3d9_hooked_device();
+	IDirect3DDevice9* device = th19_device();
 	if (device != nullptr) {
 		device->GetViewport(&th19_scene_viewport);
 		th19_scene_transforms = SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th19_scene_view)) &&
@@ -1523,6 +1660,8 @@ static void th19_render_hook() {
 	// what it holds once that pass has run - the extra presentations put the first back and have to
 	// come out at the second (see th19_text_record_count above)
 	th19_text_records_save();
+	extra_float_state_save(&th19_shake);
+	th19_anm_mark_layers_dirty();
 	th19_render_objects();
 	th19_text_records_after = th19_text_count();
 }
@@ -1537,11 +1676,14 @@ struct Th19DiagFrame {
 };
 static Th19DiagFrame th19_diag_frames[th19_diag_frames_max];
 static unsigned int th19_diag_count;
-static bool th19_diag_key_down;
 
 static LARGE_INTEGER th19_perf_freq;
 
-static void th19_diag_dump() {
+// Set by th19_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
+// replaced, -1 when a site did not match. Only the dump reads it.
+static int th19_pixel_snapping_patched;
+
+void th19_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -1624,6 +1766,12 @@ static void th19_diag_dump() {
 	// side - out of each manager's own counter rather than by walking its list - so a walk that
 	// stopped finding lasers would say so right here: the only difference the two can have is a
 	// laser the draw walk itself leaves out, which is not on screen to project for
+	// The conditional path is installed when the draw entry holds its jump.
+	{
+		const DWORD site = rebase(0x004C9380);
+		fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x%08X holds %02X\n",
+			th19_pixel_snapping_patched, site, *(unsigned char*)site);
+	}
 	fprintf(file, "lasers: %u in play, %u projected forward, %u line and %u endless (both sides)\n",
 		th19_lasers_in_play, th19_lasers_projected, th19_lasers_line, th19_lasers_infinite);
 	fprintf(file, "lasers: the managers' own count says %u\n", th19_lasers_managers_say);
@@ -1666,7 +1814,7 @@ static void th19_diag_dump() {
 // t is where this presentation sits between the game's own one and the next one, i.e. how far the
 // objects it draws are moved forward; t = 0 is the state the game's own presentation showed.
 static void th19_extra_presentation(float t) {
-	IDirect3DDevice9* device = d3d9_hooked_device();
+	IDirect3DDevice9* device = th19_device();
 	if (device == nullptr)
 		return;
 
@@ -1712,7 +1860,9 @@ static void th19_extra_presentation(float t) {
 	// afterwards so an extra pass cannot move the transition a second or third time
 	th19_stage_save();
 	th19_in_extra = true;
+	extra_float_state_begin(&th19_shake);
 	th19_render_objects();
+	extra_float_state_end(&th19_shake);
 	th19_player_check_draw_cache();
 	th19_in_extra = false;
 	th19_stage_restore();
@@ -1737,7 +1887,7 @@ static void th19_extra_presentation(float t) {
 // is skipped over, so the game ends up right after its own present call again, with the result in
 // eax where its code expects it.
 static HRESULT th19_present_hook() {
-	IDirect3DDevice9* device = d3d9_hooked_device();
+	IDirect3DDevice9* device = th19_device();
 	if (device == nullptr)
 		return E_FAIL;
 
@@ -1809,7 +1959,7 @@ static HRESULT th19_present_hook() {
 	double rate = Limiter::PresentRate();
 	// Nothing more to present if the presentation that just happened failed (a lost device, for
 	// example) - the game's own code right after this handles that
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && !Limiter::PresentingEveryNthFrame()) {
+	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -1879,27 +2029,44 @@ static HRESULT th19_present_hook() {
 	}
 
 	// U dumps the diagnostics
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th19_diag_key_down) {
-			th19_diag_key_down = true;
-			th19_diag_dump();
-		}
-	} else {
-		th19_diag_key_down = false;
-	}
-
 	return result;
 }
 
+// Presents the frame the game just drew, and refreshes the frame rate target, for when the
+// interpolation is off. th19 only reaches Limiter::TickUntil() while its clock still says the next
+// frame is ahead of it, so a game that has been pushed to a rate it can't keep up with never looks
+// at the target again and stays at that rate after it is lowered - a present is reached once per
+// frame whatever the pacing does. Nothing of the interpolation runs here.
+static HRESULT th19_present_poll_hook() {
+	// The layer index is rebuilt from the lists before the first layer of a frame. With the
+	// interpolation off there is no render hook to mark it dirty, so the present at the end of the
+	// frame does it for the next one.
+	if (Config::BetterRenderPipeline)
+		th19_anm_mark_layers_dirty();
+	Limiter::PollTargetFPS();
+	return d3d9_present_frame(th19_device());
+}
+
 // The present the game sets up at each present call site: the device load, the arguments and the
-// call itself, 20 bytes in all (see th19_install_patches)
+// call itself, 20 bytes in all (see the comment at the top of the file)
 static const size_t th19_present_setup_size = 20;
+
+// Every present call site. Only the two in the live frame functions are ever reached; the other
+// three sit in dead code and in the game's own limiter, which is a ret by now, so they are taken
+// over with the rest but never run.
+static const DWORD th19_present_call_sites[] = {
+	0x004B5EFF, // FUN_004B5D70
+	0x004B61C4, // FUN_004B5FE0
+	0x004B5D0C, // FUN_004B5C70 (dead code)
+	0x004B5F86, // the function at 0x4B5F80 (dead code)
+	0x004B642E, // FUN_004B6240 (the limiter, disabled above)
+};
 
 // Takes over one of the game's Present calls. The device load at its start is 6 bytes, one byte
 // more than the hook's call needs, so the hook goes over those 6 bytes (and a nop), and the 14
 // bytes of setup that follow it are jumped over - all five arguments are pushed inside those 14
 // bytes, so skipping them leaves the stack the way the game expects.
-static bool th19_hook_present(DWORD address) {
+static bool th19_hook_present(DWORD address, DWORD hook_address) {
 	BYTE* site = (BYTE*)rebase(address);
 	DWORD device = rebase(0x0062BB48);
 
@@ -1924,7 +2091,7 @@ static bool th19_hook_present(DWORD address) {
 	{
 		// The hook's call, and a nop where the device load used to end
 		BYTE patch[6] = { 0xE8, 0x00, 0x00, 0x00, 0x00, 0x90 };
-		*(DWORD*)(patch + 1) = (DWORD)&th19_present_hook - ((DWORD)site + 5);
+		*(DWORD*)(patch + 1) = hook_address - ((DWORD)site + 5);
 		patch_bytes(site, patch, sizeof(patch));
 	}
 	{
@@ -1938,6 +2105,89 @@ static bool th19_hook_present(DWORD address) {
 		patch_bytes(site + 6, patch, sizeof(patch));
 	}
 	return true;
+}
+
+// Takes over every present call site with the given hook, and returns how many matched
+static unsigned int th19_take_over_presents(DWORD hook_address) {
+	unsigned int patched = 0;
+	for (DWORD address : th19_present_call_sites) {
+		if (th19_hook_present(address, hook_address))
+			++patched;
+	}
+	return patched;
+}
+
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+//
+// th19 rounds a sprite's four quad vertices to whole pixels when bit 0 of its flags
+// argument is set, which is where a bullet's position stops being fractional. The four
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint
+// still round every other sprite.
+//
+// This game has no second layer: the submit function builds the vertices itself from the
+// sprite's own float position and nothing on that path calls the CRT's floor, unlike th10
+// through th125 where a separate vertex function floored the edges first.
+//
+// No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased
+// edge, so a sample crossing the sprite rectangle mixes into that gradient.
+static DWORD th19_draw_original;
+
+static bool th19_vm_is_bullet(void* vm) {
+	for (int side = 0; side < 2; ++side) {
+		unsigned char* manager = *(unsigned char**)(th19_side_table + th19_side_stride * side);
+		if (pixel_snapping_vm_in_pool(vm, manager, 0x60, 0x1088, 2001))
+			return true;
+	}
+	return false;
+}
+
+static __declspec(naked) void th19_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, dword ptr [esp + 16]
+		push eax
+		call th19_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 8], 0FEh
+	original:
+		push ebp
+		mov ebp, esp
+		sub esp, 14h
+		push dword ptr [th19_draw_original]
+		ret
+	}
+}
+
+static void th19_install_bullet_pixel_snapping() {
+	const DWORD draw = rebase(0x004C9380);
+	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
+	th19_pixel_snapping_patched = -1;
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th19 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
+	}
+	th19_draw_original = draw + 6;
+	patch_jmp(draw, th19_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th19_pixel_snapping_patched = 1;
+	printf("th19 bullets keep their fractional position; other sprites keep the game's rounding\n");
+}
+
+// The target has to be refreshed from every rendered frame even with the interpolation off (see
+// th19_present_poll_hook). The game presents once per frame, so its presents are where that
+// happens.
+static void th19_install_present_polling() {
+	unsigned int present_patched = th19_take_over_presents((DWORD)&th19_present_poll_hook);
+	printf("Frame rate polling: %u present call(s) taken over\n", present_patched);
 }
 
 void th19_install_patches() {
@@ -1976,6 +2226,8 @@ void th19_install_patches() {
 		BYTE patch[] = { 0x90 };
 		patch_bytes(rebase(0x004B71A7), patch, sizeof(patch));
 	}
+	if (Config::BetterRenderPipeline)
+		th19_install_anm_layer_index();
 	if (Config::Interpolation || Config::InterpolationFPS) {
 		// Take over the object render, only to remember what the scene is drawn with (see
 		// th19_render_hook); the render itself runs exactly the way it always did
@@ -2004,18 +2256,7 @@ void th19_install_patches() {
 		}
 
 		// Take over the presents in the frame functions (see th19_hook_present)
-		static const DWORD present_sites[] = {
-			0x004B5EFF, // FUN_004B5D70
-			0x004B61C4, // FUN_004B5FE0
-			0x004B5D0C, // FUN_004B5C70 (dead code)
-			0x004B5F86, // the function at 0x4B5F80 (dead code)
-			0x004B642E, // FUN_004B6240 (the limiter, disabled above)
-		};
-		unsigned int present_patched = 0;
-		for (DWORD address : present_sites) {
-			if (th19_hook_present(address))
-				++present_patched;
-		}
+		unsigned int present_patched = th19_take_over_presents((DWORD)&th19_present_hook);
 		printf("Frame interpolation: %u render call(s) and %u present call(s) taken over (setting %d)\n",
 			render_patched, present_patched,
 			Config::InterpolationFPS ? (int)Config::InterpolationFPS : Config::Interpolation);
@@ -2028,7 +2269,11 @@ void th19_install_patches() {
 		// rather than at the bottom right corner of the window where it would sit on top of the
 		// frame rate and slowdown readout thprac draws there (see overlay.h)
 		overlay_set_present_rate_follow_text(true);
+	} else {
+		th19_install_present_polling();
 	}
+	if (Config::FixBulletPixelSnapping)
+		th19_install_bullet_pixel_snapping();
 }
 
 // ---------------------------------------------------------------------------

@@ -10,6 +10,7 @@
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
+#include "pixel_snapping.h"
 #include "touhou12.h"
 #include "player_interpolation.h"
 
@@ -302,15 +303,18 @@ struct Th12DiagFrame {
 };
 static Th12DiagFrame th12_diag_frames[th12_diag_frames_max];
 static unsigned int th12_diag_count;
-static bool th12_diag_key_down;
 
 static LARGE_INTEGER th12_perf_freq;
+
+// Set by th12_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
+// replaced, -1 when a site did not match. Only the dump reads it.
+static int th12_pixel_snapping_patched;
 
 // Defined with the player's own state below; the dump reports what each option slot thinks its
 // sprites are
 static void th12_options_dump(FILE* file);
 
-static void th12_diag_dump() {
+void th12_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -332,6 +336,10 @@ static void th12_diag_dump() {
 	fprintf(file, "frames recorded: %u\n", count);
 	fprintf(file, "bullets: %u in play, %u projected forward (last game frame)\n",
 		th12_bullets_in_play, th12_bullets_moved);
+	// The conditional path is installed when the draw and floor call sites hold their jumps.
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x459E50 holds %02X, "
+				  "floor call at 0x45A6A9 holds %02X\n",
+		th12_pixel_snapping_patched, *(unsigned char*)0x00459E50, *(unsigned char*)0x0045A6A9);
 	fprintf(file, "player: %u body, %u option and %u shot sprite(s) projected (last game frame)\n",
 		th12_body_sprites, th12_option_sprites, th12_shot_sprites);
 	fprintf(file, "player: %u sprite(s) this frame had no movement record (should stay 0)\n",
@@ -430,6 +438,13 @@ static bool th12_bullets_held() {
 		return false;
 	const unsigned int flags = *(unsigned int*)((char*)pause + th12_pause_flags);
 	return ((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0;
+}
+
+// The stage raises bit 4 while its pause menu is up.
+static bool th12_paused() {
+	void* stage = *th12_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th12_pause_flags) & 0x10) != 0;
 }
 
 // How much of a frame's movement a bullet in this state gets (0x409A05)
@@ -715,9 +730,6 @@ static void th12_options_dump(FILE* file) {
 static void th12_player_measure() {
 	++th12_motion_frame;
 	th12_sprites_untracked = 0;
-	th12_body_sprites = 0;
-	th12_option_sprites = 0;
-	th12_shot_sprites = 0;
 
 	void* player = *th12_player;
 	if (player == nullptr)
@@ -1124,7 +1136,7 @@ static HRESULT th12_present_hook() {
 	present_time[0] = base;
 
 	double rate = Limiter::PresentRate();
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && !Limiter::PresentingEveryNthFrame()) {
+	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -1174,15 +1186,6 @@ static HRESULT th12_present_hook() {
 		++th12_diag_count;
 	}
 
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th12_diag_key_down) {
-			th12_diag_key_down = true;
-			th12_diag_dump();
-		}
-	} else {
-		th12_diag_key_down = false;
-	}
-
 	return result;
 }
 
@@ -1195,6 +1198,97 @@ static void th12_skip_present_setup(DWORD address, size_t size) {
 	for (size_t i = 5; i < size; ++i)
 		patch[i] = 0x90;
 	patch_bytes(address, patch, size);
+}
+
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+// ---------------------------------------------------------------------------
+//
+// Two places round a bullet's quad to whole pixels. sub_45A570 builds the four vertices and calls
+// the CRT's floor (0x493290) twice - 0x45A6A9 for the left edge, 0x45A7AD for the top edge - and
+// sub_459E50 then rounds what came out, with the four frndint at 0x459EFA, 0x459F08, 0x459F16 and
+// 0x459F24, each followed by an fsub 0.5 and gated on test bl, 1. Every draw function reaches them
+// the way th11's do: compute the vertices, then push 1 and commit.
+//
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint still
+// round every other sprite. The two calls to the CRT's floor in sub_45A570 are also conditional:
+// a bullet keeps the fractional edge, while every other sprite reaches the original floor.
+//
+// No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased edge, the
+// same measurement th10 and th11 give, so a sample crossing the sprite rectangle mixes into that
+// gradient instead of into the neighbour.
+static bool th12_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th12_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0x64, 0x9F8, 2001);
+}
+
+static __declspec(naked) void th12_floor_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, esi
+		push eax
+		call th12_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		jne bullet
+		push 00493290h
+		ret
+	bullet:
+		fld qword ptr [esp + 4]
+		ret
+	}
+}
+
+static __declspec(naked) void th12_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		push eax
+		call th12_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 4], 0FEh
+	original:
+		fld dword ptr ds:[004D47E8h]
+		push 00459E56h
+		ret
+	}
+}
+
+static void th12_install_bullet_pixel_snapping() {
+	static const unsigned int floor_sites[] = { 0x0045A6A9, 0x0045A7AD };
+	static const unsigned int draw = 0x00459E50;
+	static const BYTE draw_expected[] = { 0xD9, 0x05, 0xE8, 0x47, 0x4D, 0x00 };
+	th12_pixel_snapping_patched = -1;
+	for (unsigned int i = 0; i < 2; i++) {
+		const BYTE* site = (const BYTE*)floor_sites[i];
+		if (site[0] != 0xE8 || *(const DWORD*)(site + 1) != 0x00493290 - floor_sites[i] - 5) {
+			printf("th12 floor call at 0x%08X doesn't look like a known one, skipping!\n", floor_sites[i]);
+			return;
+		}
+	}
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th12 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		patch_call(floor_sites[i], th12_floor_hook);
+	}
+	patch_jmp(draw, th12_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th12_pixel_snapping_patched = 1;
+	printf("th12 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th12_install_patches() {
@@ -1276,10 +1370,14 @@ void th12_install_patches() {
 		// (the overlay readouts are Config::ShowOverlay's business; see Limiter::Initialize)
 		overlay_set_present_rate_follow_text(true);
 	}
+	if (Config::FixBulletPixelSnapping)
+		th12_install_bullet_pixel_snapping();
 }
 
 FPSTarget th12_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th12_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004D48B8;
 		if (input & InputState::Focus)

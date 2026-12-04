@@ -6,6 +6,9 @@
 #include "d3d8/d3d8.h"
 #include "config.h"
 #include "d3d8_overlay.h"
+#include "imgui/imgui.h"
+#include "imgui/imgui_impl_dx8.h"
+#include "imgui_overlay.h"
 #include "limiter.h"
 #include "overlay.h"
 #include "patch_util.h"
@@ -379,19 +382,6 @@ namespace {
 		return target_changed;
 	}
 
-	// Forces the presentation parameters into the mode that was picked on boot, if the
-	// window mode question is enabled
-	void apply_window_override(D3DPRESENT_PARAMETERS* params) {
-		switch (WindowMode::GetEffectiveOverride()) {
-		case WindowMode::Override::Windowed:
-			params->Windowed = TRUE;
-			break;
-		case WindowMode::Override::Fullscreen:
-			params->Windowed = FALSE;
-			break;
-		}
-	}
-
 	// Chooses the refresh rate a fullscreen device should use, the same way the D3D9 hook
 	// does it for the D3D9 games. D3D8 games only ever talk to D3D8, so without this the
 	// FullscreenRefreshRate option did nothing for them - the game asks for the current
@@ -450,7 +440,8 @@ namespace {
 	}
 
 	void apply_presentation_overrides(D3DPRESENT_PARAMETERS* params) {
-		apply_window_override(params);
+		// The window mode comes from the game's own setting, which WindowMode::OnD3DCreate
+		// rewrites before the window exists, so these parameters already match it.
 
 		// Same as the D3D9 hook: vsync is forced off and the game's own frame limiter paces the
 		// game instead. In D3D8 both FullScreen_* fields have to stay zero while windowed, so
@@ -478,16 +469,77 @@ namespace {
 	// there is none, so those draw it with their D3D8 device instead, right where the game's own
 	// frame ends - which is also where the frame interpolation's extra presentations need it.
 	void draw_overlay() {
+		// A D3D8 game that starts with the readout off has no overlay object yet. Create it on
+		// the first frame that asks for one, so enabling the setting in-game does not need a
+		// restart.
+		if (D3D8Overlay::Instance == nullptr && Config::ShowOverlay &&
+			!d3d9_overlay_available() && d3d8_device != nullptr) {
+			D3D8Overlay::Instance = new D3D8Overlay(
+				d3d8_device, present_info.width, present_info.height);
+		}
 		if (D3D8Overlay::Instance)
 			D3D8Overlay::Instance->Draw();
 	}
 
+	// The diagnostics file is written from here rather than from a game's own present hook: this
+	// runs for every presented frame, so the hotkey works whether or not frame interpolation is on;
+	// it only fires while the game's window is in the foreground.
+	void check_diag_hotkey() {
+		static bool down = false;
+		const bool key_down = OilpImgui::HotkeyDown(Config::DiagKey);
+		const bool pressed = key_down && !down && present_diag_window_focused();
+		if (pressed) {
+			DiagDumpFunction dump = get_diag_dump_function(detect_game());
+			if (dump != nullptr) {
+				dump();
+				present_diag_write_into_game_diag();
+			}
+		}
+		down = key_down;
+	}
+
+	static unsigned int present_calls;
+
 	HRESULT __stdcall Present_hook(IDirect3DDevice8* device, const RECT* src_rect, const RECT* dst_rect,
 	                               HWND dst_window, const RGNDATA* dirty_region) {
-		if (!Limiter::ShouldPresent())
-			return D3D_OK;
+		++present_calls;
+		// The presents follow the logic rate in every mode. With vsync off the present does not
+		// block, so the old thinning had nothing to protect the logic from and only held the
+		// presentation rate below the logic rate - the D3D9 games never had it.
 
 		draw_overlay();
+		// The in-game ImGui overlay, drawn before the game's own Present is passed on so thprac's
+		// overlay (which hooks further down) draws above it
+		if (OilpImgui::Enabled()) {
+			static bool imgui_ready = false;
+			if (!imgui_ready) {
+				// The window the device was created for, rather than whatever happens to be in the
+				// foreground when the first frame is drawn
+				D3DDEVICE_CREATION_PARAMETERS params = {};
+				HWND hwnd = nullptr;
+				if (SUCCEEDED(device->GetCreationParameters(&params)))
+					hwnd = params.hFocusWindow;
+				if (OilpImgui::Install(hwnd)) {
+					imgui_ready = true;
+					OilpImgui::Gui::ImplDX8Init(device);
+				}
+			}
+			if (imgui_ready) {
+				// Same as the D3D9 path: the display size is the caller's job
+				D3DSURFACE_DESC desc = {};
+				IDirect3DSurface8* back_buffer = nullptr;
+				if (SUCCEEDED(device->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &back_buffer))) {
+					back_buffer->GetDesc(&desc);
+					back_buffer->Release();
+					ImGui::GetIO().DisplaySize = ImVec2((float)desc.Width, (float)desc.Height);
+				}
+				// Builds the font atlas on the first frame; NewFrame itself expects that to have happened
+				OilpImgui::Gui::ImplDX8NewFrame();
+				OilpImgui::NewFrame();
+				OilpImgui::Render();
+				OilpImgui::Gui::ImplDX8RenderDrawData(ImGui::GetDrawData());
+			}
+		}
 		// When the game is translated through D3D9, the final D3D9 Present applies the
 		// 4:3 composition instead. Doing it here as well would add the bars twice.
 		if (!d3d9_overlay_available())
@@ -500,6 +552,7 @@ namespace {
 		QueryPerformanceCounter(&present_end);
 		present_diag_note_present_duration((uint64_t)present_start.QuadPart,
 		                                   (uint64_t)present_end.QuadPart);
+		check_diag_hotkey();
 
 		// The first completed Present is the first frame safe to expose. th095's startup window is
 		// hidden until this point so device/window setup cannot flash an intermediate frame.
@@ -528,11 +581,15 @@ namespace {
 		// reason). Leaving them around makes the game quit when alt-tabbing back into an
 		// exclusive fullscreen game, since it treats a failed Reset as a fatal error.
 		// The D3D9 overlay is released before the reset for the same reason.
-		bool recreate_overlay = Config::ShowOverlay && !d3d9_overlay_available();
+		bool recreate_overlay = D3D8Overlay::Instance != nullptr;
 		if (recreate_overlay) {
 			delete D3D8Overlay::Instance;
 			D3D8Overlay::Instance = nullptr;
 		}
+		// The imgui font texture lives in D3DPOOL_DEFAULT too; leaving it alive would make the
+		// reset fail. The next ImplDX8NewFrame builds it again for the new device.
+		if (OilpImgui::Enabled())
+			OilpImgui::Gui::ImplDX8InvalidateDeviceObjects();
 
 		auto ret = Reset_orig(device, present_params);
 
@@ -547,7 +604,7 @@ namespace {
 			if (device_reset_callback != nullptr)
 				device_reset_callback(device, caller);
 
-			if (recreate_overlay)
+			if (Config::ShowOverlay && !d3d9_overlay_available())
 				D3D8Overlay::Instance = new D3D8Overlay(device, present_params->BackBufferWidth, present_params->BackBufferHeight);
 		}
 
@@ -640,6 +697,11 @@ namespace {
 	}
 }
 
+void D3D8Hook::PresentGateStats(unsigned int* calls) {
+	if (calls)
+		*calls = present_calls;
+}
+
 void D3D8Hook::Install(IDirect3DDevice8* device) {
 	if (device == nullptr)
 		return;
@@ -687,6 +749,11 @@ HRESULT d3d8_present_bypassing_hooks() {
 	draw_overlay();
 	if (!d3d9_overlay_available())
 		render_force_ratio_4_3(d3d8_device);
+	// The extra presentations go around the Present hook that draws the in-game ImGui overlay, so
+	// they redraw the last frame's draw data themselves. It is the same data RenderDrawData used on
+	// the game's own presentation, which keeps the panels on screen while the frames are re-shown.
+	if (OilpImgui::Enabled() && ImGui::GetDrawData() != nullptr)
+		OilpImgui::Gui::ImplDX8RenderDrawData(ImGui::GetDrawData());
 	LARGE_INTEGER present_start;
 	LARGE_INTEGER present_end;
 	QueryPerformanceCounter(&present_start);

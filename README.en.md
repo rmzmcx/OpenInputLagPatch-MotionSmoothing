@@ -19,31 +19,31 @@ QQ Group Number:1128317778
 Not every game is supported, but support for more games is actively being worked on.
 
 | Game                                 | Basic functionality | Replay speed control | Interpolation |
-|--------------------------------------|-----------|----------------------|---------------|
-| Embodiment of Scarlet Devil          |✅|✅|✅|
-| Perfect Cherry Blossom               |✅|✅|✅|
-| Imperishable Night                   |✅|✅|✅|
-| Phantasmagoria of Flower View        |✅|✅|❌|
-| Shoot the Bullet                     |✅|✅|✅|
-| Mountain of Faith                    |✅|✅|✅|
-| Uwabami Breakers                     |❌|❔|❌|
-| Subterranean Animism                 |✅|✅|✅|
-| Undefined Fantastic Object           |✅|✅|✅|
-| Double Spoiler                       |✅|✅|✅|
-| Great Fairy Wars                     |✅|✅|❌|
-| Ten Desires                          |✅|✅|✅|
-| Double Dealing Character             |✅|✅|✅|
-| Impossible Spell Card                |✅|✅|✅|
-| Legacy of Lunatic Kingdom            |✅|✅|✅|
-| Hidden Star in Four Seasons          |✅|✅|✅|
-| Violet Detector                      |✅|✅|❌|
-| Wily Beast and Weakest Creature      |✅|✅|✅|
-| Unconnected Marketeers               |✅|✅|✅|
-| 100th Black Market                   |✅|N/A|✅|
-| Unfinished Dream of All Living Ghost |✅|N/A|✅|
-| Fossilized Wonders                   |✅|✅|✅|
-| Danmakufu v0.12m                     |❌|❔|❌|
-| Danmakufu ph3                        |❌|❔|❌|
+| ------------------------------------ | ------------------- | -------------------- | ------------- |
+| Embodiment of Scarlet Devil          | ✅                   | ✅                    | ✅             |
+| Perfect Cherry Blossom               | ✅                   | ✅                    | ✅             |
+| Imperishable Night                   | ✅                   | ✅                    | ✅             |
+| Phantasmagoria of Flower View        | ✅                   | ✅                    | ✅             |
+| Shoot the Bullet                     | ✅                   | ✅                    | ✅             |
+| Mountain of Faith                    | ✅                   | ✅                    | ✅             |
+| Uwabami Breakers                     | ❌                   | ❔                    | ❌             |
+| Subterranean Animism                 | ✅                   | ✅                    | ✅             |
+| Undefined Fantastic Object           | ✅                   | ✅                    | ✅             |
+| Double Spoiler                       | ✅                   | ✅                    | ✅             |
+| Great Fairy Wars                     | ✅                   | ✅                    | ❌             |
+| Ten Desires                          | ✅                   | ✅                    | ✅             |
+| Double Dealing Character             | ✅                   | ✅                    | ✅             |
+| Impossible Spell Card                | ✅                   | ✅                    | ✅             |
+| Legacy of Lunatic Kingdom            | ✅                   | ✅                    | ✅             |
+| Hidden Star in Four Seasons          | ✅                   | ✅                    | ✅             |
+| Violet Detector                      | ✅                   | ✅                    | ❌             |
+| Wily Beast and Weakest Creature      | ✅                   | ✅                    | ✅             |
+| Unconnected Marketeers               | ✅                   | ✅                    | ✅             |
+| 100th Black Market                   | ✅                   | N/A                  | ✅             |
+| Unfinished Dream of All Living Ghost | ✅                   | N/A                  | ✅             |
+| Fossilized Wonders                   | ✅                   | ✅                    | ✅             |
+| Danmakufu v0.12m                     | ❌                   | ❔                    | ❌             |
+| Danmakufu ph3                        | ❌                   | ❔                    | ❌             |
 
 # Configuration
 OpenInputLagPatch is configured through ini files. On startup the patch loads the global config at `%APPDATA%\ShanghaiAlice\oilp_custom\openinputlagpatch.ini`; if it does not exist, the patch creates it with the default values. It then loads `openinputlagpatch.ini` from the game executable's directory, if present: any key in that file overrides the global one. Without that file only the global config is used. Here's an example config file:
@@ -60,7 +60,56 @@ OpenInputLagPatch is configured through ini files. On startup the patch loads th
 ; created automatically when it does not exist; a file with the same name in the game directory
 ; overrides the keys it contains.
 
-[Interpolation]
+[Rendering]
+
+; 改用按图层建立的 ANM 精灵索引，不再每帧重建或每层扫描整条链表。
+;
+; 天空璋（th16）的渲染链表在精灵被删除后仍会保留旧指针，绘制时可能访问已释放的内存；
+; 同一帧里父精灵先于子精灵被释放时，子精灵的析构还会写进父精灵留下的链表节点。
+; 打开后会在 tick 结束时重建对应图层的链表，并让子精灵先于父精灵释放。
+; 鬼形兽（th17）及以后每个图层的绘制原本都会扫描 world 与 ui 两条完整链表，补帧多次呈现时
+; 开销随图层数放大；打开后每层只遍历自己的索引。改完需要重启游戏。
+;
+; Index the ANM sprites by layer instead of rebuilding or scanning the whole lists.
+;
+; Hidden Star in Four Seasons (th16) keeps deleted sprites on its draw lists, and a parent can be
+; freed before its children in the same tick. On, the affected layer list is rebuilt at the end of
+; the tick and children are freed before their parent. From th17 on, every layer draw scans both
+; the world and UI lists; this makes each layer visit only its own index. Takes effect after a
+; restart.
+;
+; 默认 / Default: 1
+BetterRenderPipeline = 1
+
+; 红魔乡（th06）的精灵绘制在把位置交给 D3D 之前会把精灵中心四舍五入到整像素，
+; 圆形弹、自机弹这些没有 SET_AUTO_ROTATE 的精灵因此只能按整像素移动：
+; 补帧额外帧算出来的分数位置会在这一步被吃掉，连续几个额外帧看起来仍是同一个像素。
+;
+; 打开后取消这两处取整（两条 frndint 换成 NOP），0.5 像素的中心补偿照旧保留。
+; 只改最终送给 D3D 的矩阵平移量：子弹位置、速度、碰撞、擦弹、随机数、计时器与录像数据都不受影响，
+; 与 Interpolation 无关（纯 60Hz 下同样生效）。
+; 文字、HUD、自机、敌人这些不在子弹图集里的精灵，在绘制入口仍按原样取整，保持原来的像素对齐。
+; 目前实现于 th06；遇到不匹配的可执行文件会跳过并在控制台说明原因。
+;
+; The sprite drawing in EoSD (th06) rounds a sprite's centre to whole pixels before it hands the
+; position to D3D, so the round bullets and the player's own shots - every sprite without
+; SET_AUTO_ROTATE - can only move a whole pixel at a time: the fractional positions the extra
+; presentations extrapolate to are thrown away there, and several of them in a row look like the
+; same picture.
+;
+; On, that rounding is removed (two frndint instructions become NOPs) and the half-pixel shift for
+; the pixel centre stays. Only the matrix translation handed to D3D changes: bullet positions,
+; speeds, collision, grazing, random numbers, timers and replay data are untouched, and this works
+; independently of Interpolation (the 60hz picture changes too).
+; The small bullet sprites also get a texture of their own, so a sample that strays past a sprite's
+; edge is clamped to that edge instead of reading the sprite next door.
+; Sprites outside the bullet atlases - text, the HUD, the player, the enemies - are still rounded
+; at the entry of the draw, so they keep the alignment they had. Currently implemented for th06; an executable that does
+; not match is skipped with a note in
+; the console.
+;
+; 默认 / Default: 1
+FixBulletPixelSnapping = 1
 
 ; 补帧（动态平滑）：在游戏自己的帧之间多画几帧，游戏保持自己的帧率，但呈现得更频繁。
 ;
@@ -77,7 +126,6 @@ OpenInputLagPatch is configured through ini files. On startup the patch loads th
 ;
 ; Frame interpolation (motion smoothing): draws extra frames between the game's own ones, so the
 ; game stays at its own frame rate but is presented more often.
-; This currently applies to Shoot the Bullet (th09.5) and the games listed above.
 ;
 ; The extra frames are made by *extrapolating*: every object that is moved forward is put where it
 ; will be a fraction of a frame from now (its position plus its velocity times that fraction),
@@ -111,9 +159,9 @@ Interpolation = 1
 ; Whether to extrapolate enemy bullets and straight lasers.
 ;
 ; 默认 / Default: 1
-PlayerBody = 1
-PlayerShots = 1
-BulletsAndLasers = 1
+    PlayerBody = 1
+    PlayerShots = 1
+    BulletsAndLasers = 1
 
 [Option]
 
@@ -236,6 +284,46 @@ DebugConsole = 0
 ; 默认 / Default: 0
 DebugWait = 0
 
+; 修复东方妖妖梦（th07）左下角当前樱点超过 999999 后的显示和排版异常，
+; 以及 Boss 符卡 Bonus 达到 100000000 以上时精灵数字只按 8 位拆分、导致越界精灵混入的问题。
+; 只调整 HUD 显示，不改变实际樱点、Bonus、得分、结算或 replay 数据；仅对 th07 生效。
+;
+; Fix the current Cherry layout above 999,999 and the Spell Card Bonus readout at 100,000,000
+; and above in Perfect Cherry Blossom (th07). The original Bonus HUD only splits eight sprite
+; digits, so a ninth digit produces an out-of-range sprite index and mixes unrelated HUD artwork.
+; This only changes HUD display code; gameplay values, results and replay data are unchanged.
+; th07 only.
+;
+; 默认 / Default: 1
+FixTH07Cherry&BonusDisplay = 1
+
+; 修复东方风神录（th10）在同一次游玩里重复保存 replay 时，第二份及以后会出错的问题。
+; 每面的帧数在保存时被累加到 stage header 里，而和它相邻的数据长度不同，这个累加前没有清零：
+; 第二次保存写出的帧数是真实值的 2 倍，第三次 3 倍，依次类推。游戏播放 replay 时按这个帧数
+; 读取每面数据，于是越过本面的真实数据、把下一面的 header 和输入当成这一面的按键，从第一面
+; 末尾开始就还原不出原来的操作。
+;
+; 这个修正让保存前也把帧数清零，每次保存都重新汇总一遍，因此第二份、第三份及以后写出的数值
+; 和第一份相同。第一次保存本身不受影响（那时帧数还是 0）。只改保存时写入 replay 的每面帧数，
+; 不动游戏逻辑、随机数、已经存好的 replay 文件；仅对 th10 生效。
+;
+; Fix replay saves in Mountain of Faith (th10) when the same run is saved more than once. The
+; per-stage frame count is summed into the stage header when a replay is written, and unlike the
+; packed length next to it, it is never cleared before the sum: the second save records twice the
+; real count, the third three times, and so on. The game reads each stage up to that count when the
+; replay is played back, so it runs past the real end of the stage's data and takes the next
+; stage's header and inputs as this stage's keys, which stops reproducing the run from the end of
+; the first stage.
+;
+; The fix clears the count before the sum the way the length already is, so every save computes the
+; numbers the first one did - the second, third and later files all match it. The first save is
+; unaffected (the count is still zero then). This only changes the per-stage frame count written
+; when a replay is saved; gameplay, random numbers and existing replay files are unchanged. th10
+; only.
+;
+; 默认 / Default: 1
+FixTH10ReplayResave = 1
+
 ; 修掉红魔乡/妖妖梦里「窗口不在前台时 DirectInput 拒绝给状态，游戏却只把『设备丢失』当失败，
 ; 于是继续读一份从没被填过的缓冲区」造成的乱按键、按键卡住（相当于 vpatch 的 FixInputGlitching；
 ; vpatch 是在它的 AlwaysBlt 里一起做的）。
@@ -256,7 +344,7 @@ FixInputGlitching = 1
 
 ; 是否接管游戏自己测量的帧率（相当于 vpatch 的 CalcFPS，默认同为 1）。
 ;
-; 红魔乡 / 妖妖梦 / 永夜抄 每一帧给一个计数器 +1，每半秒用这段时间除一次，得到自己的帧率；
+; th06 至 th09.5 每一帧给一个计数器 +1，每半秒用这段时间除一次，得到自己的帧率；
 ; 这个读数决定它把那一秒里多少算作"丢掉的帧率"（结果画面显示的处理落ち率，以及录像里记的
 ; 那个值，都是从这里算出来的）。只要有一个半秒窗口落在读盘 / 切换场景的卡顿上，这一局的
 ; 处理落ち率就会被那一次拖住（所以短关卡、过场待得久都会看到几个百分点）。
@@ -267,8 +355,9 @@ FixInputGlitching = 1
 ; Whether the patch should replace the frame rate the game measures for itself (vpatch's CalcFPS,
 ; which also defaults to 1).
 ;
-; EoSD / PCB / IN add one to a counter every frame, divide it by the elapsed half second, and use
-; that reading to decide how much of the half second they lost: it is where the processing rate on
+; The games from th06 through th09.5 add one to a counter every frame, divide it by the
+; elapsed half second, and use that reading to decide how much of the half second they lost:
+; it is where the processing rate on
 ; the results screen and the value a replay records come from. One window landing on a load or a
 ; scene change is enough to drag a whole run's reading with it, which is why short stages and time
 ; spent between stages show up as a few percent.

@@ -10,9 +10,11 @@
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
+#include "pixel_snapping.h"
 #include "touhou17.h"
 #include "player_interpolation.h"
 #include "replay_practice_end.h"
+#include "anm_layer_index.h"
 
 using namespace Touhou17;
 
@@ -30,6 +32,7 @@ static const ReplayPracticeGuard th17_replay_practice_guard = {
 
 int __fastcall th17_window_update_hook(void* self) {
 	Limiter::Tick();
+	replay_practice_tick();
 	return CWindowManager__UpdateFast(self);
 }
 
@@ -179,6 +182,148 @@ static void th17_camera_setup() {
 // many pixels away from the one the game's own pass drew - the same pattern as th08's and th20's
 // shake). The value the game's pass started with is therefore put back around every extra pass.
 static ExtraFloatState th17_shake = { (float*)0x004B6198, 2 };
+
+// ---------------------------------------------------------------------------
+// The ANM layer index
+// ---------------------------------------------------------------------------
+//
+// th17 1.00b removed the per-layer lists and made every layer draw callback walk both the world
+// and UI lists, which is O(layers * live VMs) per presentation. The extra presentations replay
+// that walk several times per game frame, so the cost grows with the interpolation target.
+//
+// Build the same partition once per tick instead. The buckets live outside the VMs: 1.00b's
+// destructor treats AnmVm+0x5A8 as an invariant and hangs while it is nonzero. The tick callbacks
+// set the dirty flag and the first draw after them rebuilds the index, which also covers frames
+// where only the UI tick runs (the pause screen).
+static auto th17_anm_world_tick_original = (int(__thiscall*)(void*))0x00475830;
+static auto th17_anm_ui_tick_original = (int(__thiscall*)(void*))0x00475940;
+static auto th17_anm_draw_sprite = (int(__thiscall*)(void*, void*))0x0046F8C0;
+
+static AnmLayerSortedIndex th17_anm_layers;
+static bool th17_anm_layers_dirty = true;
+
+static const size_t th17_anm_layer = 0x18;
+static const size_t th17_anm_flags = 0x534;
+static const size_t th17_anm_world_head = 0x6DC;
+static const size_t th17_anm_ui_head = 0x6E4;
+
+static int th17_anm_world_layer(int layer) {
+	if (layer >= 36 && layer <= 42)
+		layer -= 12;
+	return layer >= 0 && layer < 36 ? layer : -1;
+}
+
+static int th17_anm_ui_layer(int layer) {
+	if (layer >= 24 && layer <= 31)
+		layer += 12;
+	else if (layer < 36 || layer > 42)
+		layer = 38;
+	return layer >= 36 && layer <= 42 ? layer : -1;
+}
+
+static void th17_anm_count_layers(void* manager, bool count) {
+	for (int list = 0; list < 2; ++list) {
+		size_t head = list == 0 ? th17_anm_world_head : th17_anm_ui_head;
+		for (char* node = *(char**)((char*)manager + head); node != nullptr;
+			 node = *(char**)(node + 4)) {
+			void* vm = *(void**)node;
+			if ((*(unsigned int*)((char*)vm + th17_anm_flags) & 0x60) != 0)
+				continue;
+			int layer = *(int*)((char*)vm + th17_anm_layer);
+			layer = list == 0 ? th17_anm_world_layer(layer) : th17_anm_ui_layer(layer);
+			if (layer < 0)
+				continue;
+			if (count)
+				th17_anm_layers.Count((unsigned int)layer);
+			else
+				th17_anm_layers.Add((unsigned int)layer, vm);
+		}
+	}
+}
+
+static void th17_anm_rebuild_layers() {
+	th17_anm_layers.Clear();
+	void* manager = *(void**)0x00509A20;
+	if (manager == nullptr)
+		return;
+	th17_anm_count_layers(manager, true);
+	th17_anm_layers.Prepare();
+	th17_anm_count_layers(manager, false);
+}
+
+static void th17_anm_lock() {
+	if (*(BYTE*)0x00509B8E != 0) {
+		EnterCriticalSection((LPCRITICAL_SECTION)0x00509B08);
+		++*(BYTE*)0x00509B89;
+	}
+}
+
+static void th17_anm_unlock() {
+	if (*(BYTE*)0x00509B8E != 0) {
+		LeaveCriticalSection((LPCRITICAL_SECTION)0x00509B08);
+		--*(BYTE*)0x00509B89;
+	}
+}
+
+static int __fastcall th17_anm_draw_layer(void* self, void* unused, int layer) {
+	th17_anm_lock();
+	if (th17_anm_layers_dirty) {
+		th17_anm_rebuild_layers();
+		th17_anm_layers_dirty = false;
+	}
+
+	if (layer >= 0 && layer < (int)AnmLayerSortedIndex::kMaxLayers) {
+		unsigned int begin = th17_anm_layers.Begin((unsigned int)layer);
+		unsigned int end = th17_anm_layers.End((unsigned int)layer);
+		for (unsigned int i = begin; i < end; ++i)
+			th17_anm_draw_sprite(self, th17_anm_layers.At(i));
+	}
+	((unsigned int*)self)[54] += th17_anm_layers.Total();
+	th17_anm_unlock();
+	return 1;
+}
+
+static int __fastcall th17_anm_world_tick(void* self, void* unused) {
+	int result = th17_anm_world_tick_original(self);
+	th17_anm_layers_dirty = true;
+	return result;
+}
+
+static int __fastcall th17_anm_ui_tick(void* self, void* unused) {
+	int result = th17_anm_ui_tick_original(self);
+	th17_anm_layers_dirty = true;
+	return result;
+}
+
+static void th17_install_anm_layer_index() {
+	bool ticks_patched = true;
+	BYTE* world = (BYTE*)0x00475B86;
+	if (world[0] == 0xE9 &&
+		(DWORD)(0x00475B8B + *(DWORD*)(world + 1)) == 0x00475830) {
+		patch_jmp(0x00475B86, (void*)th17_anm_world_tick);
+	} else {
+		printf("th17 world tick branch at 0x475B86 doesn't look like the known one, skipping!\n");
+		ticks_patched = false;
+	}
+
+	BYTE* ui = (BYTE*)0x00475B90;
+	if (ui[0] == 0xE9 &&
+		(DWORD)(0x00475B95 + *(DWORD*)(ui + 1)) == 0x00475940) {
+		patch_jmp(0x00475B90, (void*)th17_anm_ui_tick);
+	} else {
+		printf("th17 UI tick branch at 0x475B90 doesn't look like the known one, skipping!\n");
+		ticks_patched = false;
+	}
+
+	if (!ticks_patched)
+		return;
+	BYTE* draw = (BYTE*)0x00475BA0;
+	if (draw[0] == 0x55 && draw[1] == 0x8B && draw[2] == 0xEC) {
+		patch_jmp(0x00475BA0, (void*)th17_anm_draw_layer);
+	} else {
+		printf("th17 layer draw at 0x475BA0 doesn't look like the known one, skipping!\n");
+	}
+}
 
 // ---------------------------------------------------------------------------
 // Frame interpolation: the stage object's transition state
@@ -375,6 +520,13 @@ static bool th17_bullets_held() {
 	// bits, the draw task for bit 2, and the walk for bit 0x400 (which skips every bullet's own
 	// update while the picture is held)
 	return ((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0 || (flags & 0x400) != 0;
+}
+
+// The stage raises bit 4 while its pause menu is up.
+static bool th17_paused() {
+	void* stage = *th17_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th17_pause_flags) & 0x10) != 0;
 }
 
 // How much of a frame's movement a bullet in this state gets (0x414AE0, the switch on the state at
@@ -959,11 +1111,14 @@ struct Th17DiagFrame {
 };
 static Th17DiagFrame th17_diag_frames[th17_diag_frames_max];
 static unsigned int th17_diag_count;
-static bool th17_diag_key_down;
 
 static LARGE_INTEGER th17_perf_freq;
 
-static void th17_diag_dump() {
+// Set by th17_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
+// replaced, -1 when a site did not match. Only the dump reads it.
+static int th17_pixel_snapping_patched;
+
+void th17_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -992,6 +1147,8 @@ static void th17_diag_dump() {
 	fprintf(file, "player movement: up to %.2f px per frame since the last dump\n",
 		th17_player_movement);
 	th17_player_movement = 0.0f;
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x46C8B0 holds %02X\n",
+		th17_pixel_snapping_patched, *(unsigned char*)0x0046C8B0);
 	fprintf(file, "lasers: %u straight laser(s) in play (the curve ones are left alone)\n",
 		th17_lasers_seen);
 
@@ -1130,7 +1287,7 @@ static HRESULT th17_present_hook() {
 	double rate = Limiter::PresentRate();
 	// Nothing more to present if the presentation that just happened failed (a lost device, for
 	// example) - the game's own code right after this handles that
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && !Limiter::PresentingEveryNthFrame()) {
+	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -1190,16 +1347,6 @@ static HRESULT th17_present_hook() {
 	}
 
 	// U dumps the diagnostics
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th17_diag_key_down) {
-			th17_diag_key_down = true;
-			th17_diag_dump();
-		}
-	} else {
-		th17_diag_key_down = false;
-	}
-
-	replay_practice_present_tick();
 	return result;
 }
 
@@ -1216,6 +1363,64 @@ static void th17_skip_present_setup(DWORD address) {
 	for (size_t i = 5; i < th17_present_setup_size; ++i)
 		patch[i] = 0x90;
 	patch_bytes(address, patch, sizeof(patch));
+}
+
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+//
+// th17 rounds a sprite's four quad vertices to whole pixels when bit 0 of its flags
+// argument is set, which is where a bullet's position stops being fractional. The four
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint
+// still round every other sprite.
+//
+// This game has no second layer: the submit function builds the vertices itself from the
+// sprite's own float position and nothing on that path calls the CRT's floor, unlike th10
+// through th125 where a separate vertex function floored the edges first.
+//
+// No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased
+// edge, so a sample crossing the sprite rectangle mixes into that gradient.
+static bool th17_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th17_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0xEC, 0xE88, 2001);
+}
+
+static __declspec(naked) void th17_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, dword ptr [esp + 16]
+		push eax
+		call th17_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 8], 0FEh
+	original:
+		push ebp
+		mov ebp, esp
+		sub esp, 14h
+		push 0046C8B6h
+		ret
+	}
+}
+
+static void th17_install_bullet_pixel_snapping() {
+	static const unsigned int draw = 0x0046C8B0;
+	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
+	th17_pixel_snapping_patched = -1;
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th17 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
+	}
+	patch_jmp(draw, th17_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th17_pixel_snapping_patched = 1;
+	printf("th17 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th17_install_patches() {
@@ -1262,6 +1467,8 @@ void th17_install_patches() {
 		BYTE patch[] = { 0x90, 0x90 };
 		patch_bytes(0x0044E633, patch, sizeof(patch));
 	}
+	if (Config::BetterRenderPipeline)
+		th17_install_anm_layer_index();
 	if (Config::Interpolation || Config::InterpolationFPS) {
 		// Take over the object render, only to remember the viewport the scene is drawn with (see
 		// th17_render_hook); the render itself runs exactly the way it always did
@@ -1316,10 +1523,14 @@ void th17_install_patches() {
 		// frame rate and slowdown readout thprac draws there (see overlay.h)
 		overlay_set_present_rate_follow_text(true);
 	}
+	if (Config::FixBulletPixelSnapping)
+		th17_install_bullet_pixel_snapping();
 }
 
 FPSTarget th17_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th17_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004B3230;
 		if (input & InputState::Focus)

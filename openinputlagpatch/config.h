@@ -19,6 +19,17 @@ enum SleepType {
 class Config {
 public:
 	static bool Load();
+	static bool Reload();
+
+	// The game folder's ini overrides the global one when it exists. The overlay writes back to
+	// the file the patch loaded last, and these helpers use the same paths as Load().
+	static bool GlobalConfigPath(wchar_t* path, size_t path_count);
+	static bool LocalConfigPath(wchar_t* path, size_t path_count);
+	static bool HasLocalConfig();
+	static bool ActiveConfigPath(wchar_t* path, size_t path_count);
+	static bool ResetGlobalConfig();
+	static bool CreateLocalConfig();
+	static bool DeleteLocalConfig();
 
 	static int GameFPS;
 	static BOOL ReplaySpeedControl;
@@ -38,15 +49,53 @@ public:
 	//      what BltPrepareTime is set to - this is the line that setting is tuned with)
 	//   3  both
 	static int ShowOverlay;
+
+	// In-game ImGui overlay (see imgui_overlay.cpp). Its own [Imgui] section sits at the top of the
+	// ini:
+	//   UseInGameImguiOverlay   0 turns the overlay off completely, leaving the game as it was
+	//   ShowPatchAppliedMessage whether the "patch is running" hint is shown on startup
+	//   OverlayKey / DiagKey    the hotkeys, written as text ("Ctrl+Shift+O", "I")
+	//   Language                0 = Simplified Chinese, 1 = English, 2 = Japanese
+	static BOOL UseInGameImguiOverlay;
+	static BOOL ShowPatchAppliedMessage;
+	static char OverlayKey[64];
+	static char DiagKey[64];
+	static int Language;
+	// Developer-only overlay text editor. Release builds compile the editor out; this key lets a
+	// Developer build turn it off without rebuilding.
+	static BOOL DeveloperTextEditor;
 	static BOOL DebugConsole;
 	static BOOL DebugWait;
 	static BOOL FixTH07CherryBonusDisplay;
+
+	// Whether the patch should keep a th10 replay save from adding each stage's frame count to the
+	// one already in its stage header. The count is summed when a replay is written, and unlike the
+	// packed length next to it, it is never cleared before the sum: saving the same run a second
+	// time records twice the real count, a third time three times, and so on. The game reads each
+	// stage up to that count, so playback runs past the end of the stage's real data into the next
+	// stage's header and inputs, and stops reproducing the run from the end of the first stage.
+	// The patch clears the count before the sum the way the length already is, so every save writes
+	// the numbers the first one did. th11 and th12 keep a "saved once" flag on the replay manager
+	// and skip the sum after the first save; th10 predates that flag.
+	static BOOL FixTH10ReplayResave;
+
 	static BOOL FixTH12ScoreDisplay;
 	static BOOL FixPracModeReplayCrash;
 	static BOOL FixInputGlitching;
 
+	// Whether the game's sprite draw should keep the sprite's real (fractional) position instead of
+	// rounding it to whole pixels before handing it to D3D as the world matrix's translation. That
+	// rounding is why the extra presentations can move a sprite only from one pixel to the next: the
+	// fractional positions they extrapolate to are thrown away again when the sprite is drawn.
+	//
+	// EoSD's version of this is AnmManager::Draw3D, which the round bullets, the player's shots and
+	// whatever else an Anm script draws without SET_AUTO_ROTATE go through; text, the HUD, the
+	// player and the rotating bullets use Draw2DRotated, Draw2D or Draw3DRotated and keep their alignment.
+	// Later games are meant to take the same switch. Currently implemented for th06.
+	static BOOL FixBulletPixelSnapping;
+
 	// Whether the patch should replace the frame rate the game measures for itself, the way vpatch's
-	// CalcFPS=1 does. Touhou 6, 7 and 8 count their own draw passes and work their frame rate out of
+	// CalcFPS=1 does. Touhou 6 through 9.5 count their own draw passes and work their frame rate out of
 	// them over half second windows, and the ratio of that to half a second of frames is the
 	// "processing rate" the results screen shows and a replay records (0.00% is a run that never
 	// fell behind). A window that a load or a scene change lands in reads as a slow one, and the run
@@ -69,6 +118,11 @@ public:
 	// InterpolationFPS takes priority when it is set.
 	static int Interpolation;
 	static UINT InterpolationFPS;
+
+	// Whether the ANM draw lists are indexed by layer instead of being rebuilt or scanned on every
+	// draw. On th16 this also repairs the two linked-list crashes: the layer lists keep deleted VMs
+	// until the next tick, and a parent can be freed before its children in the same tick.
+	static BOOL BetterRenderPipeline;
 
 	// Which parts the interpolation moves in the extra presentations. The master switch above must
 	// also be on; these only choose between the things it can move.

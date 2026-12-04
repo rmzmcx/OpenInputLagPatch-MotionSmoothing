@@ -10,6 +10,7 @@
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
+#include "pixel_snapping.h"
 #include "touhou11.h"
 #include "player_interpolation.h"
 
@@ -100,6 +101,13 @@ static bool th11_bullets_held() {
 	if (((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0)
 		return true;
 	return (flags & 2) != 0 && (flags & 0x400) != 0;
+}
+
+// The stage raises bit 4 while its pause menu is up.
+static bool th11_paused() {
+	void* stage = *th11_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th11_pause_flags) & 0x10) != 0;
 }
 
 // How much of a frame's movement a bullet in this state gets (FUN_00408900)
@@ -365,9 +373,6 @@ static float th11_player_movement;
 static void th11_player_measure() {
 	++th11_motion_frame;
 	th11_sprites_untracked = 0;
-	th11_body_sprites = 0;
-	th11_option_sprites_moved = 0;
-	th11_shot_sprites_moved = 0;
 
 	void* player = *th11_player;
 	if (player == nullptr)
@@ -921,11 +926,14 @@ struct Th11DiagFrame {
 };
 static Th11DiagFrame th11_diag_frames[th11_diag_frames_max];
 static unsigned int th11_diag_count;
-static bool th11_diag_key_down;
 
 static LARGE_INTEGER th11_perf_freq;
 
-static void th11_diag_dump() {
+// Set by th11_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
+// replaced, -1 when a site did not match. Only the dump reads it.
+static int th11_pixel_snapping_patched;
+
+void th11_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -947,6 +955,10 @@ static void th11_diag_dump() {
 	fprintf(file, "frames recorded: %u\n", count);
 	fprintf(file, "bullets: %u in play, %u projected forward (last game frame)\n",
 		th11_bullets_in_play, th11_bullets_moved);
+	// The conditional path is installed when the draw and floor call sites hold their jumps.
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x44F880 holds %02X, "
+				  "floor call at 0x44FF46 holds %02X\n",
+		th11_pixel_snapping_patched, *(unsigned char*)0x0044F880, *(unsigned char*)0x0044FF46);
 	fprintf(file, "player: %u body, %u option and %u shot sprite(s) projected (last game frame)\n",
 		th11_body_sprites, th11_option_sprites_moved, th11_shot_sprites_moved);
 	fprintf(file, "player: %u sprite(s) this frame had no movement record (should stay 0)\n",
@@ -1072,7 +1084,7 @@ static HRESULT th11_present_hook() {
 	present_time[0] = base;
 
 	double rate = Limiter::PresentRate();
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && !Limiter::PresentingEveryNthFrame()) {
+	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -1122,15 +1134,6 @@ static HRESULT th11_present_hook() {
 		++th11_diag_count;
 	}
 
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th11_diag_key_down) {
-			th11_diag_key_down = true;
-			th11_diag_dump();
-		}
-	} else {
-		th11_diag_key_down = false;
-	}
-
 	return result;
 }
 
@@ -1143,6 +1146,105 @@ static void th11_skip_present_setup(DWORD address, size_t size) {
 	for (size_t i = 5; i < size; ++i)
 		patch[i] = 0x90;
 	patch_bytes(address, patch, size);
+}
+
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+// ---------------------------------------------------------------------------
+//
+// sub_44F880 draws a sprite's four quad vertices and rounds them to whole pixels when bit 0 of its
+// flags argument is set: 0x44F91F tests that bit, 0x44F922 jumps past the block, and the four
+// frndint at 0x44F92A, 0x44F938, 0x44F946 and 0x44F954 each feed an fsub 0.5 that turns the
+// rounded value into a pixel boundary. A bullet reaches this function through sub_4500B0 as draw
+// type 0 (sub_451EF0 picks the draw function by (flags >> 22) & 0xF), and nothing else rounds it:
+// the callers of sub_44F880 never call the CRT's floor, so there is no second layer like th10's.
+//
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint still
+// round every other sprite. The two calls to the floor wrapper in sub_44FE30 are also conditional:
+// a bullet keeps the fractional edge, while every other sprite reaches the original wrapper.
+//
+// No copy of the sprite and no blend change: bullet.anm's main atlas is A8R8G8B8 with an 8-bit
+// antialiased edge (182 alpha levels, a third of them partial), so a sample that crosses the
+// sprite rectangle mixes into that gradient instead of into the neighbour. th07 and th08 needed a
+// premultiplied copy for the same reason th10 and this one do not.
+static bool th11_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th11_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0x64, 0x910, 2001);
+}
+
+// The floor wrapper returns a float, so a bullet gets that value straight back
+// from the argument sub_44FE30 has already stored at [esp + 4].
+static __declspec(naked) void th11_floor_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, esi
+		push eax
+		call th11_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		jne bullet
+		push 004520C0h
+		ret
+	bullet:
+		fld dword ptr [esp + 4]
+		ret 4
+	}
+}
+
+// The first instruction is a six-byte fld, so the hook replays it before
+// entering the rest of the original function.
+static __declspec(naked) void th11_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		push eax
+		call th11_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 4], 0FEh
+	original:
+		fld dword ptr ds:[004C91D8h]
+		push 0044F886h
+		ret
+	}
+}
+
+static void th11_install_bullet_pixel_snapping() {
+	// sub_4520C0 is the float floor wrapper used by sub_44FE30 for the left and top edges.
+	// Redirect the two calls in sub_44FE30 themselves; its only callers are those two.
+	static const unsigned int floor_sites[] = { 0x0044FF46, 0x0045004A };
+	static const unsigned int draw = 0x0044F880;
+	static const BYTE draw_expected[] = { 0xD9, 0x05, 0xD8, 0x91, 0x4C, 0x00 };
+	th11_pixel_snapping_patched = -1;
+	for (unsigned int i = 0; i < 2; i++) {
+		const BYTE* site = (const BYTE*)floor_sites[i];
+		if (site[0] != 0xE8 || *(const DWORD*)(site + 1) != 0x004520C0 - floor_sites[i] - 5) {
+			printf("th11 floor call at 0x%08X doesn't look like a known one, skipping!\n", floor_sites[i]);
+			return;
+		}
+	}
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th11 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
+	}
+	for (unsigned int i = 0; i < 2; i++) {
+		patch_call(floor_sites[i], th11_floor_hook);
+	}
+	patch_jmp(draw, th11_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th11_pixel_snapping_patched = 1;
+	printf("th11 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th11_install_patches() {
@@ -1222,10 +1324,14 @@ void th11_install_patches() {
 		// (the overlay readouts are Config::ShowOverlay's business; see Limiter::Initialize)
 		overlay_set_present_rate_follow_text(true);
 	}
+	if (Config::FixBulletPixelSnapping)
+		th11_install_bullet_pixel_snapping();
 }
 
 FPSTarget th11_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th11_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004C92A8;
 		if (input & InputState::Focus)

@@ -213,3 +213,7 @@ void ToolState::ReadyToDraw() {
 	if (frame_value != nullptr)
 		*frame_value = 2;
 }
+
+void* ToolState::ModuleBase() {
+	return find_tool_module();
+}

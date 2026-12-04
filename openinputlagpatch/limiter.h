@@ -16,7 +16,7 @@ public:
 	// schedule that can drift out of phase with the game's clock.
 	static void TickUntil(double seconds);
 
-	// The frame rate the games that measure their own (Touhou 6, 7 and 8) are told about, for
+	// The frame rate the games that measure their own (Touhou 6 through 9.5) are told about, for
 	// Config::CalcFPS (see the comment on it): those games add one to a counter every frame and work
 	// their frame rate out of it over half second windows, and that reading is the "processing rate"
 	// their results screen shows and a replay records. With CalcFPS on the counter the games add to
@@ -67,11 +67,6 @@ public:
 
 	static bool SetGameFPS(int fps);
 
-	// Whether this frame's present should actually be submitted.
-	// True unless the current target framerate is above the display refresh rate,
-	// in which case we present every Nth frame so the present can't throttle the logic.
-	static bool ShouldPresent();
-
 	// Some games (th19) keep their own clock and compute how long a frame is from the frame
 	// rate. Those games read this value directly, so it has to follow the limiter's target -
 	// otherwise the game's clock keeps running at 60fps no matter what GameFPS is set to.
@@ -98,15 +93,24 @@ public:
 	// should sit (in performance counter units, 0 when there is no room for any). A rate that isn't
 	// a multiple of the game's frame rate has its remainder carried over from frame to frame, so
 	// the presentations still average out ("*144" with 60fps logic presents 2 and 3 alternately).
+	// The carry is bounded to a fraction: it never goes negative, is cleared when the game or
+	// presentation rate changes, and is cleared when the presentation rate is at or below the game
+	// rate because a logic frame cannot present fewer than its own frame.
 	static unsigned int ExtraPresentations(double rate, LARGE_INTEGER& spacing);
-	static void ResetPresentationCarry();
-
-	// Whether the patch is presenting every Nth frame instead of every one, because the target
-	// frame rate is above what the display can show (see ShouldPresent). The frame interpolation
-	// must not add presentations while it is: the thinning is what keeps the presents from
-	// throttling the logic, and extra presentations would undo it.
-	static bool PresentingEveryNthFrame();
 #endif
+
+	// Whether the frame interpolation may add presentations this frame. Only the replay fast
+	// forward turns it off: the extras would compete with the skip, which wants as many logic
+	// frames per second as it can get. Every other setting - a plain multiplier, the display
+	// rate, the largest multiple, a forced rate - keeps the interpolation running.
+	static bool InterpolationAllowed();
+
+	// Diagnostics for the games whose presents are thinned out: how many extra presentations the
+	// frames asked for and how many were dropped because they would have overrun the frame. The
+	// games call this once per frame, after working out what they managed to present.
+	static void NoteInterpolationExtras(unsigned int extras, unsigned int dropped);
+	static unsigned int InterpolationExtrasAsked();
+	static unsigned int InterpolationExtrasDropped();
 
 	// Those same games are the ones external tools hook to change the frame rate: thprac, for
 	// example, points the engine's clock at a variable of its own. The per game code reports
@@ -128,7 +132,7 @@ private:
 	static LARGE_INTEGER frame_start;
 	static LARGE_INTEGER frame_end;
 	static LARGE_INTEGER frame_work;
-	static unsigned int present_every; // 1 = present every frame
+	static bool replay_skipping;
 	static unsigned int display_refresh;
 	static bool refresh_queried;
 };

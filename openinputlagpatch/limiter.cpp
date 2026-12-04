@@ -22,26 +22,34 @@ ReplayCallback Limiter::replay_callback = nullptr;
 LARGE_INTEGER Limiter::frame_start;
 LARGE_INTEGER Limiter::frame_end;
 LARGE_INTEGER Limiter::frame_work;
-unsigned int Limiter::present_every = 1;
 unsigned int Limiter::display_refresh = 0;
 bool Limiter::refresh_queried = false;
+bool Limiter::replay_skipping = false;
 double Limiter::game_fps = 60.0;
 UINT (*Limiter::external_game_fps)() = nullptr;
-#ifndef OILP_X64
-static double presentations_owed = 0.0;
-#endif
 
-bool Limiter::ShouldPresent() {
-	if (present_every <= 1)
-		return true;
-	return (frame_num % present_every) == 0;
+// Whether the frame interpolation may add presentations this frame (see limiter.h)
+bool Limiter::InterpolationAllowed() {
+	return !replay_skipping;
+}
+
+static unsigned int interpolation_extras_asked;
+static unsigned int interpolation_extras_dropped;
+
+void Limiter::NoteInterpolationExtras(unsigned int extras, unsigned int dropped) {
+	interpolation_extras_asked += extras;
+	interpolation_extras_dropped += dropped;
+}
+
+unsigned int Limiter::InterpolationExtrasAsked() {
+	return interpolation_extras_asked;
+}
+
+unsigned int Limiter::InterpolationExtrasDropped() {
+	return interpolation_extras_dropped;
 }
 
 #ifndef OILP_X64
-bool Limiter::PresentingEveryNthFrame() {
-	return present_every > 1;
-}
-
 // The rate the frame interpolation should be presenting at (see limiter.h). This is what the games
 // that had interpolation before this worked out for themselves; the ones that come after call it.
 double Limiter::PresentRate() {
@@ -81,13 +89,46 @@ unsigned int Limiter::ExtraPresentations(double rate, LARGE_INTEGER& spacing) {
 	// The game's own presentation is one of the frame's presentations, and the fraction is carried
 	// over to the next frame so a rate that isn't a multiple of the game's frame rate still
 	// averages out. One game runs per process, so the carry can live here rather than in each game.
+	static double presentations_owed = 0.0;
+	static double last_rate = 0.0;
+	static double last_game_fps = 0.0;
+
+	// The carry is a phase, not a debt: it only records the fraction of an extra presentation that
+	// is still due at the end of a frame. A logic frame always presents once, so the carry can
+	// never be negative. Start over when either rate changes, so credit from an old pacing state
+	// cannot delay the new one.
+	if (rate != last_rate || game_fps != last_game_fps) {
+		presentations_owed = 0.0;
+		last_rate = rate;
+		last_game_fps = game_fps;
+	}
+
+	// At or below one presentation per logic frame there is no extra presentation to carry. The
+	// game's own present is already the minimum; dropping the fraction here keeps a fast logic
+	// rate from building negative credit that would have to be paid back after it returns to
+	// normal.
+	if (rate <= game_fps) {
+		presentations_owed = 0.0;
+		return 0;
+	}
+
 	presentations_owed += rate / game_fps - 1.0;
 
+	const unsigned int max_extras = 32;
 	unsigned int extras = 0;
-	while (presentations_owed >= 1.0 - 1e-9 && extras < 32) {
+	while (presentations_owed >= 1.0 - 1e-9 && extras < max_extras) {
 		presentations_owed -= 1.0;
 		++extras;
 	}
+
+	// Keep only the fractional remainder. If the per-frame cap was reached, the presentations that
+	// could not be made now cannot be caught up later without a burst when the rate falls again,
+	// so discard that surplus instead of carrying it forward.
+	if (presentations_owed < 0.0)
+		presentations_owed = 0.0;
+	else if (extras == max_extras && presentations_owed >= 1.0)
+		presentations_owed = 0.0;
+
 	if (extras == 0)
 		return 0;
 
@@ -97,10 +138,6 @@ unsigned int Limiter::ExtraPresentations(double rate, LARGE_INTEGER& spacing) {
 	// draws the state a little further along than the one before it.
 	spacing.QuadPart = wait_amount.QuadPart / (LONGLONG)(extras + 1);
 	return extras;
-}
-
-void Limiter::ResetPresentationCarry() {
-	presentations_owed = 0.0;
 }
 #endif
 
@@ -113,19 +150,6 @@ void Limiter::Initialize(ReplayCallback callback) {
 	last_wait_amount.QuadPart = 0;
 	frame_start.QuadPart = 0;
 	frame_end.QuadPart = 0;
-
-	// Which of the overlay's two readouts are shown is a setting of its own (see Config::ShowOverlay),
-	// and the rate one only means anything while the frames are actually being presented more than
-	// once per game frame: with the interpolation off the readout would just be the game's own frame
-	// rate, so it stays off whatever the setting says. (The presentation counting itself lives in the
-	// D3D8 and D3D9 hooks, which see every present.) Set here because this is the one place every game
-	// goes through, and it happens before any overlay is created.
-#ifdef OILP_X64
-	overlay_show_present_rate((Config::ShowOverlay & 1) != 0);
-#else
-	overlay_show_present_rate((Config::ShowOverlay & 1) != 0 &&
-	                          (Config::Interpolation != 0 || Config::InterpolationFPS != 0));
-#endif
 
 	initialized = true;
 }
@@ -147,12 +171,14 @@ bool Limiter::UpdateTargetFPS() {
 	// Replay skipping/slowing always goes by the patch's own values, which is also what the
 	// oilp_set_replay_*_fps API writes to
 	UINT target = base_target;
+	replay_skipping = false;
 	if (Config::ReplaySpeedControl && replay_callback) {
 		switch (replay_callback()) {
 			case FPSTarget::Game:
 				break;
 			case FPSTarget::ReplaySkip:
 				target = Config::ReplaySkipFPS > 0 ? (UINT)Config::ReplaySkipFPS : 480;
+				replay_skipping = true;
 				break;
 			case FPSTarget::ReplaySlow:
 				target = Config::ReplaySlowFPS > 0 ? (UINT)Config::ReplaySlowFPS : 30;
@@ -170,7 +196,7 @@ bool Limiter::UpdateTargetFPS() {
 	// When the target framerate goes above the display refresh rate (replay skip, thprac
 	// speedup), presenting every frame would throttle the logic down to the refresh rate -
 	// which is exactly what happens under dgVoodoo2, where the present blocks on the
-	// D3D11 flip queue and nothing else can pace the game. Present every Nth frame instead.
+	// D3D11 flip queue and nothing else can pace the game.
 	if (!refresh_queried) {
 		refresh_queried = true;
 		DEVMODEA mode = {};
@@ -178,9 +204,6 @@ bool Limiter::UpdateTargetFPS() {
 		if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &mode))
 			display_refresh = mode.dmDisplayFrequency;
 	}
-	present_every = 1;
-	if (display_refresh > 0 && target > display_refresh)
-		present_every = (target + display_refresh - 1) / display_refresh;
 
 	return target != base_target;
 }

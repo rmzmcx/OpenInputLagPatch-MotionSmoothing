@@ -399,3 +399,6 @@ FodyWeavers.xsd
 
 # Build output
 /build/
+
+# Obsidian workspace
+/.obsidian/

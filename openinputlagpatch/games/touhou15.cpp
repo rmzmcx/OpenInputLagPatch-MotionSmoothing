@@ -10,6 +10,7 @@
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
+#include "pixel_snapping.h"
 #include "touhou15.h"
 #include "player_interpolation.h"
 #include "replay_practice_end.h"
@@ -30,6 +31,7 @@ static const ReplayPracticeGuard th15_replay_practice_guard = {
 
 int __fastcall th15_window_update_hook(void* self) {
 	Limiter::Tick();
+	replay_practice_tick();
 	return CWindowManager__UpdateFast(self);
 }
 
@@ -148,6 +150,13 @@ static bool th15_bullets_held() {
 	// What the game's two bullet tasks stop for: the update task for the low bits, the draw task
 	// for bit 2
 	return ((flags | (flags >> 2)) & 1) != 0 || (flags & 4) != 0;
+}
+
+// The stage raises bit 4 while its pause menu is up.
+static bool th15_paused() {
+	void* stage = *th15_pause_object;
+	return stage != nullptr &&
+		(*(unsigned int*)((char*)stage + th15_pause_flags) & 0x10) != 0;
 }
 
 // How much of a frame's movement a bullet in this state gets. A bullet that is in play moves a
@@ -869,11 +878,14 @@ struct Th15DiagFrame {
 };
 static Th15DiagFrame th15_diag_frames[th15_diag_frames_max];
 static unsigned int th15_diag_count;
-static bool th15_diag_key_down;
 
 static LARGE_INTEGER th15_perf_freq;
 
-static void th15_diag_dump() {
+// Set by th15_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
+// replaced, -1 when a site did not match. Only the dump reads it.
+static int th15_pixel_snapping_patched;
+
+void th15_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -902,6 +914,8 @@ static void th15_diag_dump() {
 	fprintf(file, "player movement: up to %.2f px per frame since the last dump\n",
 		th15_player_movement);
 	th15_player_movement = 0.0f;
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x47DBA0 holds %02X\n",
+		th15_pixel_snapping_patched, *(unsigned char*)0x0047DBA0);
 	fprintf(file, "lasers: %u straight laser(s) in play (the curve ones are left alone)\n",
 		th15_lasers_seen);
 
@@ -1045,7 +1059,7 @@ static HRESULT th15_present_hook() {
 	double rate = Limiter::PresentRate();
 	// Nothing more to present if the presentation that just happened failed (a lost device, for
 	// example) - the game's own code right after this handles that
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && !Limiter::PresentingEveryNthFrame()) {
+	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -1105,16 +1119,6 @@ static HRESULT th15_present_hook() {
 	}
 
 	// U dumps the diagnostics
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th15_diag_key_down) {
-			th15_diag_key_down = true;
-			th15_diag_dump();
-		}
-	} else {
-		th15_diag_key_down = false;
-	}
-
-	replay_practice_present_tick();
 	return result;
 }
 
@@ -1131,6 +1135,64 @@ static void th15_skip_present_setup(DWORD address) {
 	for (size_t i = 5; i < th15_present_setup_size; ++i)
 		patch[i] = 0x90;
 	patch_bytes(address, patch, sizeof(patch));
+}
+
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+//
+// th15 rounds a sprite's four quad vertices to whole pixels when bit 0 of its flags
+// argument is set, which is where a bullet's position stops being fractional. The four
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint
+// still round every other sprite.
+//
+// This game has no second layer: the submit function builds the vertices itself from the
+// sprite's own float position and nothing on that path calls the CRT's floor, unlike th10
+// through th125 where a separate vertex function floored the edges first.
+//
+// No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased
+// edge, so a sample crossing the sprite rectangle mixes into that gradient.
+static bool th15_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th15_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0x98, 0x1494, 2001);
+}
+
+static __declspec(naked) void th15_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, dword ptr [esp + 16]
+		push eax
+		call th15_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 8], 0FEh
+	original:
+		push ebp
+		mov ebp, esp
+		sub esp, 14h
+		push 0047DBA6h
+		ret
+	}
+}
+
+static void th15_install_bullet_pixel_snapping() {
+	static const unsigned int draw = 0x0047DBA0;
+	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
+	th15_pixel_snapping_patched = -1;
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th15 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
+	}
+	patch_jmp(draw, th15_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th15_pixel_snapping_patched = 1;
+	printf("th15 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
 void th15_install_patches() {
@@ -1232,10 +1294,14 @@ void th15_install_patches() {
 		// frame rate and slowdown readout thprac draws there (see overlay.h)
 		overlay_set_present_rate_follow_text(true);
 	}
+	if (Config::FixBulletPixelSnapping)
+		th15_install_bullet_pixel_snapping();
 }
 
 FPSTarget th15_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
+		if (th15_paused())
+			return FPSTarget::Game;
 		// TODO: Reverse engineer this struct instead of being lazy
 		auto input = *(DWORD*)0x004E6D10;
 		if (input & InputState::Focus)

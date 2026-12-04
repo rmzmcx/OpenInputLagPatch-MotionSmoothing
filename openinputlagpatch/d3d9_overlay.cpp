@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include "common.h"
+#include "config.h"
 #include "overlay.h"
 #include "overlay_font.h"
 #include "d3d9_overlay.h"
@@ -12,7 +13,6 @@ D3D9Overlay* D3D9Overlay::Instance = nullptr;
 // screen (see overlay.h). It is measured from the presentations themselves - the game's own one
 // and every extra frame the interpolation adds - so it shows what the display is really getting,
 // not what the config asked for.
-static bool present_rate_shown = false;
 static unsigned int present_rate_count = 0;
 static LARGE_INTEGER present_rate_freq = {};
 static LARGE_INTEGER present_rate_since = {};
@@ -28,12 +28,9 @@ static int present_rate_width = 0;
 // overlay_set_present_rate_follow_text)
 static bool present_rate_follows_text = false;
 
-void overlay_show_present_rate(bool show) {
-	present_rate_shown = show;
-}
-
 bool overlay_present_rate_enabled() {
-	return present_rate_shown;
+	return (Config::ShowOverlay & 1) != 0 &&
+		(Config::Interpolation != 0 || Config::InterpolationFPS != 0);
 }
 
 double overlay_present_rate() {
@@ -370,6 +367,13 @@ int D3D9Overlay::UpdateBuffers(char* text, D3DCOLOR color, float x_offset) {
 }
 
 void D3D9Overlay::Draw() {
+    // The overlay object stays alive while the setting is off, so it can be switched on from the
+    // in-game settings without recreating the device resources.
+    if (Config::ShowOverlay == 0) {
+        text_buffer[0] = '\0';
+        return;
+    }
+
     // Save the current render state so the game's graphics don't get messed up
     IDirect3DStateBlock9* original_state = NULL;
     d3d9_device->CreateStateBlock(D3DSBT_ALL, &original_state);
@@ -389,6 +393,10 @@ void D3D9Overlay::Draw() {
     d3d9_device->SetFVF(D3DFVF_CUSTOMVERTEX);
     d3d9_device->SetTexture(0, d3d9_font_tex);
 
+    // The render-time line is only shown while the second bit of ShowOverlay is set. Clear the old
+    // line on the frame it is switched off so it cannot keep drawing a stale value.
+    if ((Config::ShowOverlay & 2) == 0)
+        text_buffer[0] = '\0';
     // An empty text buffer still has the background quad in UpdateBuffers. Draw it only when there
     // is text, otherwise the present-rate-only mode leaves a small black block in the corner.
     if (text_buffer[0] != '\0') {
@@ -400,7 +408,7 @@ void D3D9Overlay::Draw() {
     // The frame rate the frames are actually presented at, along the bottom of the screen
     // A game without interpolation never marks an extra presentation, so the measured rate stays
     // zero. Keep the line hidden until a real measurement exists instead of drawing "0.0 fps".
-    if (present_rate_shown && present_rate > 0.0) {
+    if (overlay_present_rate_enabled() && present_rate > 0.0) {
         char rate_text[32];
         sprintf_s(rate_text, "%.1f fps", present_rate);
         // Right after the line above, at the right edge of the game's own picture, or at the right

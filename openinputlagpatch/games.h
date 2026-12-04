@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include <vector>
 #include <string>
@@ -37,12 +37,35 @@ enum class TouhouGame {
 // Function type for per-game patch functions
 typedef void(*GamePatchFunction)();
 
+// Per-game callback that writes the diagnostics file. It is called from the present hook every game
+// runs through, so it works whether or not the frame interpolation is on.
+typedef void(*DiagDumpFunction)();
+
 TouhouGame detect_game();
 
 #ifndef OILP_LOADER
 GamePatchFunction get_patch_function(TouhouGame game);
 ReplayCallback get_replay_callback(TouhouGame game);
+DiagDumpFunction get_diag_dump_function(TouhouGame game);
 #endif
+
+void th6_diag_dump();
+void th7_diag_dump();
+void th8_diag_dump();
+void th10_diag_dump();
+void th11_diag_dump();
+void th12_diag_dump();
+void th125_diag_dump();
+void th13_diag_dump();
+void th143_diag_dump();
+void th14_diag_dump();
+void th15_diag_dump();
+void th16_diag_dump();
+void th17_diag_dump();
+void th18_diag_dump();
+void th185_diag_dump();
+void th19_diag_dump();
+void th20_diag_dump();
 
 void th6_install_patches();
 FPSTarget th6_replay_callback();
@@ -54,6 +77,7 @@ void th8_install_patches();
 FPSTarget th8_replay_callback();
 void th9_install_patches();
 FPSTarget th9_replay_callback();
+void th9_diag_dump();
 void th11_install_patches();
 FPSTarget th11_replay_callback();
 void th12_install_patches();
@@ -72,14 +96,17 @@ void th18_install_patches();
 FPSTarget th18_replay_callback();
 void th95_install_patches();
 FPSTarget th95_replay_callback();
+void th95_diag_dump();
 void th125_install_patches();
 FPSTarget th125_replay_callback();
 void th128_install_patches();
 FPSTarget th128_replay_callback();
+void th128_diag_dump();
 void th143_install_patches();
 FPSTarget th143_replay_callback();
 void th165_install_patches();
 FPSTarget th165_replay_callback();
+void th165_diag_dump();
 void th185_install_patches();
 void th19_install_patches();
 void th20_install_patches();

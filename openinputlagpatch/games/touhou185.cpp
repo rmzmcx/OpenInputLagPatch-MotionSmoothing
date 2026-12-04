@@ -9,10 +9,31 @@
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
+#include "pixel_snapping.h"
 #include "touhou185.h"
 #include "player_interpolation.h"
 
 using namespace Touhou185;
+
+// thprac's th18.5 module does not call OILPInit. It changes the operand at 0x475306,
+// which originally points at qword_4BC798 (1/60), to point at its own frame period.
+// The limiter still does the waiting, so follow that value while oilp is active.
+static const DWORD th185_default_frame_period_operand = 0x004BC798;
+
+static UINT th185_external_game_fps() {
+	const DWORD operand = *(const DWORD*)0x00475306;
+	if (operand == th185_default_frame_period_operand)
+		return 0;
+
+	const double period = *(const double*)operand;
+	if (period <= 0.0 || period >= 1.0)
+		return 0;
+
+	const double rate = 1.0 / period;
+	if (rate < 1.0 || rate > 10000.0)
+		return 0;
+	return (UINT)(rate + 0.5);
+}
 
 int __fastcall th185_window_update_hook(void* self) {
 	Limiter::Tick();
@@ -863,10 +884,13 @@ struct Th185DiagFrame {
 
 static Th185DiagFrame th185_diag_frames[th185_diag_frames_max];
 static unsigned int th185_diag_count;
-static bool th185_diag_key_down;
 static LARGE_INTEGER th185_perf_freq;
 
-static void th185_diag_dump() {
+// Set by th185_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
+// replaced, -1 when a site did not match. Only the dump reads it.
+static int th185_pixel_snapping_patched;
+
+void th185_diag_dump() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(NULL, path, MAX_PATH))
 		return;
@@ -909,6 +933,8 @@ static void th185_diag_dump() {
 	fprintf(file, "player movement: up to %.2f px per frame since the last dump\n",
 		th185_player_movement);
 	th185_player_movement = 0.0f;
+	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x4803D0 holds %02X\n",
+		th185_pixel_snapping_patched, *(unsigned char*)0x004803D0);
 	fprintf(file, "lasers: %u straight laser(s) in play, %u projected forward\n",
 		th185_lasers_seen, th185_lasers_projected);
 
@@ -1012,7 +1038,7 @@ static HRESULT th185_present_hook() {
 
 	double rate = Limiter::PresentRate();
 	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 &&
-		!Limiter::PresentingEveryNthFrame()) {
+		Limiter::InterpolationAllowed()) {
 		static bool rate_printed = false;
 		if (!rate_printed) {
 			rate_printed = true;
@@ -1051,14 +1077,6 @@ static HRESULT th185_present_hook() {
 		frame.present_time[p] = p < presents ? present_time[p] : base;
 	++th185_diag_count;
 
-	if (GetAsyncKeyState('U') & 0x8000) {
-		if (!th185_diag_key_down) {
-			th185_diag_key_down = true;
-			th185_diag_dump();
-		}
-	} else {
-		th185_diag_key_down = false;
-	}
 	return result;
 }
 
@@ -1073,7 +1091,67 @@ static void th185_skip_present_setup(DWORD address) {
 	patch_bytes(address, patch, sizeof(patch));
 }
 
+// ---------------------------------------------------------------------------
+// Bullet pixel snapping
+//
+// th185 rounds a sprite's four quad vertices to whole pixels when bit 0 of its flags
+// argument is set, which is where a bullet's position stops being fractional. The four
+// The draw function's flag is cleared only for bullet VMs, so its original four frndint
+// still round every other sprite.
+//
+// This game has no second layer: the submit function builds the vertices itself from the
+// sprite's own float position and nothing on that path calls the CRT's floor, unlike th10
+// through th125 where a separate vertex function floored the edges first.
+//
+// No copy of the sprite: bullet.anm's main atlas is A8R8G8B8 with an 8-bit antialiased
+// edge, so a sample crossing the sprite rectangle mixes into that gradient.
+static bool th185_vm_is_bullet(void* vm) {
+	unsigned char* manager = (unsigned char*)*th185_bullet_manager;
+	return pixel_snapping_vm_in_pool(vm, manager, 0xEC, 0xFE4, 2001);
+}
+
+static __declspec(naked) void th185_draw_hook() {
+	__asm {
+		push eax
+		push ecx
+		push edx
+		mov eax, dword ptr [esp + 16]
+		push eax
+		call th185_vm_is_bullet
+		add esp, 4
+		test al, al
+		pop edx
+		pop ecx
+		pop eax
+		je original
+		and byte ptr [esp + 8], 0FEh
+	original:
+		push ebp
+		mov ebp, esp
+		sub esp, 14h
+		push 004803D6h
+		ret
+	}
+}
+
+static void th185_install_bullet_pixel_snapping() {
+	static const unsigned int draw = 0x004803D0;
+	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
+	th185_pixel_snapping_patched = -1;
+	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
+		printf("th185 sprite draw entry at 0x%08X doesn't look like the known one, skipping!\n", draw);
+		return;
+	}
+	patch_jmp(draw, th185_draw_hook);
+	BYTE nop = 0x90;
+	patch_bytes(draw + 5, &nop, 1);
+	th185_pixel_snapping_patched = 1;
+	printf("th185 bullets keep their fractional position; other sprites keep the game's rounding\n");
+}
+
 void th185_install_patches() {
+	Limiter::external_game_fps = th185_external_game_fps;
+
 	{
 		BYTE patch[] = { 0xEB, 0x42 };
 		patch_bytes(0x004752DE, patch, sizeof(patch));
@@ -1131,4 +1209,6 @@ void th185_install_patches() {
 			Config::InterpolationFPS ? (int)Config::InterpolationFPS : Config::Interpolation);
 		overlay_set_present_rate_follow_text(true);
 	}
+	if (Config::FixBulletPixelSnapping)
+		th185_install_bullet_pixel_snapping();
 }

@@ -6,6 +6,7 @@
 #include <string.h>
 #include "config.h"
 #include "overlay.h"
+#include "x64_config.h"
 #include "x64_overlay.h"
 
 namespace {
@@ -192,7 +193,6 @@ struct SavedD3D11State {
 Overlay overlay;
 OverlayRenderer renderer;
 SRWLOCK overlay_lock = SRWLOCK_INIT;
-bool present_rate_enabled;
 double present_rate;
 unsigned int present_count;
 LARGE_INTEGER present_rate_frequency;
@@ -309,7 +309,7 @@ void update_content(bool force) {
 
 	char lines[2][96] = {};
 	int line_count = 0;
-	if ((Config::ShowOverlay & 1) != 0 && present_rate_enabled && present_rate > 0.0) {
+	if (overlay_present_rate_enabled() && present_rate > 0.0) {
 		sprintf_s(lines[line_count++], "present %.1f fps", present_rate);
 	}
 	if ((Config::ShowOverlay & 2) != 0 && overlay.frame_time[0] != '\0')
@@ -606,13 +606,9 @@ void draw_overlay(IDXGISwapChain* swapchain) {
 }
 }
 
-void overlay_show_present_rate(bool show) {
-	OverlayLock lock;
-	present_rate_enabled = show;
-}
-
 bool overlay_present_rate_enabled() {
-	return present_rate_enabled;
+	return (Config::ShowOverlay & 1) != 0 &&
+		(X64Config::Interpolation != 0 || X64Config::InterpolationFPS != 0);
 }
 
 double overlay_present_rate() {
