@@ -381,6 +381,20 @@ static unsigned char* th8_tool_draw_address = (unsigned char*)0x0043CC45;
 // game's own pass is being drawn (see th8_extra_presentation)
 static float th8_extra_t;
 
+// Two different game states stop the scene:
+// - GameManager::isTimeStopped (0x160F534, GameManager+0x2C), set by the ECL time-stop instruction
+//   in Sakuya's Last Word (ecldata_sk.ecl, ins_136(26, 1)).
+// - GameManager::flags bit 10 (0x164D0B4), set while a deathbomb in a boss spell card holds the
+//   scene. BulletManager::OnUpdate, Player::__shoot_bullets' update and EnemyManager::OnUpdate all
+//   return while it is set.
+// The extra presentations must not project anything while either one holds the scene.
+static unsigned char* th8_time_stopped = (unsigned char*)0x0160F534;
+static unsigned int* th8_game_manager_flags = (unsigned int*)0x0164D0B4;
+
+static bool th8_interpolation_frozen() {
+    return *th8_time_stopped != 0 || (*th8_game_manager_flags & 0x400) != 0;
+}
+
 // ---------------------------------------------------------------------------
 // Frame interpolation, stage 1: the player
 // ---------------------------------------------------------------------------
@@ -413,7 +427,8 @@ static float th8_player_step_length;
 
 static PlayerInterpolation::Step th8_player_predicted_step() {
     PlayerInterpolation::Step step = { 0.0f, 0.0f };
-    if (CEngine::Instance->state != 2 || ((CGame::Instance->flags >> 3) & 1) != 0)
+    if (th8_interpolation_frozen() || CEngine::Instance->state != 2 ||
+        ((CGame::Instance->flags >> 3) & 1) != 0)
         return step;
 
     const unsigned int fresh_input = get_input();
@@ -627,6 +642,9 @@ static unsigned int th8_lasers_moved_count;
 
 static void th8_lasers_advance(float t) {
     th8_lasers_moved_count = 0;
+    th8_lasers_projected = 0;
+    if (th8_interpolation_frozen())
+        return;
 
     for (unsigned int i = 0; i < th8_lasers_max; ++i) {
         unsigned char* slot = th8_laser_slot(i);
@@ -752,6 +770,9 @@ static unsigned int th8_familiars_moved_count;
 
 static void th8_familiars_advance(float t) {
     th8_familiars_moved_count = 0;
+    if (th8_interpolation_frozen())
+        return;
+
     const PlayerInterpolation::Step predicted = th8_player_predicted_step();
     const float extra_x = predicted.x - th8_player_step[0];
     const float extra_y = predicted.y - th8_player_step[1];
@@ -879,6 +900,9 @@ static unsigned int th8_shots_moved_count;
 static void th8_shots_advance(float t) {
     th8_shots_moved_count = 0;
     th8_shots_in_play = 0;
+    th8_shots_projected = 0;
+    if (th8_interpolation_frozen())
+        return;
 
     for (unsigned int i = 0; i < th8_shots_max; ++i) {
         unsigned char* slot = th8_shot_slot(i);
@@ -941,10 +965,10 @@ static void th8_shots_undo() {
 // or turning one) is drawn a little off the path it will actually take, an error the fraction of a
 // frame it is drawn a fraction of does not show.
 //
-// A bullet that is just flying has one more thing going on: while the game has time stopped, the
-// update skips its step entirely (0x431490 reads g_GameManager.isTimeStopped at 0x160F534 and jumps
-// over the add), so there is nothing to project for one. The states that are still moving into or
-// out of the play field keep animating even then - their cases carry no such test.
+// The five state steps below are what the update does in normal play. Both time-stop states are
+// handled once for every interpolated object before it is projected: Sakuya's Last Word sets
+// isTimeStopped, and a deathbomb in a boss spell card sets GameManager::flags bit 10. The scene is
+// held still in both, so the extra presentations leave every bullet where the game drew it.
 
 // The manager's fields (see the comment above), and the pool size the manager's own chains can't
 // hold more than
@@ -958,10 +982,8 @@ static const unsigned int th8_bullet_state_offset = 0xDB8; // 16 bit, BULLET_NOR
 static const unsigned int th8_bullets_max = 0x601; // MAX_ENEMY_BULLETS + 1
 static unsigned char* th8_bullet_manager = (unsigned char*)0x00F54E90;
 
-// g_GameManager.isTimeStopped (0x160F534, GameManager+0x2C)
-static unsigned char* th8_time_stopped = (unsigned char*)0x0160F534;
-
-// The fraction of a frame's step the update moves a bullet by in each of the states above
+// The fraction of a frame's step the update moves a bullet by in each of the states above. The
+// time-stop states are handled before this function is reached (see th8_interpolation_frozen).
 static float th8_bullet_step_scale(unsigned int state) {
     switch (state) {
         case 2: // BULLET_SPAWNING_FAST
@@ -972,9 +994,7 @@ static float th8_bullet_step_scale(unsigned int state) {
         case 4: // BULLET_SPAWNING_SLOW
             return 1.0f / 3.0f;
         default:
-            // BULLET_NORMAL, and the only one of the five the update leaves alone while the game
-            // has time stopped (see the comment above) - there is nothing to project for one then
-            return *th8_time_stopped ? 0.0f : 1.0f;
+            return 1.0f;
     }
 }
 
@@ -991,6 +1011,11 @@ static unsigned int th8_projected_count;
 
 static void th8_bullets_advance(float t) {
     th8_projected_count = 0;
+    if (th8_interpolation_frozen()) {
+        th8_bullets_in_play = 0;
+        th8_bullets_projected = 0;
+        return;
+    }
 
     for (unsigned int layer = 0; layer < th8_bullet_layers; ++layer) {
         unsigned char* bullet = *(unsigned char**)(th8_bullet_manager + th8_bullet_layer_heads_offset + layer * 4);
