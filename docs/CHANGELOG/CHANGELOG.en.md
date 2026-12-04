@@ -7,6 +7,24 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-04
+
+### Fixed
+
+- **th06's bullet pixel snapping now uses a shared premultiplied packed texture, restoring ring-bullet brightness and reducing texture switches** (`48bbabd`)
+
+  The old path created one texture per small bullet sprite and bound each of them during drawing.
+  The copies kept straight alpha, so linear filtering darkened thin edges such as the ring bullet.
+  The sprites are now premultiplied into one shared `1024x1024` `A8R8G8B8` texture with two
+  transparent texels around each rectangle. An `AnmLoadedSprite` copy points its `textureId` at a
+  reserved `AnmManager::textures[]` slot; `Draw3D` binds the single packed texture directly, and the
+  texture-matrix hook only maps the unit UV rectangle onto the packed copy. Bullet heads are drawn
+  with `SRCBLEND = ONE`, and their vertex colours are premultiplied to match the texture. The cache
+  tracks the source atlas and rebuilds a rectangle after a reload. Confirmed in game.
+
+  The existing range is unchanged: only small head-bullet sprites are packed. Rotating bullets and
+  large sprites such as `BIG_BALL` keep the old path.
+
 ## 2026-12-03
 
 ### Added
