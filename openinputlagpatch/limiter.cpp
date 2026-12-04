@@ -88,13 +88,45 @@ unsigned int Limiter::ExtraPresentations(double rate, LARGE_INTEGER& spacing) {
 	// over to the next frame so a rate that isn't a multiple of the game's frame rate still
 	// averages out. One game runs per process, so the carry can live here rather than in each game.
 	static double presentations_owed = 0.0;
+	static double last_rate = 0.0;
+	static double last_game_fps = 0.0;
+
+	// The carry is a phase, not a debt: it only records the fraction of an extra presentation that
+	// is still due at the end of a frame. A logic frame always presents once, so the carry can
+	// never be negative. Start over when either rate changes, so credit from an old pacing state
+	// cannot delay the new one.
+	if (rate != last_rate || game_fps != last_game_fps) {
+		presentations_owed = 0.0;
+		last_rate = rate;
+		last_game_fps = game_fps;
+	}
+
+	// At or below one presentation per logic frame there is no extra presentation to carry. The
+	// game's own present is already the minimum; dropping the fraction here keeps a fast logic
+	// rate from building negative credit that would have to be paid back after it returns to
+	// normal.
+	if (rate <= game_fps) {
+		presentations_owed = 0.0;
+		return 0;
+	}
+
 	presentations_owed += rate / game_fps - 1.0;
 
+	const unsigned int max_extras = 32;
 	unsigned int extras = 0;
-	while (presentations_owed >= 1.0 - 1e-9 && extras < 32) {
+	while (presentations_owed >= 1.0 - 1e-9 && extras < max_extras) {
 		presentations_owed -= 1.0;
 		++extras;
 	}
+
+	// Keep only the fractional remainder. If the per-frame cap was reached, the presentations that
+	// could not be made now cannot be caught up later without a burst when the rate falls again,
+	// so discard that surplus instead of carrying it forward.
+	if (presentations_owed < 0.0)
+		presentations_owed = 0.0;
+	else if (extras == max_extras && presentations_owed >= 1.0)
+		presentations_owed = 0.0;
+
 	if (extras == 0)
 		return 0;
 

@@ -92,6 +92,9 @@ public:
 	// should sit (in performance counter units, 0 when there is no room for any). A rate that isn't
 	// a multiple of the game's frame rate has its remainder carried over from frame to frame, so
 	// the presentations still average out ("*144" with 60fps logic presents 2 and 3 alternately).
+	// The carry is bounded to a fraction: it never goes negative, is cleared when the game or
+	// presentation rate changes, and is cleared when the presentation rate is at or below the game
+	// rate because a logic frame cannot present fewer than its own frame.
 	static unsigned int ExtraPresentations(double rate, LARGE_INTEGER& spacing);
 
 	// Whether the frame interpolation may add presentations this frame. Only the replay fast
