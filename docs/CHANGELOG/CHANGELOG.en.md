@@ -11,6 +11,26 @@ is also the record of what has actually been verified rather than just what was 
 
 ### Fixed
 
+- **Interpolation recovers immediately after a high logic frame rate returns to normal (introduced in v1.15)** (`1307230`)
+
+  When the presentation target was below the logic rate, `Limiter::ExtraPresentations()` still added
+  a negative fraction for every frame. Raising GameFPS far above the target accumulated a large
+  negative carry, and returning to 60 FPS left interpolation disabled until that carry was paid
+  back. The carry is now a non-negative phase: it is cleared when either rate changes or when the
+  target is at or below the logic rate, and surplus beyond the per-frame cap of 32 is discarded
+  instead of being carried. Fractional targets keep their exact average; 60 logic frames with a
+  144 target still produce the `1,1,2,1,2` extra-presentation sequence. Confirmed in game.
+
+- **`FixBulletPixelSnapping` for th10-th19 now only disables rounding for VMs in the bullet manager, leaving items, HUD and other sprites on the game's path (introduced in v1.15)** (`60cf3db`)
+
+  The v1.15 pixel-snapping change removed floor and frndint from the draw path, so blue points, P
+  items, faith items, lives, bombs, score and the season gauge also used the subpixel path; some
+  elements stopped rendering or took the wrong colour. The game's original rounding path is back,
+  and only a VM inside that game's bullet-manager pool is selected: only a bullet VM clears bit 0 of
+  its draw flag and keeps the subpixel position. This covers th10-th19 plus th12.5, th12.8, th14.3,
+  th16.5 and th18.5; th19 also handles both side managers and rebases the addresses for ASLR.
+  Confirmed in game.
+
 - **th08 no longer projects any interpolated object during Sakuya's Last Word or a boss-spell deathbomb time stop** (`2c7e4d2`)
 
   Sakuya's Last Word writes `GameManager::isTimeStopped` through `ecldata_sk.ecl`'s
