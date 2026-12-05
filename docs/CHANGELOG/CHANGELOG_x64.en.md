@@ -5,6 +5,80 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2026-12-06
+
+### Fixed
+
+- **x64 startup prompts now appear before the game window, and unknown games no longer block startup** (`5be9733`)
+
+  Showing dialogs directly from `DllMain` could deadlock under the loader lock, while a delayed
+  worker let the game create its window first. The patch now intercepts the game's dynamic
+  `GetProcAddress` lookup of `CreateWindowExA/W` and shows queued messages immediately before the
+  first window is created. Unknown games warn and continue without the patch; a hash mismatch
+  with a matching filename shows a warning and continues.
+
+### Added
+
+- **The x64 loader now has localized prompts, Unicode multi-game selection and th06nc v1.03a filename fallback** (`5be9733`)
+
+  Console prompts and the no-game message box support Simplified Chinese, Japanese and English,
+  and game lists are written as Unicode. When several games are present, the loader lists them
+  by number and waits for a choice. A hash mismatch can fall back to `th06nc.exe`,
+  `th06nc v1.03a.exe` or `th06nc_v1.03a.exe`; `th06nc v1.03b.exe` is not mistaken for 1.03a.
+
+- **Added a behavior-based fallback for x64 thprac UI state discovery** (`5be9733`)
+
+  A known thprac hash still uses the fast path. When the hash is unknown, `ToolStateX64` collects
+  32-bit values equal to 2 in thprac's writable sections, filters them to 0 after the normal
+  `ScreenFlip`, and enables UI replay only when one candidate remains after three frames. The
+  fallback does not depend on a thprac version or fixed RVA and should cover later builds that
+  keep the `GameGuiProgress` state machine.
+
+- **x64 enemy-bullet interpolation now covers spawning and despawning states 2-5** (`5be9733`)
+
+  The reverse-engineered th06nc bullet update at `0x10870` scales velocity by `1/2`, `1/2.5`,
+  `1/3` and `1/2` for states 2, 3, 4 and 5. State 0 remains inactive and is skipped. Spawning
+  and despawning bullets now participate in interpolation instead of only state 1.
+
+### Changed
+
+- **Removed x64 ImGui text for unimplemented options and renamed the game label to th06nc v1.03a** (`5be9733`)
+
+  Removed labels for `BetterRenderPipeline`, `FixBulletPixelSnapping`, `D3D9Ex`,
+  `FullscreenRefreshRate`, `ForceRatio_4_3`, `DebugWait`, `CalcFPS`, `AlwaysBlt`,
+  `GameOverride`, `[Window]` and other x86-only options that do not exist in x64. The game enum and
+  diagnostic version now use `th06nc v1.03a`.
+
+## 2026-12-05
+
+### Added
+
+- **The x64 runtime now has its own ImGui settings, configuration and replay controls** (`1285864`)
+
+  The x64 DLL now carries its own ImGui overlay, text loading, editor input, diagnostics and
+  replay controls instead of borrowing x86 sources. Configuration uses `[Imgui]`, `[Rendering]`
+  and `[Option]`; Flip Discard/tearing sit above interpolation; the game FPS, replay
+  fast-forward and slowdown rows have an explicit Apply action; interpolation defaults to the
+  display refresh rate. Replay fast-forward shows `xN` and slowdown shows `/N`, matching
+  thprac's th06nc behaviour.
+
+- **Retained the x64 interpolation boundary fixes** (`1285864`)
+
+  A logic rate above the presentation target is no longer truncated at the display refresh rate;
+  interpolation pauses when the target catches up with logic; the carry is cleared when either
+  rate changes; and the per-frame extra-presentation cap remains. Returning from a high logic
+  rate to normal no longer leaves interpolation disabled for a long time.
+
+### Fixed
+
+- **x64 now shuts down D3D11 cleanly and exports oilp_crash.txt** (`3953bc8`)
+
+  Shutdown releases the ImGui D3D11 backend, overlay resources and cached state while
+  `d3d11.dll` and `dxgi.dll` are still loaded, and the Present hook stops calling the graphics
+  API once shutdown begins or either module is unavailable. A vectored exception handler records
+  the first fatal exception with its code and address, access-violation details, x64 registers,
+  memory regions, nearby code bytes and the loaded module list.
+
 ## 2026-11-12
 
 ### Added
