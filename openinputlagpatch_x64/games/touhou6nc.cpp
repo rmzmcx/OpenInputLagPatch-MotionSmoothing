@@ -247,8 +247,8 @@ void configure_th06nc_version(X64Game game) {
 		kFactory1SwapChainCallRva = 0x25356D;
 		kFactory2SwapChainWrapperRva = 0x270730;
 		kFactory1SwapChainWrapperRva = 0x270A60;
-		kDxgiFactoryObjectRva = 0;
-		kD3d11DeviceObjectRva = 0;
+		kDxgiFactoryObjectRva = 0x9B1CD8;
+		kD3d11DeviceObjectRva = 0x9B1CF8;
 		kReplayIndicatorRva = 0x6BC30;
 		kReplayRateTextPatchRva = 0x6BE3C;
 		kAsciiManagerRva = 0x3DE620;
@@ -324,6 +324,7 @@ unsigned int swapchain_creation_path;
 HRESULT swapchain_creation_result;
 bool replay_indicator_hook_installed;
 bool update_chain_hook_installed;
+bool transition_gate_installed;
 bool input_update_hook_installed;
 bool replay_fast_rate_hook_installed;
 bool logic_update_hook_installed;
@@ -1302,6 +1303,26 @@ char* allocate_near_game(size_t size) {
 	return nullptr;
 }
 
+uint8_t* allocate_near_game_executable(uintptr_t target, size_t size) {
+	const uintptr_t offsets[] = {
+		0x10000000, 0x20000000, 0x30000000, 0x40000000,
+	};
+	const uintptr_t absolute_target = game_base + target;
+	for (uintptr_t offset : offsets) {
+		const uintptr_t hint = (game_base + offset) & ~(uintptr_t)0xFFFF;
+		void* memory = VirtualAlloc((void*)hint, size,
+			MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+		if (memory == nullptr)
+			continue;
+		const intptr_t delta =
+			(intptr_t)memory - (intptr_t)absolute_target;
+		if (delta >= INT32_MIN && delta <= INT32_MAX)
+			return (uint8_t*)memory;
+		VirtualFree(memory, 0, MEM_RELEASE);
+	}
+	return nullptr;
+}
+
 bool install_replay_rate_text_patch() {
 	uint8_t* site = game_address(kReplayRateTextPatchRva);
 	static const uint8_t expected[] = { 0x48, 0x8D, 0x1D };
@@ -1784,11 +1805,13 @@ void write_diagnostic() {
 		swapchain_creation_path, (unsigned long)swapchain_creation_result);
 	fprintf(file,
 		"hooks: replay indicator %d, update chain %d, "
+		"transition gate %d, "
 		"input update %d, input task %d, replay fast rate %d, "
 		"logic update %d, "
 		"frame compose %d\n",
 		replay_indicator_hook_installed ? 1 : 0,
 		update_chain_hook_installed ? 1 : 0,
+		transition_gate_installed ? 1 : 0,
 		input_update_hook_installed ? 1 : 0,
 		input_task_hook_installed ? 1 : 0,
 		replay_fast_rate_hook_installed ? 1 : 0,
@@ -2111,6 +2134,64 @@ void render_chain() {
 		draw_replay_slow_indicator();
 		((void (*)())game_address(kRenderChainRva))();
 	}
+}
+
+bool install_transition_gate_103a() {
+	constexpr uintptr_t kBranchRva = 0x3C047;
+	constexpr uintptr_t kContinueRva = 0x3C056;
+	constexpr uintptr_t kTransitionRva = 0x3C05F;
+	constexpr size_t kCaveSize = 38;
+	static const uint8_t expected[] = {
+		0x83, 0xE8, 0x03, 0x74, 0x13,
+	};
+	uint8_t* branch = game_address(kBranchRva);
+	if (memcmp(branch, expected, sizeof(expected)) != 0)
+		return false;
+
+	uint8_t* cave = allocate_near_game_executable(
+		kBranchRva, kCaveSize);
+	if (cave == nullptr)
+		return false;
+
+	uint8_t code[kCaveSize] = {};
+	size_t p = 0;
+	auto emit = [&](uint8_t value) {
+		code[p++] = value;
+	};
+	auto emit_jump = [&](uintptr_t target) {
+		code[p++] = 0xE9;
+		const int32_t displacement = (int32_t)(
+			(intptr_t)target - (intptr_t)(cave + p + 4));
+		memcpy(code + p, &displacement, sizeof(displacement));
+		p += 4;
+	};
+
+	emit(0x83); emit(0xF8); emit(0x03);
+	emit(0x74); emit(0x0F);
+	emit(0x83); emit(0xF8); emit(0x04);
+	emit(0x74); emit(0x0A);
+	emit(0x83); emit(0xF8); emit(0x05);
+	emit(0x74); emit(0x05);
+	emit_jump((uintptr_t)game_address(kContinueRva));
+
+	const uintptr_t flag = (uintptr_t)&render_chain_transitioned;
+	emit(0x48); emit(0xB8);
+	memcpy(code + p, &flag, sizeof(flag));
+	p += sizeof(flag);
+	emit(0xC6); emit(0x00); emit(0x01);
+	emit_jump((uintptr_t)game_address(kTransitionRva));
+	if (p != kCaveSize)
+		return false;
+
+	memcpy(cave, code, sizeof(code));
+	FlushInstructionCache(GetCurrentProcess(), cave, sizeof(code));
+
+	uint8_t patch[5] = { 0xE9 };
+	const int32_t displacement = (int32_t)(
+		(intptr_t)cave - (intptr_t)(branch + 5));
+	memcpy(patch + 1, &displacement, sizeof(displacement));
+	patch_bytes(branch, patch, sizeof(patch));
+	return true;
 }
 
 uintptr_t screen_flip() {
@@ -2446,6 +2527,16 @@ void th06nc_install_patches() {
 		} else {
 			printf("TH06NC: render-chain call at RVA %p does not match\n",
 				(void*)kFrameRenderCallRva);
+		}
+	}
+
+	if (kInlineRenderChain) {
+		transition_gate_installed = true;
+	} else {
+		transition_gate_installed = install_transition_gate_103a();
+		if (!transition_gate_installed) {
+			printf("TH06NC: transition gate at RVA 0x3C047 "
+				"does not match\n");
 		}
 	}
 
