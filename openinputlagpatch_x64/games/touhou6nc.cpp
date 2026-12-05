@@ -13,69 +13,71 @@
 #include "tool_state_x64.h"
 #include "touhou6nc.h"
 #include "x64_config.h"
+#include "x64_games.h"
 
 namespace {
-constexpr uintptr_t kRenderChainRva = 0x3BF70;
-constexpr uintptr_t kUpdateChainRva = 0x3BE80;
-constexpr uintptr_t kScreenFlipRva = 0x953E0;
-constexpr uintptr_t kPresentWrapperRva = 0x26FFF0;
-constexpr uintptr_t kPresentCallRva = 0x25A1F1;
-constexpr uintptr_t kFrameRenderCallRva = 0x45E91;
-constexpr uintptr_t kGameUpdateCallRva = 0x45D82;
-constexpr uintptr_t kFrameComposeCallRva = 0x45E96;
-constexpr uintptr_t kFrameComposeRva = 0x3C330;
-constexpr uintptr_t kFrameFinishCallRva = 0x3C457;
-constexpr uintptr_t kGameFrameLimiterRva = 0x3C45C;
-constexpr uintptr_t kAfterGameFrameLimiterRva = 0x3C5A1;
-constexpr uintptr_t kFactory2SwapChainCallRva = 0x25333F;
-constexpr uintptr_t kFactory1SwapChainCallRva = 0x25356D;
-constexpr uintptr_t kFactory2SwapChainWrapperRva = 0x270730;
-constexpr uintptr_t kFactory1SwapChainWrapperRva = 0x270A60;
-constexpr uintptr_t kReplayIndicatorRva = 0x6BC30;
-constexpr uintptr_t kReplayRateTextPatchRva = 0x6BE3C;
-constexpr uintptr_t kAsciiManagerRva = 0x3DE620;
+uintptr_t kRenderChainRva;
+uintptr_t kUpdateChainRva;
+uintptr_t kScreenFlipRva;
+uintptr_t kPresentWrapperRva;
+uintptr_t kPresentCallRva;
+uintptr_t kFrameRenderCallRva;
+uintptr_t kGameUpdateCallRva;
+uintptr_t kFrameComposeCallRva;
+uintptr_t kFrameComposeRva;
+uintptr_t kFrameFinishCallRva;
+uintptr_t kGameFrameLimiterRva;
+uintptr_t kAfterGameFrameLimiterRva;
+uintptr_t kFactory2SwapChainCallRva;
+uintptr_t kFactory1SwapChainCallRva;
+uintptr_t kFactory2SwapChainWrapperRva;
+uintptr_t kFactory1SwapChainWrapperRva;
+uintptr_t kDxgiFactoryObjectRva;
+uintptr_t kD3d11DeviceObjectRva;
+uintptr_t kReplayIndicatorRva;
+uintptr_t kReplayRateTextPatchRva;
+uintptr_t kAsciiManagerRva;
 constexpr uintptr_t kAsciiColorOffset = 0x52CC;
-constexpr uintptr_t kDrawAsciiTextRva = 0x9AA0;
-constexpr uintptr_t kGameModeRva = 0xC21D9C;
+uintptr_t kDrawAsciiTextRva;
+uintptr_t kGameModeRva;
 constexpr uint32_t kMenuMode = 1;
 constexpr uint32_t kGameplayMode = 2;
-constexpr uintptr_t kInputStateRva = 0xA6EC60;
-constexpr uintptr_t kReplayControllerRva = 0xA6EC38;
+uintptr_t kInputStateRva;
+uintptr_t kReplayControllerRva;
 constexpr size_t kReplayActiveOffset = 8;
-constexpr uintptr_t kReplayModeRva = 0x4F278C;
-constexpr uintptr_t kReplaySpeedBlockedRva = 0x4F27B0;
-constexpr uintptr_t kBulletUpdateBlockedRva = 0x4F27B9;
-constexpr uintptr_t kInputUpdateRva = 0x12BE0;
-constexpr uintptr_t kInputUpdateCallRva = 0x79D32;
-constexpr uintptr_t kReplayFastLoopCompareRva = 0x45DDF;
-constexpr uintptr_t kReplayFastLoopBranchRva = 0x45DBC;
-constexpr uintptr_t kReplayFastLoopImmediateRva =
-	kReplayFastLoopCompareRva + 2;
+uintptr_t kReplayModeRva;
+uintptr_t kReplaySpeedBlockedRva;
+uintptr_t kBulletUpdateBlockedRva;
+uintptr_t kInputUpdateRva;
+uintptr_t kInputUpdateCallRva;
+uintptr_t kReplayFastLoopCompareRva;
+uintptr_t kReplayFastLoopBranchRva;
+uintptr_t kReplayFastLoopImmediateRva;
 constexpr uint32_t kInputFocusMask = 0x4;
 constexpr uint32_t kInputShootMask = 0x8000;
-constexpr uintptr_t kThpracShiftHeldRva = 0xC21F9A;
-constexpr uintptr_t kThpracFarTriggerHeldRva = 0x54601C;
-constexpr uintptr_t kFpsLimiterConstantRva = 0xC22100;
-constexpr uintptr_t kAudioStreamRva = 0x50966C;
-constexpr uintptr_t kAudioLoopFlagRva = 0x50967C;
-constexpr uintptr_t kAudioLoopPointsFlagRva = 0x50967D;
-constexpr uintptr_t kAudioLoopPointsRva = 0x509680;
-constexpr uintptr_t kAudioPositionRva = 0xC4A10;
-constexpr uintptr_t kAudioLengthRva = 0xC4F90;
-constexpr uintptr_t kAudioSeekRva = 0xC9930;
+uintptr_t kThpracShiftHeldRva;
+uintptr_t kThpracFarTriggerHeldRva;
+uintptr_t kFpsLimiterConstantRva;
+uintptr_t kAudioStreamRva;
+uintptr_t kAudioLoopFlagRva;
+uintptr_t kAudioLoopPointsFlagRva;
+uintptr_t kAudioLoopPointsRva;
+uintptr_t kAudioPositionRva;
+uintptr_t kAudioLengthRva;
+uintptr_t kAudioSeekRva;
 constexpr int64_t kAudioBytesPerGameFrame = 800;
-constexpr uintptr_t kNativeFpsTextRva = 0xC221D0;
-constexpr uintptr_t kNativeFpsCounterRva = 0xC2232C;
-constexpr uintptr_t kNativeFpsWindowStartRva = 0xC29648;
-constexpr uintptr_t kNativeFpsLostFastRva = 0xC21D0C;
-constexpr uintptr_t kNativeFpsLostSlowRva = 0xC21D10;
-constexpr uintptr_t kPlayerStateRva = 0x4FF3A0;
+uintptr_t kNativeFpsTextRva;
+uintptr_t kNativeFpsCounterRva;
+uintptr_t kNativeFpsWindowStartRva;
+uintptr_t kNativeFpsLostFastRva;
+uintptr_t kNativeFpsLostSlowRva;
+uintptr_t kPlayerStateRva;
 constexpr uintptr_t kPlayerX = 30512;
 constexpr uintptr_t kPlayerY = 30516;
-constexpr uintptr_t kPlayerLeftLevelRva = 0x4FF0E0;
-constexpr uintptr_t kPlayerTopLevelRva = 0x4FF0E4;
-constexpr uintptr_t kPlayerWidthLevelRva = 0x4FF0E8;
-constexpr uintptr_t kPlayerHeightLevelRva = 0x4FF0EC;
+uintptr_t kPlayerLeftLevelRva;
+uintptr_t kPlayerTopLevelRva;
+uintptr_t kPlayerWidthLevelRva;
+uintptr_t kPlayerHeightLevelRva;
 constexpr uintptr_t kPlayerStateOffset = 0x7898;
 constexpr uintptr_t kPlayerMoveMultiplierX = 0x7710;
 constexpr uintptr_t kPlayerMoveMultiplierY = 0x7714;
@@ -94,7 +96,7 @@ constexpr uintptr_t kPlayerShotDrawPositionOffset = 0xE0;
 constexpr uintptr_t kPlayerShotLogicalPositionOffset = 0x13C;
 constexpr float kPlayerMaxStep = 48.0f;
 constexpr float kPlayerShotMaxStep = 16.0f;
-constexpr uintptr_t kLaserSlotsRva = 0x4E12B8;
+uintptr_t kLaserSlotsRva;
 constexpr unsigned int kLaserSlotCount = 64;
 constexpr size_t kLaserSlotSize = 0x298;
 constexpr uintptr_t kLaserWidthOffset = 0x04;
@@ -108,7 +110,7 @@ constexpr uintptr_t kLaserStateOffset = 0x290;
 constexpr unsigned int kLaserFieldCount = 6;
 constexpr float kLaserMaxStep = 48.0f;
 constexpr float kLaserMaxAngleStep = 0.7853981634f;
-constexpr uintptr_t kBulletSlotsRva = 0x3EC2A8;
+uintptr_t kBulletSlotsRva;
 constexpr unsigned int kBulletSlotCount = 640;
 constexpr size_t kBulletSlotSize = 0x620;
 constexpr uintptr_t kBulletVelocityOffset = 0x08;
@@ -121,16 +123,18 @@ constexpr uint16_t kBulletStateSpawningSlow = 4;
 constexpr uint16_t kBulletStateDespawning = 5;
 constexpr unsigned int kDiagFrameCapacity = 300;
 constexpr unsigned int kMaxExtraPresentations = 32;
-constexpr uintptr_t kLogicStateRegions[][2] = {
-	{ 0x3EC2A8, 0xF5000 },
-	{ 0x4E12B8, 0xA600 },
-	{ 0x4FF3A0, 0xA2B8 },
-	{ 0xAA1E90, 0x10B000 },
-	{ 0xC07240, 0x1A728 },
-	{ 0xC25520, 0x3D18 },
-};
-constexpr size_t kLogicStateSize =
-	0xF5000 + 0xA600 + 0xA2B8 + 0x10B000 + 0x1A728 + 0x3D18;
+uintptr_t kLogicStateRegions[6][2];
+size_t kLogicStateSize;
+
+bool kInlineRenderChain;
+uintptr_t kInlineRenderSkipRva;
+uintptr_t kInlineRenderResumeRva;
+uint8_t kReplayIndicatorStolenBytes;
+uint8_t kReplayFastCompareExpected[5];
+uint8_t kReplayFastBranchExpected[2];
+uint8_t kReplayFastBranchOffset;
+bool kInputUpdateIsDetour;
+X64Game game_version;
 
 struct ThpracInterpolationVersion {
 	const char* sha256;
@@ -144,9 +148,180 @@ constexpr ThpracInterpolationVersion kThpracInterpolationVersions[] = {
 	},
 };
 
+void configure_th06nc_version(X64Game game) {
+	game_version = game;
+	if (game == X64Game::Th06ncV103b) {
+		kRenderChainRva = 0;
+		kUpdateChainRva = 0x3D700;
+		kScreenFlipRva = 0x97150;
+		kPresentWrapperRva = 0x271DA0;
+		kPresentCallRva = 0x25C101;
+		kFrameRenderCallRva = 0x3D9FD;
+		kGameUpdateCallRva = 0x3D8EF;
+		kFrameComposeCallRva = 0x3DB06;
+		kFrameComposeRva = 0x3DB50;
+		kFrameFinishCallRva = 0x3DC77;
+		kGameFrameLimiterRva = 0x3DC7C;
+		kAfterGameFrameLimiterRva = 0x3DDC1;
+		kFactory2SwapChainCallRva = 0x254FAF;
+		kFactory1SwapChainCallRva = 0x2551DD;
+		kFactory2SwapChainWrapperRva = 0x2724E0;
+		kFactory1SwapChainWrapperRva = 0x272810;
+		kDxgiFactoryObjectRva = 0x9FCC78;
+		kD3d11DeviceObjectRva = 0x9FCC98;
+		kReplayIndicatorRva = 0x6D330;
+		kReplayRateTextPatchRva = 0x6D4A6;
+		kAsciiManagerRva = 0x429270;
+		kDrawAsciiTextRva = 0xA1D0;
+		kGameModeRva = 0xC6DFBC;
+		kInputStateRva = 0xABAE80;
+		kReplayControllerRva = 0xABAE58;
+		kReplayModeRva = 0x53D3DC;
+		kReplaySpeedBlockedRva = 0x53D400;
+		kBulletUpdateBlockedRva = 0x53D409;
+		kInputUpdateRva = 0x13E70;
+		kInputUpdateCallRva = 0;
+		kReplayFastLoopCompareRva = 0x3D95C;
+		kReplayFastLoopBranchRva = 0x3D917;
+		kThpracShiftHeldRva = 0xC6E1BA;
+		kThpracFarTriggerHeldRva = 0x590FBC;
+		kFpsLimiterConstantRva = 0xC6E320;
+		kAudioStreamRva = 0x5542BC;
+		kAudioLoopFlagRva = 0x5542CC;
+		kAudioLoopPointsFlagRva = 0x5542CD;
+		kAudioLoopPointsRva = 0x5542D0;
+		kAudioPositionRva = 0xC66F0;
+		kAudioLengthRva = 0xC6C70;
+		kAudioSeekRva = 0xCB610;
+		kNativeFpsTextRva = 0xC6E3F0;
+		kNativeFpsCounterRva = 0xC6E554;
+		kNativeFpsWindowStartRva = 0xC75868;
+		kNativeFpsLostFastRva = 0xC6DF2C;
+		kNativeFpsLostSlowRva = 0xC6DF30;
+		kPlayerStateRva = 0x549FF0;
+		kPlayerLeftLevelRva = 0x549D30;
+		kPlayerTopLevelRva = 0x549D34;
+		kPlayerWidthLevelRva = 0x549D38;
+		kPlayerHeightLevelRva = 0x549D3C;
+		kLaserSlotsRva = 0x52BF08;
+		kBulletSlotsRva = 0x436EF8;
+		kLogicStateRegions[0][0] = 0x436EF8;
+		kLogicStateRegions[0][1] = 0xF5000;
+		kLogicStateRegions[1][0] = 0x52BF08;
+		kLogicStateRegions[1][1] = 0xA600;
+		kLogicStateRegions[2][0] = 0x549FF0;
+		kLogicStateRegions[2][1] = 0xA2B8;
+		kLogicStateRegions[3][0] = 0xAEE0B0;
+		kLogicStateRegions[3][1] = 0x10B000;
+		kLogicStateRegions[4][0] = 0xC53460;
+		kLogicStateRegions[4][1] = 0x1A728;
+		kLogicStateRegions[5][0] = 0xC71740;
+		kLogicStateRegions[5][1] = 0x3D18;
+		kInlineRenderChain = true;
+		kInlineRenderSkipRva = 0x3DA02;
+		kInlineRenderResumeRva = 0x3DB06;
+		kReplayIndicatorStolenBytes = 11;
+		kReplayFastCompareExpected[0] = 0x83;
+		kReplayFastCompareExpected[1] = 0xFF;
+		kReplayFastCompareExpected[2] = 0x07;
+		kReplayFastCompareExpected[3] = 0x7C;
+		kReplayFastCompareExpected[4] = 0xAF;
+		kReplayFastBranchExpected[0] = 0x74;
+		kReplayFastBranchExpected[1] = 0x4D;
+		kReplayFastBranchOffset = 0x4D;
+		kInputUpdateIsDetour = true;
+	} else {
+		kRenderChainRva = 0x3BF70;
+		kUpdateChainRva = 0x3BE80;
+		kScreenFlipRva = 0x953E0;
+		kPresentWrapperRva = 0x26FFF0;
+		kPresentCallRva = 0x25A1F1;
+		kFrameRenderCallRva = 0x45E91;
+		kGameUpdateCallRva = 0x45D82;
+		kFrameComposeCallRva = 0x45E96;
+		kFrameComposeRva = 0x3C330;
+		kFrameFinishCallRva = 0x3C457;
+		kGameFrameLimiterRva = 0x3C45C;
+		kAfterGameFrameLimiterRva = 0x3C5A1;
+		kFactory2SwapChainCallRva = 0x25333F;
+		kFactory1SwapChainCallRva = 0x25356D;
+		kFactory2SwapChainWrapperRva = 0x270730;
+		kFactory1SwapChainWrapperRva = 0x270A60;
+		kDxgiFactoryObjectRva = 0;
+		kD3d11DeviceObjectRva = 0;
+		kReplayIndicatorRva = 0x6BC30;
+		kReplayRateTextPatchRva = 0x6BE3C;
+		kAsciiManagerRva = 0x3DE620;
+		kDrawAsciiTextRva = 0x9AA0;
+		kGameModeRva = 0xC21D9C;
+		kInputStateRva = 0xA6EC60;
+		kReplayControllerRva = 0xA6EC38;
+		kReplayModeRva = 0x4F278C;
+		kReplaySpeedBlockedRva = 0x4F27B0;
+		kBulletUpdateBlockedRva = 0x4F27B9;
+		kInputUpdateRva = 0x12BE0;
+		kInputUpdateCallRva = 0x79D32;
+		kReplayFastLoopCompareRva = 0x45DDF;
+		kReplayFastLoopBranchRva = 0x45DBC;
+		kThpracShiftHeldRva = 0xC21F9A;
+		kThpracFarTriggerHeldRva = 0x54601C;
+		kFpsLimiterConstantRva = 0xC22100;
+		kAudioStreamRva = 0x50966C;
+		kAudioLoopFlagRva = 0x50967C;
+		kAudioLoopPointsFlagRva = 0x50967D;
+		kAudioLoopPointsRva = 0x509680;
+		kAudioPositionRva = 0xC4A10;
+		kAudioLengthRva = 0xC4F90;
+		kAudioSeekRva = 0xC9930;
+		kNativeFpsTextRva = 0xC221D0;
+		kNativeFpsCounterRva = 0xC2232C;
+		kNativeFpsWindowStartRva = 0xC29648;
+		kNativeFpsLostFastRva = 0xC21D0C;
+		kNativeFpsLostSlowRva = 0xC21D10;
+		kPlayerStateRva = 0x4FF3A0;
+		kPlayerLeftLevelRva = 0x4FF0E0;
+		kPlayerTopLevelRva = 0x4FF0E4;
+		kPlayerWidthLevelRva = 0x4FF0E8;
+		kPlayerHeightLevelRva = 0x4FF0EC;
+		kLaserSlotsRva = 0x4E12B8;
+		kBulletSlotsRva = 0x3EC2A8;
+		kLogicStateRegions[0][0] = 0x3EC2A8;
+		kLogicStateRegions[0][1] = 0xF5000;
+		kLogicStateRegions[1][0] = 0x4E12B8;
+		kLogicStateRegions[1][1] = 0xA600;
+		kLogicStateRegions[2][0] = 0x4FF3A0;
+		kLogicStateRegions[2][1] = 0xA2B8;
+		kLogicStateRegions[3][0] = 0xAA1E90;
+		kLogicStateRegions[3][1] = 0x10B000;
+		kLogicStateRegions[4][0] = 0xC07240;
+		kLogicStateRegions[4][1] = 0x1A728;
+		kLogicStateRegions[5][0] = 0xC25520;
+		kLogicStateRegions[5][1] = 0x3D18;
+		kInlineRenderChain = false;
+		kInlineRenderSkipRva = 0;
+		kInlineRenderResumeRva = 0;
+		kReplayIndicatorStolenBytes = 9;
+		kReplayFastCompareExpected[0] = 0x83;
+		kReplayFastCompareExpected[1] = 0xFF;
+		kReplayFastCompareExpected[2] = 0x07;
+		kReplayFastCompareExpected[3] = 0x7C;
+		kReplayFastCompareExpected[4] = 0xB3;
+		kReplayFastBranchExpected[0] = 0x74;
+		kReplayFastBranchExpected[1] = 0x3C;
+		kReplayFastBranchOffset = 0x3C;
+		kInputUpdateIsDetour = false;
+	}
+	kReplayFastLoopImmediateRva = kReplayFastLoopCompareRva + 2;
+	kLogicStateSize = 0;
+	for (const auto& region : kLogicStateRegions)
+		kLogicStateSize += region[1];
+}
+
 uintptr_t game_base;
 bool installed;
 bool flip_discard_hook_installed;
+unsigned int swapchain_creation_path;
+HRESULT swapchain_creation_result;
 bool replay_indicator_hook_installed;
 bool update_chain_hook_installed;
 bool input_update_hook_installed;
@@ -156,13 +331,15 @@ bool replay_rate_text_patch_installed;
 bool thprac_compatibility_ready;
 bool thprac_interpolation_checked;
 bool practice_tool_loaded;
-bool thprac_focus_mirrored;
+bool input_task_hook_installed;
 HMODULE thprac_module;
 char* replay_rate_text;
 int32_t replay_rate_text_original_displacement;
 uint8_t replay_fast_branch_original[2];
+uint8_t replay_fast_rate_applied;
 bool logic_update_ran;
 uint32_t live_input_state;
+uint32_t physical_input_state;
 uint64_t logic_updates_this_frame;
 uint32_t current_frame_updates;
 uint32_t current_frame_extras_requested;
@@ -180,6 +357,7 @@ double interpolation_last_rate;
 double interpolation_last_game_fps;
 bool extra_presentation_active;
 bool extra_render_active;
+bool render_chain_transitioned;
 LARGE_INTEGER normal_presentation_base;
 bool game_foreground;
 bool game_foreground_known;
@@ -339,6 +517,20 @@ bool thprac_loaded() {
 	return thprac_module != nullptr;
 }
 
+bool thprac_owns_update_call() {
+	return thprac_loaded() &&
+		*(const uint8_t*)game_address(kGameUpdateCallRva) == 0xCC;
+}
+
+void mirror_focus_for_thprac() {
+	if (!thprac_owns_update_call())
+		return;
+	// twprac reads the raw Shift byte for its slowdown. Mirror the game's
+	// Focus action into that byte so thprac follows the game key binding.
+	*(uint8_t*)game_address(kThpracShiftHeldRva) =
+		(physical_input_state & kInputFocusMask) != 0 ? 1 : 0;
+}
+
 bool game_window_is_foreground() {
 	const HWND foreground = GetForegroundWindow();
 	if (foreground == nullptr)
@@ -390,7 +582,7 @@ bool module_rva_is_writable(HMODULE module, uintptr_t rva, size_t size) {
 }
 
 void discover_thprac_interpolation_state() {
-	if (thprac_interpolation_checked || !thprac_loaded())
+	if (thprac_interpolation_checked || !thprac_owns_update_call())
 		return;
 	thprac_interpolation_checked = true;
 
@@ -447,8 +639,10 @@ HRESULT __fastcall create_swapchain_for_hwnd_flip(
 		return E_POINTER;
 	DXGI_SWAP_CHAIN_DESC1 adjusted = *desc;
 	d3d11_prepare_flip_discard(&adjusted, X64Config::AllowTearing != FALSE);
+	swapchain_creation_path = 1;
 	HRESULT result = create_swapchain_for_hwnd_original(
 		device, window, &adjusted, fullscreen, output, swapchain);
+	swapchain_creation_result = result;
 	if (FAILED(result)) {
 		printf("D3D11: FLIP_DISCARD+tearing creation failed (0x%08lx), "
 			"retrying without tearing\n",
@@ -456,13 +650,60 @@ HRESULT __fastcall create_swapchain_for_hwnd_flip(
 		d3d11_prepare_flip_discard(&adjusted, false);
 		result = create_swapchain_for_hwnd_original(
 			device, window, &adjusted, fullscreen, output, swapchain);
+		swapchain_creation_result = result;
 		if (FAILED(result)) {
 			printf("D3D11: FLIP_DISCARD creation failed (0x%08lx), "
 				"retrying the game desc\n", (unsigned long)result);
 			result = create_swapchain_for_hwnd_original(
 				device, window, desc, fullscreen, output, swapchain);
+			swapchain_creation_result = result;
 		}
 	}
+	return result;
+}
+
+HRESULT create_swapchain_for_hwnd_from_legacy(
+	DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapchain,
+	bool allow_tearing) {
+	if (desc == nullptr || swapchain == nullptr)
+		return E_POINTER;
+	IDXGIFactory* factory =
+		*(IDXGIFactory* const*)game_address(kDxgiFactoryObjectRva);
+	IUnknown* device =
+		*(IUnknown* const*)game_address(kD3d11DeviceObjectRva);
+	if (factory == nullptr || device == nullptr)
+		return E_POINTER;
+
+	IDXGIFactory2* factory2 = nullptr;
+	HRESULT result = factory->QueryInterface(IID_PPV_ARGS(&factory2));
+	if (FAILED(result))
+		return result;
+
+	DXGI_SWAP_CHAIN_DESC1 adjusted = {};
+	adjusted.Width = desc->BufferDesc.Width;
+	adjusted.Height = desc->BufferDesc.Height;
+	adjusted.Format = desc->BufferDesc.Format;
+	adjusted.Stereo = FALSE;
+	adjusted.SampleDesc = desc->SampleDesc;
+	adjusted.BufferUsage = desc->BufferUsage;
+	adjusted.BufferCount = desc->BufferCount;
+	adjusted.Flags = desc->Flags;
+	d3d11_prepare_flip_discard(&adjusted, allow_tearing);
+
+	DXGI_SWAP_CHAIN_FULLSCREEN_DESC fullscreen = {};
+	fullscreen.RefreshRate = desc->BufferDesc.RefreshRate;
+	fullscreen.ScanlineOrdering = desc->BufferDesc.ScanlineOrdering;
+	fullscreen.Windowed = desc->Windowed;
+
+	IDXGISwapChain1* created = nullptr;
+	swapchain_creation_path = 2;
+	result = factory2->CreateSwapChainForHwnd(
+		device, desc->OutputWindow, &adjusted, &fullscreen, nullptr,
+		&created);
+	swapchain_creation_result = result;
+	if (SUCCEEDED(result))
+		*swapchain = created;
+	factory2->Release();
 	return result;
 }
 
@@ -470,20 +711,44 @@ HRESULT __fastcall create_swapchain_flip(
 	DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapchain) {
 	if (create_swapchain_original == nullptr || desc == nullptr)
 		return E_POINTER;
+	if (kDxgiFactoryObjectRva != 0) {
+		HRESULT result = create_swapchain_for_hwnd_from_legacy(
+			desc, swapchain, X64Config::AllowTearing != FALSE);
+		if (SUCCEEDED(result))
+			return result;
+		printf("D3D11: CreateSwapChainForHwnd+tearing failed "
+			"(0x%08lx), retrying without tearing\n",
+			(unsigned long)result);
+		result = create_swapchain_for_hwnd_from_legacy(
+			desc, swapchain, false);
+		if (SUCCEEDED(result))
+			return result;
+		printf("D3D11: CreateSwapChainForHwnd failed (0x%08lx), "
+			"falling back to the game swap chain\n",
+			(unsigned long)result);
+		swapchain_creation_path = 3;
+		result = create_swapchain_original(desc, swapchain);
+		swapchain_creation_result = result;
+		return result;
+	}
 	DXGI_SWAP_CHAIN_DESC adjusted = *desc;
 	d3d11_prepare_flip_discard(&adjusted, X64Config::AllowTearing != FALSE);
+	swapchain_creation_path = 3;
 	HRESULT result = create_swapchain_original(&adjusted, swapchain);
+	swapchain_creation_result = result;
 	if (FAILED(result)) {
 		printf("D3D11: legacy FLIP_DISCARD+tearing creation failed "
 			"(0x%08lx), retrying without tearing\n",
 			(unsigned long)result);
 		d3d11_prepare_flip_discard(&adjusted, false);
 		result = create_swapchain_original(&adjusted, swapchain);
+		swapchain_creation_result = result;
 		if (FAILED(result)) {
 			printf("D3D11: legacy FLIP_DISCARD creation failed "
 				"(0x%08lx), retrying the game desc\n",
 				(unsigned long)result);
 			result = create_swapchain_original(desc, swapchain);
+			swapchain_creation_result = result;
 		}
 	}
 	return result;
@@ -1065,7 +1330,8 @@ void restore_replay_rate_text() {
 	replay_rate_text_patch_installed = false;
 }
 
-using ReplayIndicatorFunction = int64_t(__fastcall*)(void*, void*);
+using ReplayIndicatorFunction =
+	int64_t(__fastcall*)(void*, void*, void*);
 ReplayIndicatorFunction replay_indicator_original;
 
 using UpdateChainFunction = int64_t(__fastcall*)(void*);
@@ -1073,13 +1339,30 @@ UpdateChainFunction logic_update_original;
 
 using InputUpdateFunction = uint32_t(__fastcall*)();
 InputUpdateFunction input_update_original;
-
-void reflect_focus_for_thprac();
+using InputUpdateFunction103b = int64_t(__fastcall*)(void*);
+InputUpdateFunction103b input_update_original_103b;
 
 uint32_t __fastcall input_update_hook() {
 	live_input_state = input_update_original();
-	reflect_focus_for_thprac();
+	physical_input_state = live_input_state;
+	mirror_focus_for_thprac();
 	return live_input_state;
+}
+
+int64_t __fastcall input_update_hook_103b(void* input) {
+	const int64_t result = input_update_original_103b(input);
+	live_input_state = *(const uint32_t*)game_address(kInputStateRva);
+	return result;
+}
+
+using InputTaskFunction = int64_t(__fastcall*)(void*);
+InputTaskFunction input_task_original;
+
+int64_t __fastcall input_task_hook(void* task) {
+	const int64_t result = input_task_original(task);
+	physical_input_state = *(const uint32_t*)game_address(kInputStateRva);
+	mirror_focus_for_thprac();
+	return result;
 }
 
 void apply_replay_fast_rate(UINT rate) {
@@ -1097,6 +1380,7 @@ void apply_replay_fast_rate(UINT rate) {
 	patch_bytes(branch, replay_fast_branch_original,
 		sizeof(replay_fast_branch_original));
 	const uint8_t extra_updates = (uint8_t)(rate - 1);
+	replay_fast_rate_applied = extra_updates;
 	patch_bytes((void*)(compare + 2), (void*)&extra_updates,
 		sizeof(extra_updates));
 }
@@ -1104,12 +1388,10 @@ void apply_replay_fast_rate(UINT rate) {
 bool install_replay_fast_rate_patch() {
 	uint8_t* compare = game_address(kReplayFastLoopCompareRva);
 	uint8_t* branch = game_address(kReplayFastLoopBranchRva);
-	static const uint8_t expected_compare[] = {
-		0x83, 0xFF, 0x07, 0x7C, 0xB3,
-	};
-	static const uint8_t expected_branch[] = { 0x74, 0x3C };
-	if (memcmp(compare, expected_compare, sizeof(expected_compare)) != 0 ||
-		memcmp(branch, expected_branch, sizeof(expected_branch)) != 0) {
+	if (memcmp(compare, kReplayFastCompareExpected,
+			sizeof(kReplayFastCompareExpected)) != 0 ||
+		memcmp(branch, kReplayFastBranchExpected,
+			sizeof(kReplayFastBranchExpected)) != 0) {
 		return false;
 	}
 	memcpy(replay_fast_branch_original, branch,
@@ -1119,16 +1401,17 @@ bool install_replay_fast_rate_patch() {
 	return true;
 }
 
-int64_t __fastcall replay_indicator_hook(void* controller, void* render) {
+int64_t __fastcall replay_indicator_hook(
+	void* controller, void* render, void* extra) {
 	if (replay_indicator_original == nullptr)
 		return 0;
 	if (thprac_loaded())
-		return replay_indicator_original(controller, render);
+		return replay_indicator_original(controller, render, extra);
 	if (replay_rate_text_patch_installed && replay_rate_text != nullptr) {
 		sprintf_s(replay_rate_text, 16, "x%u",
 			X64Config::ReplayFastRate);
 	}
-	return replay_indicator_original(controller, render);
+	return replay_indicator_original(controller, render, extra);
 }
 
 void align_bgm_after_replay_slow() {
@@ -1176,23 +1459,22 @@ void align_bgm_after_replay_slow() {
 }
 
 bool replay_slow_prerequisites() {
-	void* replay_controller =
-		*(void**)game_address(kReplayControllerRva);
 	const uint32_t input =
 		*(uint32_t*)game_address(kInputStateRva);
 	return Config::ReplaySpeedControl &&
-		input_update_hook_installed &&
-		replay_is_active(replay_controller) &&
 		*(uint8_t*)game_address(kReplayModeRva) != 0 &&
 		*(uint8_t*)game_address(kReplaySpeedBlockedRva) == 0 &&
-		*(uint8_t*)game_address(kBulletUpdateBlockedRva) == 0 &&
 		*(uint32_t*)game_address(kGameModeRva) == kGameplayMode &&
 		(input & kInputShootMask) == 0;
 }
 
 bool replay_slow_requested() {
-	return replay_slow_prerequisites() &&
-		(live_input_state & kInputFocusMask) != 0;
+	if (!replay_slow_prerequisites())
+		return false;
+	const uint32_t input = kInputUpdateIsDetour
+		? physical_input_state
+		: live_input_state;
+	return (input & kInputFocusMask) != 0;
 }
 
 bool thprac_replay_slow_requested() {
@@ -1202,25 +1484,7 @@ bool thprac_replay_slow_requested() {
 		*(const uint8_t*)game_address(kThpracShiftHeldRva) != 0;
 	const bool trigger_held =
 		*(const uint8_t*)game_address(kThpracFarTriggerHeldRva) != 0;
-	return (live_input_state & kInputFocusMask) != 0 ||
-		shift_held || trigger_held;
-}
-
-void reflect_focus_for_thprac() {
-	if (!Config::ReplaySpeedControl || !thprac_loaded()) {
-		return;
-	}
-	const bool focus_held = (live_input_state & kInputFocusMask) != 0;
-	if (focus_held && replay_slow_prerequisites()) {
-		*(uint8_t*)game_address(kThpracShiftHeldRva) = 1;
-		thprac_focus_mirrored = true;
-	} else if (thprac_focus_mirrored) {
-		const bool physical_shift =
-			(GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-		*(uint8_t*)game_address(kThpracShiftHeldRva) =
-			physical_shift ? 1 : 0;
-		thprac_focus_mirrored = false;
-	}
+	return shift_held || trigger_held;
 }
 
 void begin_replay_slow() {
@@ -1253,11 +1517,6 @@ void end_replay_slow() {
 int64_t __fastcall update_chain_hook(void* chain) {
 	auto update_chain =
 		(UpdateChainFunction)game_address(kUpdateChainRva);
-
-	if (thprac_loaded()) {
-		logic_update_ran = true;
-		return update_chain(chain);
-	}
 
 	if (!replay_slow_requested()) {
 		if (replay_slow_active)
@@ -1297,8 +1556,9 @@ int64_t __fastcall update_chain_hook(void* chain) {
 }
 
 void update_thprac_slow_tracking() {
-	if (!thprac_loaded())
+	if (!thprac_owns_update_call()) {
 		return;
+	}
 	const bool requested = thprac_replay_slow_requested();
 	if (requested && !replay_slow_active)
 		begin_replay_slow();
@@ -1339,12 +1599,16 @@ void restore_thprac_replay_defaults() {
 	uint8_t* compare = game_address(kReplayFastLoopCompareRva);
 	uint8_t* branch = game_address(kReplayFastLoopBranchRva);
 	if (compare[0] == 0x83 && compare[1] == 0xFF &&
-		compare[3] == 0x7C && compare[4] == 0xB3) {
+		compare[2] == replay_fast_rate_applied &&
+		compare[3] == 0x7C &&
+		compare[4] == kReplayFastCompareExpected[4]) {
 		const uint8_t default_extra_updates = 7;
 		patch_bytes(game_address(kReplayFastLoopImmediateRva),
 			(void*)&default_extra_updates, sizeof(default_extra_updates));
+		replay_fast_rate_applied = default_extra_updates;
 	}
-	if (branch[0] == 0xEB && branch[1] == 0x3C) {
+	if (branch[0] == 0xEB &&
+		branch[1] == kReplayFastBranchOffset) {
 		const uint8_t normal_branch = 0x74;
 		patch_bytes(branch, (void*)&normal_branch, sizeof(normal_branch));
 	}
@@ -1486,8 +1750,9 @@ void write_diagnostic() {
 		*(void* const*)game_address(kReplayControllerRva);
 
 	fprintf(file, "oilp x64 runtime diagnostics\n");
-	fprintf(file, "version: th06nc v1.03a, module base 0x%p, process %lu\n",
-		(void*)game_base, (unsigned long)GetCurrentProcessId());
+	fprintf(file, "version: %ls, module base 0x%p, process %lu\n",
+		game_name(game_version), (void*)game_base,
+		(unsigned long)GetCurrentProcessId());
 	fprintf(file,
 		"logic frame rate %.2f, display refresh %uHz\n",
 		Limiter::game_fps, Limiter::DisplayRefresh());
@@ -1515,12 +1780,17 @@ void write_diagnostic() {
 		d3d11_swapchain_is_flip_discard() ? 1 : 0,
 		d3d11_swapchain_allows_tearing() ? 1 : 0);
 	fprintf(file,
+		"swap chain creation: path %u, last result 0x%08lX\n",
+		swapchain_creation_path, (unsigned long)swapchain_creation_result);
+	fprintf(file,
 		"hooks: replay indicator %d, update chain %d, "
-		"input update %d, replay fast rate %d, logic update %d, "
+		"input update %d, input task %d, replay fast rate %d, "
+		"logic update %d, "
 		"frame compose %d\n",
 		replay_indicator_hook_installed ? 1 : 0,
 		update_chain_hook_installed ? 1 : 0,
 		input_update_hook_installed ? 1 : 0,
+		input_task_hook_installed ? 1 : 0,
 		replay_fast_rate_hook_installed ? 1 : 0,
 		logic_update_hook_installed ? 1 : 0,
 		frame_compose_hook_installed ? 1 : 0);
@@ -1537,6 +1807,8 @@ void write_diagnostic() {
 	fprintf(file,
 		"game state: mode %u (%s), input 0x%08lx, "
 		"live input 0x%08lX, focus %d, shoot %d, "
+		"physical input 0x%08lX, physical focus %d, "
+		"shift %d, trigger %d, "
 		"replay controller 0x%p, replay active %d, slow active %d, "
 		"slow updates %lld, BGM debt %.2f frame(s), "
 		"replay blocked %d, enemy updates blocked %d\n",
@@ -1544,6 +1816,12 @@ void write_diagnostic() {
 		(unsigned long)live_input_state,
 		(live_input_state & kInputFocusMask) != 0 ? 1 : 0,
 		(live_input_state & kInputShootMask) != 0 ? 1 : 0,
+		(unsigned long)physical_input_state,
+		(physical_input_state & kInputFocusMask) != 0 ? 1 : 0,
+		*(const uint8_t*)game_address(kThpracShiftHeldRva) != 0
+			? 1 : 0,
+		*(const uint8_t*)game_address(kThpracFarTriggerHeldRva) != 0
+			? 1 : 0,
 		replay_controller, replay_is_active(replay_controller) ? 1 : 0,
 		replay_slow_active ? 1 : 0,
 		(long long)replay_slow_frames, replay_slow_debt,
@@ -1730,22 +2008,109 @@ void check_diagnostic_hotkey() {
 	diag_key_down = down;
 }
 
-void render_chain() {
-	if (replay_slow_active && !thprac_loaded()) {
-		// th06nc's native replay indicator enters its gold fast-forward branch only while
-		// the shoot bit is held. The slow readout is therefore drawn separately, as a white
-		// "/N" in the same place thprac puts it, and the native indicator keeps its normal
-		// white replay label.
-		uint8_t* ascii = game_address(kAsciiManagerRva);
-		const uint32_t saved_color = *(uint32_t*)(ascii + kAsciiColorOffset);
-		*(uint32_t*)(ascii + kAsciiColorOffset) = 0xFFFFFFFFu;
-		Float3 position = { 305.0f, 439.0f, 0.0f };
-		((void(__fastcall*)(void*, Float3*, const char*, ...))
-			game_address(kDrawAsciiTextRva))(ascii, &position, "/%u",
-				X64Config::ReplaySlowDiv);
-		*(uint32_t*)(ascii + kAsciiColorOffset) = saved_color;
+void draw_replay_slow_indicator() {
+	if (!replay_slow_active || thprac_owns_update_call())
+		return;
+	// th06nc's native replay indicator enters its gold fast-forward branch only
+	// while the shoot bit is held. Draw the slow readout separately, as a white
+	// "/N" in the same place thprac puts it.
+	uint8_t* ascii = game_address(kAsciiManagerRva);
+	const uint32_t saved_color =
+		*(uint32_t*)(ascii + kAsciiColorOffset);
+	*(uint32_t*)(ascii + kAsciiColorOffset) = 0xFFFFFFFFu;
+	Float3 position = kInlineRenderChain
+		? Float3{ 300.0f, 444.0f, 0.0f }
+		: Float3{ 305.0f, 439.0f, 0.0f };
+	((void(__fastcall*)(void*, Float3*, const char*, ...))
+		game_address(kDrawAsciiTextRva))(ascii, &position, "/%u",
+			X64Config::ReplaySlowDiv);
+	*(uint32_t*)(ascii + kAsciiColorOffset) = saved_color;
+}
+
+void render_chain_1_03b() {
+	using RenderSetupFunction = void(__fastcall*)();
+	using SupervisorUpdateFunction = void(__fastcall*)(void*, float, float);
+	using GetDrawRectFunction = void(__fastcall*)(
+		uint32_t*, uint32_t*, uint32_t*, uint32_t*);
+	using SetDrawColorFunction = void(__fastcall*)(
+		uint32_t, uint32_t, uint32_t, uint32_t);
+	using SetDrawScreenFunction = void(__fastcall*)(int);
+	using RenderTaskFunction = int64_t(__fastcall*)(void*);
+	using FlushTextFunction = int64_t(__fastcall*)(
+		void*, int, unsigned int, int, int);
+	using RemoveTaskFunction = void(__fastcall*)(void*, void*);
+
+	render_chain_transitioned = false;
+	((RenderSetupFunction)game_address(0x19D0))();
+	// The original call sets xmm1 = 0.0f and xmm2 = 1.0f.
+	((SupervisorUpdateFunction)game_address(0x7CCB0))(
+		game_address(0xC6DB90), 0.0f, 1.0f);
+	uint32_t v17 = 0;
+	uint32_t v16 = 0;
+	uint32_t v15 = 0;
+	uint32_t v14 = 0;
+	((GetDrawRectFunction)game_address(0x855F0))(
+		&v17, &v16, &v15, &v14);
+	const uint32_t color = *(const uint32_t*)game_address(0x5547F0);
+	((SetDrawColorFunction)game_address(0x97160))(
+		(color >> 16) & 0xFF, (color >> 8) & 0xFF,
+		color & 0xFF, (color >> 24) & 0xFF);
+	((SetDrawScreenFunction)game_address(0x81330))(0);
+	((SetDrawColorFunction)game_address(0x97160))(v17, v16, v15, v14);
+
+	const RenderTaskFunction hud_task =
+		(RenderTaskFunction)game_address(0x3E600);
+	uint8_t* task = game_address(0x53C050);
+	while (task != nullptr) {
+		RenderTaskFunction callback =
+			*(RenderTaskFunction*)(task + 0x08);
+		uint8_t* next = *(uint8_t**)(task + 0x28);
+		if (callback != nullptr) {
+			int64_t result = 0;
+			do {
+				result = callback(*(void**)(task + 0x38));
+			} while (result == 2);
+			if (callback == hud_task)
+				draw_replay_slow_indicator();
+
+			uint8_t* anm = *(uint8_t**)game_address(0xABAC30);
+			if (anm != nullptr) {
+				const int count = *(const int*)(anm + 0x37064);
+				if (count > 0) {
+					((FlushTextFunction)game_address(0x83EB0))(
+						anm + 0x27104, count, 4,
+						*(const int*)(anm + 0x37068), 1);
+					*(int*)(anm + 0x37064) = 0;
+				}
+			}
+
+			if (result == 0) {
+				((RemoveTaskFunction)game_address(0x12E10))(
+					nullptr, task);
+			} else if (result >= 3 && result <= 5) {
+				((RenderSetupFunction)game_address(0x1C70))();
+				if (anm != nullptr)
+					*(int*)(anm + 0x20F80) = -1;
+				render_chain_transitioned = true;
+				return;
+			}
+		}
+		task = next;
 	}
-	((void (*)())game_address(kRenderChainRva))();
+
+	((RenderSetupFunction)game_address(0x1C70))();
+	uint8_t* anm = *(uint8_t**)game_address(0xABAC30);
+	if (anm != nullptr)
+		*(int*)(anm + 0x20F80) = -1;
+}
+
+void render_chain() {
+	if (kInlineRenderChain)
+		render_chain_1_03b();
+	else {
+		draw_replay_slow_indicator();
+		((void (*)())game_address(kRenderChainRva))();
+	}
 }
 
 uintptr_t screen_flip() {
@@ -1753,10 +2118,11 @@ uintptr_t screen_flip() {
 }
 
 uintptr_t frame_begin() {
+	render_chain_transitioned = false;
 	synchronize_thprac_compatibility();
 	update_thprac_slow_tracking();
 	discover_thprac_interpolation_state();
-	ToolStateX64::BeginFrame();
+	ToolStateX64::BeginFrame(thprac_owns_update_call());
 	update_foreground_state();
 	if (logic_update_hook_installed) {
 		current_frame_updates =
@@ -1803,7 +2169,7 @@ uintptr_t frame_finish() {
 
 	QueryPerformanceCounter(&normal_presentation_base);
 	const uintptr_t result = screen_flip();
-	ToolStateX64::EndFrame();
+	ToolStateX64::EndFrame(thprac_owns_update_call());
 	Limiter::MarkFrameWorkEnd();
 	DiagFrame& frame =
 		diag_frames[(size_t)(diag_frame_count % kDiagFrameCapacity)];
@@ -1834,6 +2200,8 @@ uintptr_t __fastcall frame_compose_hook() {
 	LARGE_INTEGER normal_end;
 	const uintptr_t result = frame_compose_original();
 	QueryPerformanceCounter(&normal_end);
+	if (render_chain_transitioned)
+		return result;
 
 	LARGE_INTEGER spacing;
 	const uint32_t extras = next_extra_presentations(spacing);
@@ -1936,15 +2304,54 @@ void th06nc_install_patches() {
 	const bool thprac_present = thprac_loaded();
 	discover_thprac_interpolation_state();
 
-	uint8_t* input_update_call = game_address(kInputUpdateCallRva);
-	if (call_targets(input_update_call, game_base + kInputUpdateRva)) {
-		input_update_original =
-			(InputUpdateFunction)game_address(kInputUpdateRva);
-		patch_call(input_update_call, (void*)&input_update_hook);
-		input_update_hook_installed = true;
+	if (kInputUpdateIsDetour) {
+		static const uint8_t expected_prologue[] = {
+			0x40, 0x57, 0x48, 0x81, 0xEC, 0xC0, 0x00, 0x00,
+			0x00, 0x48, 0x8B, 0xF9, 0x8B, 0x49, 0x20,
+		};
+		uint8_t* input_update = game_address(kInputUpdateRva);
+		if (memcmp(input_update, expected_prologue,
+				sizeof(expected_prologue)) == 0) {
+			input_update_original_103b =
+				(InputUpdateFunction103b)install_x64_detour(
+					input_update, (void*)&input_update_hook_103b,
+					sizeof(expected_prologue));
+			input_update_hook_installed =
+				input_update_original_103b != nullptr;
+		}
+		if (!input_update_hook_installed) {
+			printf("TH06NC: input update entry at RVA 0x%llX "
+				"does not match\n",
+				(unsigned long long)kInputUpdateRva);
+		}
+
+		static const uint8_t expected_input_task[] = {
+			0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83,
+			0xEC, 0x20, 0x48, 0x8B, 0xF9,
+		};
+		uint8_t* input_task = game_address(0x7B7F0);
+		if (memcmp(input_task, expected_input_task,
+				sizeof(expected_input_task)) == 0) {
+			input_task_original = (InputTaskFunction)install_x64_detour(
+				input_task, (void*)&input_task_hook,
+				sizeof(expected_input_task));
+			input_task_hook_installed =
+				input_task_original != nullptr;
+		}
+		if (!input_task_hook_installed) {
+			printf("TH06NC: input task at RVA 0x7B7F0 does not match\n");
+		}
 	} else {
-		printf("TH06NC: input update call at RVA %p does not match\n",
-			(void*)kInputUpdateCallRva);
+		uint8_t* input_update_call = game_address(kInputUpdateCallRva);
+		if (call_targets(input_update_call, game_base + kInputUpdateRva)) {
+			input_update_original =
+				(InputUpdateFunction)game_address(kInputUpdateRva);
+			patch_call(input_update_call, (void*)&input_update_hook);
+			input_update_hook_installed = true;
+		} else {
+			printf("TH06NC: input update call at RVA %p does not match\n",
+				(void*)kInputUpdateCallRva);
+		}
 	}
 
 	if (!thprac_present) {
@@ -1956,16 +2363,23 @@ void th06nc_install_patches() {
 	}
 
 	if (!thprac_present && install_replay_rate_text_patch()) {
-		static const uint8_t expected_indicator_prologue[] = {
+		static const uint8_t expected_indicator_103a[] = {
 			0x40, 0x53, 0x48, 0x81, 0xEC, 0x60, 0x01, 0x00, 0x00,
 		};
+		static const uint8_t expected_indicator_103b[] = {
+			0x4C, 0x8B, 0xDC, 0x55, 0x48, 0x81, 0xEC, 0x70,
+			0x01, 0x00, 0x00,
+		};
+		const uint8_t* expected_indicator =
+			kInlineRenderChain ? expected_indicator_103b :
+				expected_indicator_103a;
 		uint8_t* indicator = game_address(kReplayIndicatorRva);
-		if (memcmp(indicator, expected_indicator_prologue,
-				sizeof(expected_indicator_prologue)) == 0) {
+		if (memcmp(indicator, expected_indicator,
+				kReplayIndicatorStolenBytes) == 0) {
 			replay_indicator_original =
 				(ReplayIndicatorFunction)install_x64_detour(
 					indicator, (void*)&replay_indicator_hook,
-					sizeof(expected_indicator_prologue));
+					kReplayIndicatorStolenBytes);
 			replay_indicator_hook_installed =
 				replay_indicator_original != nullptr;
 		}
@@ -1976,24 +2390,27 @@ void th06nc_install_patches() {
 			game_address(kFactory2SwapChainCallRva);
 		uint8_t* factory1_call =
 			game_address(kFactory1SwapChainCallRva);
-		create_swapchain_for_hwnd_original =
-			(CreateSwapChainForHwndFunction)game_address(
-				kFactory2SwapChainWrapperRva);
+		if (kFactory2SwapChainCallRva != 0) {
+			create_swapchain_for_hwnd_original =
+				(CreateSwapChainForHwndFunction)game_address(
+					kFactory2SwapChainWrapperRva);
+			if (call_targets(factory2_call,
+					game_base + kFactory2SwapChainWrapperRva)) {
+				patch_call(factory2_call,
+					(void*)&create_swapchain_for_hwnd_flip);
+				flip_discard_hook_installed = true;
+			} else {
+				printf("TH06NC: DXGI factory2 swap-chain call at RVA %p does not match\n",
+					(void*)kFactory2SwapChainCallRva);
+			}
+		}
 		create_swapchain_original =
 			(CreateSwapChainFunction)game_address(
 				kFactory1SwapChainWrapperRva);
-		if (call_targets(factory2_call,
-				game_base + kFactory2SwapChainWrapperRva)) {
-			patch_call(factory2_call,
-				(void*)&create_swapchain_for_hwnd_flip);
-			flip_discard_hook_installed = true;
-		} else {
-			printf("TH06NC: DXGI factory2 swap-chain call at RVA %p does not match\n",
-				(void*)kFactory2SwapChainCallRva);
-		}
 		if (call_targets(factory1_call,
 				game_base + kFactory1SwapChainWrapperRva)) {
 			patch_call(factory1_call, (void*)&create_swapchain_flip);
+			flip_discard_hook_installed = true;
 		} else {
 			printf("TH06NC: legacy DXGI swap-chain call at RVA %p does not match\n",
 				(void*)kFactory1SwapChainCallRva);
@@ -2009,18 +2426,37 @@ void th06nc_install_patches() {
 		return;
 	}
 
-	uint8_t* render_call = game_address(kFrameRenderCallRva);
-	if (call_targets(render_call, game_base + kRenderChainRva)) {
-		patch_call(render_call, (void*)&frame_begin);
+	if (kInlineRenderChain) {
+		uint8_t* render_call = game_address(kFrameRenderCallRva);
+		uint8_t* render_skip = game_address(kInlineRenderSkipRva);
+		if (call_targets(render_call, game_base + 0x19D0) &&
+			render_skip[0] == 0xF3 && render_skip[1] == 0x0F &&
+			render_skip[2] == 0x10 && render_skip[3] == 0x15) {
+			patch_call(render_call, (void*)&frame_begin);
+			patch_jmp(render_skip,
+				game_address(kInlineRenderResumeRva));
+		} else {
+			printf("TH06NC: inline render chain at RVA %p "
+				"does not match\n", (void*)kFrameRenderCallRva);
+		}
 	} else {
-		printf("TH06NC: render-chain call at RVA %p does not match\n",
-			(void*)kFrameRenderCallRva);
+		uint8_t* render_call = game_address(kFrameRenderCallRva);
+		if (call_targets(render_call, game_base + kRenderChainRva)) {
+			patch_call(render_call, (void*)&frame_begin);
+		} else {
+			printf("TH06NC: render-chain call at RVA %p does not match\n",
+				(void*)kFrameRenderCallRva);
+		}
 	}
 
+	// thprac hooks the same ON_TICK_CALL site for its own replay slowdown.
+	// Never replace a hook thprac has already installed there.
 	uint8_t* update_call = game_address(kGameUpdateCallRva);
 	if (call_targets(update_call, game_base + kUpdateChainRva)) {
 		patch_call(update_call, (void*)&update_chain_hook);
 		update_chain_hook_installed = true;
+	} else if (thprac_present) {
+		printf("TH06NC: update-chain call is owned by thprac\n");
 	} else {
 		printf("TH06NC: update-chain call at RVA %p does not match\n",
 			(void*)kGameUpdateCallRva);
@@ -2059,8 +2495,9 @@ void th06nc_install_patches() {
 			(void*)kGameFrameLimiterRva);
 	}
 
-	printf("TH06NC: x64 runtime entry installed, interpolation %d/%u, "
-		"bullets and lasers %d\n", X64Config::Interpolation,
+	printf("TH06NC: %ls runtime entry installed, interpolation %d/%u, "
+		"bullets and lasers %d\n", game_name(game_version),
+		X64Config::Interpolation,
 		X64Config::InterpolationFPS,
 		X64Config::InterpolateBulletsAndLasers ? 1 : 0);
 	synchronize_thprac_compatibility();
@@ -2072,4 +2509,14 @@ FPSTarget th06nc_replay_callback() {
 
 void th06nc_apply_replay_fast_rate() {
 	apply_replay_fast_rate(X64Config::ReplayFastRate);
+}
+
+void th06nc_install_patches_103a() {
+	configure_th06nc_version(X64Game::Th06ncV103a);
+	th06nc_install_patches();
+}
+
+void th06nc_install_patches_103b() {
+	configure_th06nc_version(X64Game::Th06ncV103b);
+	th06nc_install_patches();
 }

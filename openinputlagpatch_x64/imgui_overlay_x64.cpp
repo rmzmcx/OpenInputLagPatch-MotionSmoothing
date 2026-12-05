@@ -155,7 +155,7 @@ namespace X64Imgui {
 		{ "GameFPS", "Changes the game's logic frame rate, which changes its speed. 60 is the lowest.", "调整游戏的逻辑帧率，改变游戏速度，不能低于 60。", "ゲームの論理フレームレートを変更し、ゲーム速度が変わります。60 未満にはできません。" },
 		{ "ReplaySpeedControl", "Whether a hotkey can fast-forward or slow down a replay.", "是否允许用快捷键让 replay 可以快进或慢放。", "ホットキーでリプレイを早送り、またはスロー再生できるようにします。" },
 		{ "ReplayFastRate", "How many logic updates are run per replay frame while the shoot key is held. 2 to 64.", "按住射击键时，每个 replay 帧执行多少次逻辑更新。范围 2 到 64。", "射撃キーを押している間、リプレイの 1 フレームにつき何回論理更新するか。2 から 64。" },
-		{ "ReplaySlowDiv", "Runs one logic update every N replay frames while the focus key is held. 2 to 32.", "按住低速键时，每 N 个 replay 帧才执行一次逻辑更新。范围 2 到 32。", "低速キーを押している間、リプレイの N フレームにつき 1 回論理更新します。2 から 32。" },
+		{ "ReplaySlowDiv", "Runs one logic update every N replay frames while the focus action is held. 2 to 32.", "按住低速移动键时，每 N 个 replay 帧才执行一次逻辑更新。范围 2 到 32。", "低速移動キーを押している間、リプレイの N フレームにつき 1 回論理更新します。2 から 32。" },
 		{ "BltPrepareTime", "How much of the frame is left for the present. Tuned with the render time readout (ShowOverlay = 2).", "为呈现预留的时间，配合渲染耗时显示（ShowOverlay = 2）调整。", "描画に残す時間。描画時間表示（ShowOverlay = 2）を見ながら調整します。" },
 		{ "ShowOverlay", "\"Actual interpolated presentation rate\" is only shown when interpolation was enabled when the game started.", "“补帧实际呈现帧率”仅在启动游戏时补帧功能为开启状态时显示", "「補間の実際の提示フレームレート」はゲーム起動時に補間が有効だった場合にのみ表示されます。" },
 		{ "ForceFlipDiscard", "Requests DXGI_SWAP_EFFECT_FLIP_DISCARD when the swap chain is created. Only affects a fresh launch.", "创建交换链时请求 DXGI_SWAP_EFFECT_FLIP_DISCARD，仅在启动游戏前注入时生效。", "スワップチェーン作成時に DXGI_SWAP_EFFECT_FLIP_DISCARD を要求します。起動前の注入時のみ有効です。" },

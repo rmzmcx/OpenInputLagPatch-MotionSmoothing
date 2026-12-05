@@ -6,6 +6,7 @@
 enum class X64Game {
 	Unknown,
 	Th06ncV103a,
+	Th06ncV103b,
 };
 
 typedef void (*X64GamePatchFunction)();

@@ -152,9 +152,11 @@ HMODULE ToolStateX64::Module() {
 	return tool_module;
 }
 
-void ToolStateX64::BeginFrame() {
-	if (frame_state != nullptr || search_done || Module() == nullptr)
+void ToolStateX64::BeginFrame(bool tool_active) {
+	if (!tool_active || frame_state != nullptr || search_done ||
+		Module() == nullptr) {
 		return;
+	}
 
 	if (!search_started) {
 		if (search_delay > 0) {
@@ -167,9 +169,11 @@ void ToolStateX64::BeginFrame() {
 	}
 }
 
-void ToolStateX64::EndFrame() {
-	if (!search_started || search_done || frame_state != nullptr)
+void ToolStateX64::EndFrame(bool tool_active) {
+	if (!tool_active || !search_started || search_done ||
+		frame_state != nullptr) {
 		return;
+	}
 
 	filter_candidates(0);
 	if (++search_samples < 3)

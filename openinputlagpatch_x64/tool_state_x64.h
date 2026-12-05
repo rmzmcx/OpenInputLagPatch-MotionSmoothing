@@ -9,8 +9,8 @@
 // several frames and only accepts a unique candidate.
 namespace ToolStateX64 {
 	HMODULE Module();
-	void BeginFrame();
-	void EndFrame();
+	void BeginFrame(bool tool_active);
+	void EndFrame(bool tool_active);
 	void ReadyToDraw();
 	bool HasState();
 	void UseState(volatile LONG* state);

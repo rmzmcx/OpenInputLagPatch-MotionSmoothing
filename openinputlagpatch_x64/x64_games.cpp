@@ -20,6 +20,11 @@ const X64GameVersion versions[] = {
 		"07850c8c6e469c0e82c13423e6d0d096a88d693455bdacacbb44c0aa3bcce473",
 		L"th06nc v1.03a",
 	},
+	{
+		X64Game::Th06ncV103b,
+		"48630a42a2eb6762d0db2a7e0d151203efbe67220fef7d2f9d0d51857928ac82",
+		L"th06nc v1.03b",
+	},
 };
 
 X64GameDetection match_game_name(const wchar_t* path) {
@@ -32,6 +37,10 @@ X64GameDetection match_game_name(const wchar_t* path) {
 		_wcsicmp(name, L"th06nc v1.03a.exe") == 0 ||
 		_wcsicmp(name, L"th06nc_v1.03a.exe") == 0) {
 		return { X64Game::Th06ncV103a, false };
+	}
+	if (_wcsicmp(name, L"th06nc v1.03b.exe") == 0 ||
+		_wcsicmp(name, L"th06nc_v1.03b.exe") == 0) {
+		return { X64Game::Th06ncV103b, false };
 	}
 	return { X64Game::Unknown, false };
 }
@@ -66,6 +75,7 @@ const wchar_t* game_name(X64Game game) {
 const wchar_t* game_steam_appid(X64Game game) {
 	switch (game) {
 	case X64Game::Th06ncV103a:
+	case X64Game::Th06ncV103b:
 		return L"4659620";
 	default:
 		return nullptr;
@@ -76,7 +86,9 @@ const wchar_t* game_steam_appid(X64Game game) {
 X64GamePatchFunction game_patch_function(X64Game game) {
 	switch (game) {
 	case X64Game::Th06ncV103a:
-		return th06nc_install_patches;
+		return th06nc_install_patches_103a;
+	case X64Game::Th06ncV103b:
+		return th06nc_install_patches_103b;
 	default:
 		return nullptr;
 	}
@@ -85,6 +97,7 @@ X64GamePatchFunction game_patch_function(X64Game game) {
 ReplayCallback game_replay_callback(X64Game game) {
 	switch (game) {
 	case X64Game::Th06ncV103a:
+	case X64Game::Th06ncV103b:
 		return th06nc_replay_callback;
 	default:
 		return nullptr;
