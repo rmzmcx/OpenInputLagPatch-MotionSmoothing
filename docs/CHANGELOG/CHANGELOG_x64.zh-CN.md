@@ -8,6 +8,21 @@
 
 ### 修复
 
+- **修复 th06nc v1.03b 的 Replay 减速、`/N` 显示和延迟应用 thprac 后的 ImGui 渲染**（`f691356`）
+
+  v1.03b 的输入状态会被回放输入覆盖，原先的减速判定读不到物理低速键。现在在输入任务后
+  保存物理动作位，并按 Focus 动作触发减速；v1.03a 也在输入更新后做同样的 Focus 镜像。
+  `/N` 改到 HUD 任务 `0x3E600` 返回后绘制。`ToolStateX64` 改为等 thprac 真正接管
+  `ON_TICK_CALL` 后再查找 UI 状态，避免在 Replay 中延迟加载 thprac 时提前结束搜索，
+  回到主界面后 ImGui 不再显示。
+
+- **修复 th06nc v1.03b 的 Flip Discard 和 AllowTearing 未生效**（`f691356`）
+
+  v1.03b 实际走 Factory2 的 `CreateSwapChainForHwnd`，但游戏描述仍使用 `DISCARD`。补丁
+  现在 Hook `0x254FAF` / `0x2724E0`，强制 `FLIP_DISCARD`；旧式 `0x2551DD` 保留为回退。
+  `AllowTearing` 同时作用于交换链创建和 Present，实测 `current FLIP_DISCARD 1`、
+  `current tearing 1`。
+
 - **x64 启动提示在游戏窗口创建前显示，未识别游戏不再阻止启动**（`5be9733`）
 
   之前从 `DllMain` 直接弹窗会受加载器锁影响，改为后台线程后又会先让游戏启动。现在拦截游戏
@@ -15,6 +30,13 @@
   游戏只提示，不终止进程；哈希不匹配但文件名匹配时显示警告后继续。
 
 ### 新增
+
+- **x64 支持 th06nc v1.03b，并接入与 v1.03a 相同的运行时功能**（`f691356`）
+
+  新增 `th06nc v1.03b` 的 SHA-256、文件名回退和按版本选择的地址表，接入 Update、Render、
+  Present、Replay 加减速、对象补帧、ImGui、诊断和崩溃报告。v1.03b 的输入任务会保存物理
+  动作位，Replay 减速继续跟随游戏内低速移动键。thprac 接管 Update 调用时，补丁把 Focus
+  动作位镜像到 thprac 读取的 Shift 字节，由 thprac 负责减速和 `/N` 显示。
 
 - **x64 加载器支持多语言提示、Unicode 多游戏选择和 th06nc v1.03a 文件名回退**（`5be9733`）
 
@@ -37,6 +59,13 @@
   参与补帧，不再只处理状态 1。
 
 ### 变更
+
+- **x64 th06nc v1.03a 补齐转场额外帧门控，并统一交换链回退方法**（`e9b3a2b`）
+
+  v1.03a 现在在 Render Task 返回 3、4、5 时设置 `render_chain_transitioned`，跳过该帧的
+  额外补帧呈现；普通返回值仍走原来的 `0x3C056` 路径。v1.03a 的 Factory 和 D3D11 设备
+  地址也已补上，Legacy 交换链回退会和 v1.03b 一样先尝试 Factory2。诊断日志新增
+  `transition gate` 状态。
 
 - **x64 ImGui 文案移除未实现选项，游戏标签改为 th06nc v1.03a**（`5be9733`）
 
