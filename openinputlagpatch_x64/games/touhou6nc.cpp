@@ -6,6 +6,7 @@
 #include "common.h"
 #include "config.h"
 #include "d3d11_hook.h"
+#include "imgui_overlay_x64.h"
 #include "limiter.h"
 #include "patch_util.h"
 #include "player_interpolation.h"
@@ -31,6 +32,9 @@ constexpr uintptr_t kFactory2SwapChainWrapperRva = 0x270730;
 constexpr uintptr_t kFactory1SwapChainWrapperRva = 0x270A60;
 constexpr uintptr_t kReplayIndicatorRva = 0x6BC30;
 constexpr uintptr_t kReplayRateTextPatchRva = 0x6BE3C;
+constexpr uintptr_t kAsciiManagerRva = 0x3DE620;
+constexpr uintptr_t kAsciiColorOffset = 0x52CC;
+constexpr uintptr_t kDrawAsciiTextRva = 0x9AA0;
 constexpr uintptr_t kGameModeRva = 0xC21D9C;
 constexpr uint32_t kMenuMode = 1;
 constexpr uint32_t kGameplayMode = 2;
@@ -152,6 +156,7 @@ HMODULE thprac_module;
 volatile LONG* thprac_game_gui_progress;
 char* replay_rate_text;
 int32_t replay_rate_text_original_displacement;
+uint8_t replay_fast_branch_original[2];
 bool logic_update_ran;
 uint32_t live_input_state;
 uint64_t logic_updates_this_frame;
@@ -167,6 +172,8 @@ uint64_t interpolation_extra_count;
 uint64_t total_logic_updates;
 uint64_t extra_logic_updates;
 double interpolation_presentation_owed;
+double interpolation_last_rate;
+double interpolation_last_game_fps;
 bool extra_presentation_active;
 bool extra_render_active;
 LARGE_INTEGER normal_presentation_base;
@@ -299,6 +306,12 @@ struct NativeFpsState {
 	float lost_fast;
 	float lost_slow;
 	char text[256];
+};
+
+struct Float3 {
+	float x;
+	float y;
+	float z;
 };
 
 uint8_t* game_address(uintptr_t rva) {
@@ -1053,6 +1066,25 @@ uint32_t __fastcall input_update_hook() {
 	return live_input_state;
 }
 
+void apply_replay_fast_rate(UINT rate) {
+	const uint8_t* compare = game_address(kReplayFastLoopCompareRva);
+	uint8_t* branch = game_address(kReplayFastLoopBranchRva);
+	if (rate < 2)
+		rate = 2;
+	else if (rate > 64)
+		rate = 64;
+	X64Config::ReplayFastRate = rate;
+	if (replay_rate_text_patch_installed && replay_rate_text != nullptr)
+		sprintf_s(replay_rate_text, 16, "x%u", rate);
+	if (!replay_fast_rate_hook_installed)
+		return;
+	patch_bytes(branch, replay_fast_branch_original,
+		sizeof(replay_fast_branch_original));
+	const uint8_t extra_updates = (uint8_t)(rate - 1);
+	patch_bytes((void*)(compare + 2), (void*)&extra_updates,
+		sizeof(extra_updates));
+}
+
 bool install_replay_fast_rate_patch() {
 	uint8_t* compare = game_address(kReplayFastLoopCompareRva);
 	uint8_t* branch = game_address(kReplayFastLoopBranchRva);
@@ -1064,15 +1096,10 @@ bool install_replay_fast_rate_patch() {
 		memcmp(branch, expected_branch, sizeof(expected_branch)) != 0) {
 		return false;
 	}
-	if (X64Config::ReplayFastRate == 1) {
-		const uint8_t skip_loop = 0xEB;
-		patch_bytes(branch, (void*)&skip_loop, sizeof(skip_loop));
-	} else {
-		const uint8_t extra_updates =
-			(uint8_t)(X64Config::ReplayFastRate - 1);
-		patch_bytes(compare + 2, (void*)&extra_updates,
-			sizeof(extra_updates));
-	}
+	memcpy(replay_fast_branch_original, branch,
+		sizeof(replay_fast_branch_original));
+	replay_fast_rate_hook_installed = true;
+	apply_replay_fast_rate(X64Config::ReplayFastRate);
 	return true;
 }
 
@@ -1082,20 +1109,10 @@ int64_t __fastcall replay_indicator_hook(void* controller, void* render) {
 	if (thprac_loaded())
 		return replay_indicator_original(controller, render);
 	if (replay_rate_text_patch_installed && replay_rate_text != nullptr) {
-		if (replay_slow_active)
-			sprintf_s(replay_rate_text, 16, "x%.3g",
-				X64Config::ReplaySlowRate);
-		else
-			sprintf_s(replay_rate_text, 16, "x%u",
-				X64Config::ReplayFastRate);
+		sprintf_s(replay_rate_text, 16, "x%u",
+			X64Config::ReplayFastRate);
 	}
-	uint32_t* input = (uint32_t*)game_address(kInputStateRva);
-	const uint32_t saved_input = *input;
-	if (replay_slow_active)
-		*input |= 0x8000;
-	const int64_t result = replay_indicator_original(controller, render);
-	*input = saved_input;
-	return result;
+	return replay_indicator_original(controller, render);
 }
 
 void align_bgm_after_replay_slow() {
@@ -1244,7 +1261,7 @@ int64_t __fastcall update_chain_hook(void* chain) {
 			begin_replay_slow();
 			run_update = true;
 		} else {
-			replay_slow_credit += (double)X64Config::ReplaySlowRate;
+			replay_slow_credit += 1.0 / (double)X64Config::ReplaySlowDiv;
 			if (replay_slow_credit >= 1.0 - 1e-9) {
 				replay_slow_credit -= 1.0;
 				run_update = true;
@@ -1258,7 +1275,7 @@ int64_t __fastcall update_chain_hook(void* chain) {
 	if (!logic_update_hook_installed) {
 		++replay_slow_frames;
 		replay_slow_debt = (double)replay_slow_frames *
-			(1.0 / (double)X64Config::ReplaySlowRate - 1.0);
+			((double)X64Config::ReplaySlowDiv - 1.0);
 	}
 	return update_chain(chain);
 }
@@ -1377,9 +1394,11 @@ bool interpolation_eligible() {
 			X64Config::InterpolationFPS == 0)) {
 		return false;
 	}
-	if (current_frame_updates > 1 ||
-		(Limiter::DisplayRefresh() != 0 &&
-			Limiter::game_fps > Limiter::DisplayRefresh())) {
+	const double rate = interpolation_present_rate();
+	// A fixed presentation rate may run above the display refresh. It only stops when the
+	// game's logic has caught up with the requested rate, or when the game is presenting
+	// several logic updates in one frame (replay fast-forward and the like).
+	if (rate <= Limiter::game_fps || current_frame_updates > 1) {
 		return false;
 	}
 	return true;
@@ -1388,9 +1407,16 @@ bool interpolation_eligible() {
 unsigned int next_extra_presentations(LARGE_INTEGER& spacing) {
 	spacing.QuadPart = 0;
 	const double rate = interpolation_present_rate();
-	if (!interpolation_eligible() || rate <= 0.0) {
+	if (!interpolation_eligible() || rate <= Limiter::game_fps) {
 		interpolation_presentation_owed = 0.0;
 		return 0;
+	}
+
+	if (rate != interpolation_last_rate ||
+		Limiter::game_fps != interpolation_last_game_fps) {
+		interpolation_presentation_owed = 0.0;
+		interpolation_last_rate = rate;
+		interpolation_last_game_fps = Limiter::game_fps;
 	}
 
 	interpolation_presentation_owed +=
@@ -1400,6 +1426,12 @@ unsigned int next_extra_presentations(LARGE_INTEGER& spacing) {
 		extras < kMaxExtraPresentations) {
 		interpolation_presentation_owed -= 1.0;
 		++extras;
+	}
+	if (interpolation_presentation_owed < 0.0)
+		interpolation_presentation_owed = 0.0;
+	else if (extras == kMaxExtraPresentations &&
+		interpolation_presentation_owed >= 1.0) {
+		interpolation_presentation_owed = 0.0;
 	}
 	if (extras == 0)
 		return 0;
@@ -1445,19 +1477,18 @@ void write_diagnostic() {
 		Limiter::game_fps, Limiter::DisplayRefresh());
 	fprintf(file,
 		"config: GameFPS %u, ReplaySpeedControl %d, "
-		"ReplaySlowRate %.3f, ReplayFastRate %u, "
+		"ReplaySlowDiv %u, ReplayFastRate %u, "
 		"ShowOverlay %d, DebugConsole %d, "
 		"ForceFlipDiscard %d, interpolation mode %d, "
-		"fixed rate %u, EnemyBullets %d, Lasers %d, PlayerBody %d, "
+		"fixed rate %u, BulletsAndLasers %d, PlayerBody %d, "
 		"PlayerShots %d, AllowTearing %d\n",
 		Config::GameFPS, Config::ReplaySpeedControl ? 1 : 0,
-		X64Config::ReplaySlowRate, X64Config::ReplayFastRate,
+		X64Config::ReplaySlowDiv, X64Config::ReplayFastRate,
 		Config::ShowOverlay,
 		Config::DebugConsole ? 1 : 0,
 		X64Config::ForceFlipDiscard ? 1 : 0,
 		X64Config::Interpolation, X64Config::InterpolationFPS,
-		X64Config::InterpolateEnemyBullets ? 1 : 0,
-		X64Config::InterpolateLasers ? 1 : 0,
+		X64Config::InterpolateBulletsAndLasers ? 1 : 0,
 		X64Config::InterpolatePlayerBody ? 1 : 0,
 		X64Config::InterpolatePlayerShots ? 1 : 0,
 		X64Config::AllowTearing ? 1 : 0);
@@ -1677,13 +1708,27 @@ void write_diagnostic() {
 }
 
 void check_diagnostic_hotkey() {
-	const bool down = (GetAsyncKeyState('U') & 0x8000) != 0;
+	const bool down = game_foreground && X64Imgui::HotkeyDown(Config::DiagKey);
 	if (down && !diag_key_down)
 		write_diagnostic();
 	diag_key_down = down;
 }
 
 void render_chain() {
+	if (replay_slow_active && !thprac_loaded()) {
+		// th06nc's native replay indicator enters its gold fast-forward branch only while
+		// the shoot bit is held. The slow readout is therefore drawn separately, as a white
+		// "/N" in the same place thprac puts it, and the native indicator keeps its normal
+		// white replay label.
+		uint8_t* ascii = game_address(kAsciiManagerRva);
+		const uint32_t saved_color = *(uint32_t*)(ascii + kAsciiColorOffset);
+		*(uint32_t*)(ascii + kAsciiColorOffset) = 0xFFFFFFFFu;
+		Float3 position = { 305.0f, 439.0f, 0.0f };
+		((void(__fastcall*)(void*, Float3*, const char*, ...))
+			game_address(kDrawAsciiTextRva))(ascii, &position, "/%u",
+				X64Config::ReplaySlowDiv);
+		*(uint32_t*)(ascii + kAsciiColorOffset) = saved_color;
+	}
 	((void (*)())game_address(kRenderChainRva))();
 }
 
@@ -1810,18 +1855,18 @@ uintptr_t __fastcall frame_compose_hook() {
 		Limiter::WaitUntil(target);
 		const float t = (float)k / (float)(extras + 1);
 		const bool enemy_blocked = enemy_object_updates_blocked();
-		if (X64Config::InterpolateEnemyBullets && !enemy_blocked)
+		if (X64Config::InterpolateBulletsAndLasers && !enemy_blocked)
 			advance_flying_bullets(t);
 		if (X64Config::InterpolatePlayerBody)
 			advance_player_and_options(t);
 		if (X64Config::InterpolatePlayerShots)
 			advance_player_shots(t);
-		if (X64Config::InterpolateLasers && !enemy_blocked)
+		if (X64Config::InterpolateBulletsAndLasers && !enemy_blocked)
 			advance_lasers(t);
 		extra_render_active = true;
 		render_chain();
 		extra_render_active = false;
-		if (X64Config::InterpolateLasers)
+		if (X64Config::InterpolateBulletsAndLasers)
 			restore_lasers();
 		if (X64Config::InterpolatePlayerShots)
 			restore_player_shots();
@@ -1997,12 +2042,16 @@ void th06nc_install_patches() {
 	}
 
 	printf("TH06NC: x64 runtime entry installed, interpolation %d/%u, "
-		"enemy bullets %d\n", X64Config::Interpolation,
+		"bullets and lasers %d\n", X64Config::Interpolation,
 		X64Config::InterpolationFPS,
-		X64Config::InterpolateEnemyBullets ? 1 : 0);
+		X64Config::InterpolateBulletsAndLasers ? 1 : 0);
 	synchronize_thprac_compatibility();
 }
 
 FPSTarget th06nc_replay_callback() {
 	return FPSTarget::Game;
+}
+
+void th06nc_apply_replay_fast_rate() {
+	apply_replay_fast_rate(X64Config::ReplayFastRate);
 }

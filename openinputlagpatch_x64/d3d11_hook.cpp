@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "d3d11_hook.h"
+#include "imgui_overlay_x64.h"
 #include "overlay.h"
 #include "patch_util.h"
 #include "x64_overlay.h"
@@ -49,8 +50,52 @@ HRESULT present_swapchain(IDXGISwapChain* swapchain, UINT flags) {
 	}
 
 	const bool test_present = (flags & DXGI_PRESENT_TEST) != 0;
-	if (!test_present)
+	if (!test_present) {
+		ID3D11Device* device = nullptr;
+		ID3D11DeviceContext* context = nullptr;
+		if (SUCCEEDED(swapchain->GetDevice(__uuidof(ID3D11Device), (void**)&device))) {
+			device->GetImmediateContext(&context);
+		}
+		if (device != nullptr && context != nullptr && desc.OutputWindow != nullptr) {
+			X64Imgui::Install(desc.OutputWindow, device, context);
+		}
+		X64Imgui::NewFrame((int)desc.BufferDesc.Width, (int)desc.BufferDesc.Height);
 		x64_overlay_draw(swapchain);
+
+		if (context != nullptr) {
+			ID3D11RenderTargetView* previous_targets[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+			ID3D11DepthStencilView* previous_depth = nullptr;
+			context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,
+				previous_targets, &previous_depth);
+
+			ID3D11Texture2D* back_buffer = nullptr;
+			ID3D11RenderTargetView* imgui_target = nullptr;
+			const bool has_back_buffer =
+				SUCCEEDED(swapchain->GetBuffer(0, IID_PPV_ARGS(&back_buffer))) &&
+				SUCCEEDED(device->CreateRenderTargetView(back_buffer, nullptr,
+					&imgui_target));
+			if (has_back_buffer)
+				context->OMSetRenderTargets(1, &imgui_target, nullptr);
+
+			X64Imgui::Render();
+
+			context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT,
+				previous_targets, previous_depth);
+			if (imgui_target != nullptr)
+				imgui_target->Release();
+			if (back_buffer != nullptr)
+				back_buffer->Release();
+			for (ID3D11RenderTargetView* target : previous_targets)
+				if (target != nullptr)
+					target->Release();
+			if (previous_depth != nullptr)
+				previous_depth->Release();
+		}
+		if (context != nullptr)
+			context->Release();
+		if (device != nullptr)
+			device->Release();
+	}
 	UINT present_flags = flags;
 	if (swapchain_allows_tearing && !test_present)
 		present_flags |= DXGI_PRESENT_ALLOW_TEARING;

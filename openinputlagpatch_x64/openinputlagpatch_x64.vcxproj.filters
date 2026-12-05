@@ -13,9 +13,19 @@
     <ClCompile Include="common\limiter.cpp"><Filter>Shared</Filter></ClCompile>
     <ClCompile Include="common\patch_util.cpp"><Filter>Shared</Filter></ClCompile>
     <ClCompile Include="common\sha256.c"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="editor_input_x64.cpp"><Filter>Shared</Filter></ClCompile>
     <ClCompile Include="d3d11_hook.cpp" />
     <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="imgui\imgui.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="imgui\imgui_draw.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="imgui\imgui_impl_dx11.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="imgui\imgui_impl_win32.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="imgui\imgui_tables.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="imgui\imgui_widgets.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="imgui_overlay_x64.cpp"><Filter>Shared</Filter></ClCompile>
     <ClCompile Include="overlay_x64.cpp" />
+    <ClCompile Include="ui_text_editor_x64.cpp"><Filter>Shared</Filter></ClCompile>
+    <ClCompile Include="ui_text_x64.cpp"><Filter>Shared</Filter></ClCompile>
     <ClCompile Include="x64_config.cpp" />
     <ClCompile Include="x64_games.cpp" />
     <ClCompile Include="games\touhou6nc.cpp"><Filter>Games</Filter></ClCompile>
@@ -31,7 +41,17 @@
     <ClInclude Include="common\patch_util.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="common\player_interpolation.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="common\sha256.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="editor_input_x64.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="d3d11_hook.h" />
+    <ClInclude Include="imgui\imconfig.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="imgui\imgui.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="imgui\imgui_impl_dx11.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="imgui\imgui_impl_win32.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="imgui\imgui_internal.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="imgui\imgui_user.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="imgui_overlay_x64.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="ui_text_editor_x64.h"><Filter>Shared</Filter></ClInclude>
+    <ClInclude Include="ui_text_x64.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="x64_config.h" />
     <ClInclude Include="x64_games.h" />
     <ClInclude Include="x64_overlay.h" />
@@ -39,5 +59,8 @@
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="default_ini.rc" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="ui_text_baked_x64.inc"><Filter>Shared</Filter></None>
   </ItemGroup>
 </Project>

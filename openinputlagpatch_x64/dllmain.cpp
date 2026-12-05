@@ -2,6 +2,9 @@
 #include <stdio.h>
 #include "common.h"
 #include "config.h"
+#ifdef OILP_UI_TEXT_EDITOR
+#include "editor_input_x64.h"
+#endif
 #include "limiter.h"
 #include "x64_games.h"
 
@@ -20,6 +23,9 @@ void patcher_main() {
 	}
 	if (Config::DebugConsole)
 		create_console();
+#ifdef OILP_UI_TEXT_EDITOR
+	EditorInput::Install();
+#endif
 
 	const X64Game game = detect_current_game();
 	if (game == X64Game::Unknown) {

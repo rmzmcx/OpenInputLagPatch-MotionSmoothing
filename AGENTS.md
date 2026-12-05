@@ -31,13 +31,18 @@
 ```
 & 'E:\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe' openinputlagpatch.sln /m /p:Configuration=Release /p:Platform=x64 /v:minimal /nologo
 ```
+- x64 Developer 构建：
+```
+& 'E:\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe' openinputlagpatch.sln /m /p:Configuration=Developer /p:Platform=x64 /v:minimal /nologo
+```
 - `.\build\` 放 x86 产物、中间文件和测试构建：`openinputlagpatch.dll`、`oilp_loader.exe`以及 pdb / lib / exp。
 - `.\build\x64\` 放 x64 产物：`openinputlagpatch_x64.dll`、`oilp_loader_x64.exe`以及 pdb。
+- `.\build\x64\developer\openinputlagpatch_x64.dll` 放 x64 Developer 产物，不进入发布包。
 - x86 游戏使用 `oilp_loader.exe` 和 `openinputlagpatch.dll`；x64 游戏使用
   `oilp_loader_x64.exe` 和 `openinputlagpatch_x64.dll`。
 - 不要由 AI 启动游戏，让用户自己部署、启动和测试。
 - 例如：th15 的目录：`E:\东方MotionSmoothing相关\原版游戏\[th15] 东方绀珠传 (汉化版+日文版)\`
-- 用户实测后按 `U` 会在游戏目录导出 `oilp_diag.txt`。先看这个文件再下结论，不要凭猜测下判断。
+- 用户实测后按 `导出日志快捷键` 会在游戏目录导出 `oilp_diag.txt`。先看这个文件再下结论，不要凭猜测下判断。
 
 ## 发布规则
 
@@ -75,6 +80,8 @@ dist\
 - Developer 定义 `OILP_UI_TEXT_EDITOR`，产物在 `.\build\developer\openinputlagpatch.dll`，不要放进 `.\Release\` 或发布 zip。
 - Developer 里默认 `[Developer] TextEditor = 1`。要临时关闭，把它设为 0 后重启；Release 忽略这个键。
 - Developer 的文本覆盖保存在 `%APPDATA%\ShanghaiAlice\oilp_custom\ui_text.ini`，按 `[zh]`、`[en]`、`[ja]` 分节。
+- x64 Developer 定义 `OILP_UI_TEXT_EDITOR`，产物在 `.\build\x64\developer\openinputlagpatch_x64.dll`，不要放进 `.\Release\` 或发布 zip。
+- x64 Developer 的文本覆盖保存在 `%APPDATA%\ShanghaiAlice\oilp_custom\ui_text_x64.ini`，默认由 `[Imgui] DeveloperTextEditor = 1` 开启。
 - Developer 构建：在此子工作文件夹执行
 ```
 & 'E:\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe' openinputlagpatch.sln /m /p:Configuration=Developer /v:minimal /nologo
@@ -84,6 +91,7 @@ dist\
 
 - Release 不定义 `OILP_UI_TEXT_EDITOR`。`ui_text_editor.cpp` 不参与编译，编辑窗口、`Ctrl+Shift+E`、保存和重置代码不会进入 DLL。发布只使用 Release。
 - Release 不读取 `%APPDATA%\ShanghaiAlice\oilp_custom\ui_text.ini`。发布前在此子工作文件夹执行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\bake_ui_text.ps1`，把当前 ini 生成到 `.\openinputlagpatch\ui_text_baked.inc`，再构建 Release；文本会编译进 DLL。
+- x64 Release 不读取 `ui_text_x64.ini`。发布前执行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\bake_ui_text_x64.ps1`，把当前 x64 ini 生成到 `.\openinputlagpatch_x64\ui_text_baked_x64.inc`，再构建 x64 Release。
 - 发布前检查 Release DLL 不含 `UI text editor (Developer)`、`Ctrl+Shift+E`、`Saved to ui_text.ini` 等编辑器字符串，并实际启动一次确认没有编辑入口。
 
 ### 运行说明

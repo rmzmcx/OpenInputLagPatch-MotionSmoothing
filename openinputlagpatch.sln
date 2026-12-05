@@ -16,6 +16,7 @@ Global
 		Debug|x86 = Debug|x86
 		Debug|x64 = Debug|x64
 		Developer|x86 = Developer|x86
+		Developer|x64 = Developer|x64
 		Release|x86 = Release|x86
 		Release|x64 = Release|x64
 	EndGlobalSection
@@ -28,6 +29,7 @@ Global
 		{1D39340C-CD95-4D8F-A2BA-22A6C9583F9C}.Release|x86.Build.0 = Release|Win32
 		{1D39340C-CD95-4D8F-A2BA-22A6C9583F9C}.Debug|x64.ActiveCfg = Debug|Win32
 		{1D39340C-CD95-4D8F-A2BA-22A6C9583F9C}.Release|x64.ActiveCfg = Release|Win32
+		{1D39340C-CD95-4D8F-A2BA-22A6C9583F9C}.Developer|x64.ActiveCfg = Developer|Win32
 		{3FAE6602-FD22-4955-A562-373C8BEAC172}.Debug|x86.ActiveCfg = Debug|Win32
 		{3FAE6602-FD22-4955-A562-373C8BEAC172}.Debug|x86.Build.0 = Debug|Win32
 		{3FAE6602-FD22-4955-A562-373C8BEAC172}.Developer|x86.ActiveCfg = Release|Win32
@@ -36,16 +38,21 @@ Global
 		{3FAE6602-FD22-4955-A562-373C8BEAC172}.Release|x86.Build.0 = Release|Win32
 		{3FAE6602-FD22-4955-A562-373C8BEAC172}.Debug|x64.ActiveCfg = Debug|Win32
 		{3FAE6602-FD22-4955-A562-373C8BEAC172}.Release|x64.ActiveCfg = Release|Win32
+		{3FAE6602-FD22-4955-A562-373C8BEAC172}.Developer|x64.ActiveCfg = Release|Win32
 		{A85C5C3C-4EE2-4AB7-A7E7-52B9409D7F12}.Debug|x64.ActiveCfg = Debug|x64
 		{A85C5C3C-4EE2-4AB7-A7E7-52B9409D7F12}.Debug|x64.Build.0 = Debug|x64
 		{A85C5C3C-4EE2-4AB7-A7E7-52B9409D7F12}.Release|x64.ActiveCfg = Release|x64
 		{A85C5C3C-4EE2-4AB7-A7E7-52B9409D7F12}.Release|x64.Build.0 = Release|x64
+		{A85C5C3C-4EE2-4AB7-A7E7-52B9409D7F12}.Developer|x64.ActiveCfg = Developer|x64
+		{A85C5C3C-4EE2-4AB7-A7E7-52B9409D7F12}.Developer|x64.Build.0 = Developer|x64
 		{A85C5C3C-4EE2-4AB7-A7E7-52B9409D7F12}.Debug|x86.ActiveCfg = Debug|x64
 		{A85C5C3C-4EE2-4AB7-A7E7-52B9409D7F12}.Release|x86.ActiveCfg = Release|x64
 		{D1E3F7C2-1849-4DA2-A86C-05AF75E9B0F2}.Debug|x64.ActiveCfg = Debug|x64
 		{D1E3F7C2-1849-4DA2-A86C-05AF75E9B0F2}.Debug|x64.Build.0 = Debug|x64
 		{D1E3F7C2-1849-4DA2-A86C-05AF75E9B0F2}.Release|x64.ActiveCfg = Release|x64
 		{D1E3F7C2-1849-4DA2-A86C-05AF75E9B0F2}.Release|x64.Build.0 = Release|x64
+		{D1E3F7C2-1849-4DA2-A86C-05AF75E9B0F2}.Developer|x64.ActiveCfg = Release|x64
+		{D1E3F7C2-1849-4DA2-A86C-05AF75E9B0F2}.Developer|x64.Build.0 = Release|x64
 		{D1E3F7C2-1849-4DA2-A86C-05AF75E9B0F2}.Debug|x86.ActiveCfg = Debug|x64
 		{D1E3F7C2-1849-4DA2-A86C-05AF75E9B0F2}.Release|x86.ActiveCfg = Release|x64
 	EndGlobalSection
