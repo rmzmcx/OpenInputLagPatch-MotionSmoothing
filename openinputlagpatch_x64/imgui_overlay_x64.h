@@ -16,6 +16,7 @@ namespace X64Imgui {
 
 	// Draws the panels and submits the draw data to the current D3D11 render target.
 	void Render();
+	void Shutdown();
 
 	bool WantsMouse();
 	bool HotkeyDown(const char* text);

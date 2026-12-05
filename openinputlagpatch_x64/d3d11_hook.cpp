@@ -12,6 +12,7 @@ bool logged_swapchain;
 bool swapchain_is_flip_discard;
 bool swapchain_allows_tearing;
 IDXGISwapChain* capability_swapchain;
+volatile LONG shutting_down;
 
 void update_swapchain_capabilities(IDXGISwapChain* swapchain) {
 	if (swapchain == capability_swapchain)
@@ -107,6 +108,8 @@ HRESULT present_swapchain(IDXGISwapChain* swapchain, UINT flags) {
 
 HRESULT STDMETHODCALLTYPE present_hook(
 	IDXGISwapChain* swapchain, UINT, UINT flags) {
+	if (shutting_down || !d3d11_modules_loaded())
+		return S_OK;
 	if (swapchain == nullptr)
 		return E_POINTER;
 	hooked_swapchain = swapchain;
@@ -124,6 +127,17 @@ bool d3d11_install_present_hook(uintptr_t game_present_call) {
 	printf("D3D11: IDXGISwapChain::Present call hook installed at %p\n",
 		(void*)game_present_call);
 	return true;
+}
+
+bool d3d11_modules_loaded() {
+	return GetModuleHandleW(L"d3d11.dll") != nullptr &&
+		GetModuleHandleW(L"dxgi.dll") != nullptr;
+}
+
+void d3d11_shutdown() {
+	InterlockedExchange(&shutting_down, 1);
+	hooked_swapchain = nullptr;
+	capability_swapchain = nullptr;
 }
 
 bool d3d11_swapchain_is_flip_discard() {

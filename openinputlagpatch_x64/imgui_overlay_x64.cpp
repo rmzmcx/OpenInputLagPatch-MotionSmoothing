@@ -1500,4 +1500,19 @@ namespace X64Imgui {
 		ImGui::Render();
 		ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 	}
+
+	void Shutdown() {
+		if (!installed)
+			return;
+		installed = false;
+		ImGui_ImplDX11_Shutdown();
+		Gui::ImplWin32UnHookWndProc();
+		Gui::ImplWin32Shutdown();
+		ImGui::DestroyContext();
+		base_style_saved = false;
+		if (trace_file != nullptr) {
+			fclose(trace_file);
+			trace_file = nullptr;
+		}
+	}
 }
