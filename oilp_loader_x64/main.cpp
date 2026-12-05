@@ -1,13 +1,103 @@
 #include <Windows.h>
 #include <winternl.h>
-#include <conio.h>
 #include <stdio.h>
+#include <string.h>
 #include <tlhelp32.h>
 #include <vector>
 #include <string>
+#include "common.h"
 #include "x64_games.h"
 
 namespace {
+enum class ConsoleLanguage {
+	English,
+	Chinese,
+	Japanese,
+};
+
+ConsoleLanguage console_language() {
+	switch (PRIMARYLANGID(GetUserDefaultUILanguage())) {
+	case LANG_CHINESE:
+		return ConsoleLanguage::Chinese;
+	case LANG_JAPANESE:
+		return ConsoleLanguage::Japanese;
+	default:
+		return ConsoleLanguage::English;
+	}
+}
+
+const wchar_t* select_game_prompt() {
+	switch (console_language()) {
+	case ConsoleLanguage::Chinese:
+		return L"选择你的游戏（输入左边对应的序号）：";
+	case ConsoleLanguage::Japanese:
+		return L"ゲームを選択してください（左側の番号を入力）：";
+	default:
+		return L"Select your game (enter the number on the left): ";
+	}
+}
+
+const wchar_t* no_games_message() {
+	switch (console_language()) {
+	case ConsoleLanguage::Chinese:
+		return L"未找到受支持的游戏。\n";
+	case ConsoleLanguage::Japanese:
+		return L"対応しているゲームが見つかりません。\n";
+	default:
+		return L"No supported games were found.\n";
+	}
+}
+
+const wchar_t* entrypoint_fallback_message() {
+	switch (console_language()) {
+	case ConsoleLanguage::Chinese:
+		return L"未能让游戏运行到程序入口点；将改为在尚未初始化的进程中注入。\n";
+	case ConsoleLanguage::Japanese:
+		return L"ゲームをエントリーポイントまで実行できませんでした。未初期化のプロセスへ直接注入します。\n";
+	default:
+		return L"Couldn't run the game to its entrypoint; injecting into the uninitialized process instead.\n";
+	}
+}
+
+std::wstring attach_success_message(DWORD pid) {
+	switch (console_language()) {
+	case ConsoleLanguage::Chinese:
+		return L"已注入正在运行的游戏进程 " + std::to_wstring(pid) + L"。\n";
+	case ConsoleLanguage::Japanese:
+		return L"実行中のゲームプロセス " + std::to_wstring(pid) + L" に注入しました。\n";
+	default:
+		return L"Injected into running game process " + std::to_wstring(pid) + L".\n";
+	}
+}
+
+void write_console(const wchar_t* text) {
+	const int length = (int)wcslen(text);
+	if (length == 0)
+		return;
+
+	const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+	DWORD mode = 0;
+	if (output != INVALID_HANDLE_VALUE && output != nullptr &&
+		GetConsoleMode(output, &mode)) {
+		DWORD written = 0;
+		if (WriteConsoleW(output, text, (DWORD)length, &written, nullptr))
+			return;
+	}
+
+	const int size = WideCharToMultiByte(
+		CP_UTF8, 0, text, length, nullptr, 0, nullptr, nullptr);
+	if (size <= 0)
+		return;
+	std::string utf8((size_t)size, '\0');
+	if (WideCharToMultiByte(CP_UTF8, 0, text, length, &utf8[0], size,
+			nullptr, nullptr) != size) {
+		return;
+	}
+	fflush(stdout);
+	DWORD written = 0;
+	WriteFile(output, utf8.data(), (DWORD)utf8.size(), &written, nullptr);
+}
+
 struct FoundGame {
 	X64Game game;
 	std::wstring path;
@@ -117,7 +207,7 @@ int run_game_and_inject(const wchar_t* path, X64Game game) {
 	uintptr_t entry = 0;
 	WORD original_bytes = 0;
 	if (!run_to_entrypoint(process, entry, original_bytes))
-		puts("Could not run to the game entrypoint; injecting into the suspended process.");
+		write_console(entrypoint_fallback_message());
 
 	const int result = inject_library(process.hProcess, L"openinputlagpatch_x64.dll");
 	if (result != 0) {
@@ -178,8 +268,10 @@ int attach_to_game(const wchar_t* path) {
 		return 2;
 	const int result = inject_library(process, L"openinputlagpatch_x64.dll");
 	CloseHandle(process);
-	if (result == 0)
-		printf("Injected into running th06nc process %lu.\n", pid);
+	if (result == 0) {
+		const std::wstring message = attach_success_message(pid);
+		write_console(message.c_str());
+	}
 	return result;
 }
 
@@ -189,7 +281,8 @@ std::string read_line() {
 		const int character = getchar();
 		if (character == '\n' || character == EOF)
 			break;
-		result.push_back((char)character);
+		if (character != '\r')
+			result.push_back((char)character);
 	}
 	return result;
 }
@@ -201,15 +294,17 @@ int wmain(int argc, wchar_t** argv) {
 	std::vector<FoundGame> games;
 	if (search != INVALID_HANDLE_VALUE) {
 		do {
-			const X64Game game = detect_game_file(find.cFileName);
-			if (game != X64Game::Unknown)
-				games.push_back({ game, find.cFileName });
+			const X64GameDetection detection =
+				detect_game_file(find.cFileName);
+			if (detection.game != X64Game::Unknown)
+				games.push_back({ detection.game, find.cFileName });
 		} while (FindNextFileW(search, &find));
 		FindClose(search);
 	}
 
 	if (games.empty()) {
-		puts("No supported x64 games found.");
+		write_console(no_games_message());
+		show_ui_message(UiMessage_UnsupportedGame, MB_ICONERROR);
 		return 1;
 	}
 	bool attach = false;
@@ -226,12 +321,16 @@ int wmain(int argc, wchar_t** argv) {
 		return run_game_and_inject(games[0].path.c_str(), games[0].game);
 	}
 
-	for (size_t i = 0; i < games.size(); ++i)
-		wprintf(L"[%zu] %ls (%ls)\n", i, game_name(games[i].game), games[i].path.c_str());
+	for (size_t i = 0; i < games.size(); ++i) {
+		const std::wstring line =
+			L"[" + std::to_wstring(i) + L"]: " +
+			game_name(games[i].game) + L" (" + games[i].path + L")\n";
+		write_console(line.c_str());
+	}
 
 	size_t selected = games.size();
 	do {
-		printf("Pick your game: ");
+		write_console(select_game_prompt());
 		try {
 			selected = std::stoul(read_line());
 		} catch (...) {

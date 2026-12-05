@@ -16,28 +16,42 @@ struct X64GameVersion {
 
 const X64GameVersion versions[] = {
 	{
-		X64Game::Th6ncOld,
+		X64Game::Th06ncV103a,
 		"07850c8c6e469c0e82c13423e6d0d096a88d693455bdacacbb44c0aa3bcce473",
-		L"Touhou 6 NC (old analysis build)",
+		L"th06nc v1.03a",
 	},
 };
+
+X64GameDetection match_game_name(const wchar_t* path) {
+	const wchar_t* name = path;
+	for (const wchar_t* cursor = path; *cursor != L'\0'; ++cursor) {
+		if (*cursor == L'\\' || *cursor == L'/')
+			name = cursor + 1;
+	}
+	if (_wcsicmp(name, L"th06nc.exe") == 0 ||
+		_wcsicmp(name, L"th06nc v1.03a.exe") == 0 ||
+		_wcsicmp(name, L"th06nc_v1.03a.exe") == 0) {
+		return { X64Game::Th06ncV103a, false };
+	}
+	return { X64Game::Unknown, false };
+}
 }
 
-X64Game detect_game_file(const wchar_t* path) {
+X64GameDetection detect_game_file(const wchar_t* path) {
 	char hash[SHA256_BLOCK_SIZE * 2 + 1] = {};
 	if (!sha256_file((wchar_t*)path, hash))
-		return X64Game::Unknown;
+		return match_game_name(path);
 	for (const X64GameVersion& version : versions) {
 		if (strcmp(hash, version.hash) == 0)
-			return version.game;
+			return { version.game, true };
 	}
-	return X64Game::Unknown;
+	return match_game_name(path);
 }
 
-X64Game detect_current_game() {
+X64GameDetection detect_current_game() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(nullptr, path, _countof(path)))
-		return X64Game::Unknown;
+		return { X64Game::Unknown, false };
 	return detect_game_file(path);
 }
 
@@ -51,7 +65,7 @@ const wchar_t* game_name(X64Game game) {
 
 const wchar_t* game_steam_appid(X64Game game) {
 	switch (game) {
-	case X64Game::Th6ncOld:
+	case X64Game::Th06ncV103a:
 		return L"4659620";
 	default:
 		return nullptr;
@@ -61,7 +75,7 @@ const wchar_t* game_steam_appid(X64Game game) {
 #ifndef OILP_LOADER
 X64GamePatchFunction game_patch_function(X64Game game) {
 	switch (game) {
-	case X64Game::Th6ncOld:
+	case X64Game::Th06ncV103a:
 		return th06nc_install_patches;
 	default:
 		return nullptr;
@@ -70,7 +84,7 @@ X64GamePatchFunction game_patch_function(X64Game game) {
 
 ReplayCallback game_replay_callback(X64Game game) {
 	switch (game) {
-	case X64Game::Th6ncOld:
+	case X64Game::Th06ncV103a:
 		return th06nc_replay_callback;
 	default:
 		return nullptr;

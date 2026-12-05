@@ -10,6 +10,7 @@
 #include "limiter.h"
 #include "patch_util.h"
 #include "player_interpolation.h"
+#include "tool_state_x64.h"
 #include "touhou6nc.h"
 #include "x64_config.h"
 
@@ -113,7 +114,11 @@ constexpr size_t kBulletSlotSize = 0x620;
 constexpr uintptr_t kBulletVelocityOffset = 0x08;
 constexpr uintptr_t kBulletPositionOffset = 0x30;
 constexpr uintptr_t kBulletStateOffset = 0x44;
-constexpr uint16_t kBulletStateFlying = 1;
+constexpr uint16_t kBulletStateInactive = 0;
+constexpr uint16_t kBulletStateSpawningFast = 2;
+constexpr uint16_t kBulletStateSpawningNormal = 3;
+constexpr uint16_t kBulletStateSpawningSlow = 4;
+constexpr uint16_t kBulletStateDespawning = 5;
 constexpr unsigned int kDiagFrameCapacity = 300;
 constexpr unsigned int kMaxExtraPresentations = 32;
 constexpr uintptr_t kLogicStateRegions[][2] = {
@@ -153,7 +158,6 @@ bool thprac_interpolation_checked;
 bool practice_tool_loaded;
 bool thprac_focus_mirrored;
 HMODULE thprac_module;
-volatile LONG* thprac_game_gui_progress;
 char* replay_rate_text;
 int32_t replay_rate_text_original_displacement;
 uint8_t replay_fast_branch_original[2];
@@ -331,9 +335,7 @@ bool call_targets(uint8_t* site, uintptr_t target) {
 bool thprac_loaded() {
 	if (thprac_module != nullptr)
 		return true;
-	thprac_module = GetModuleHandleW(L"thprac64.dll");
-	if (thprac_module == nullptr)
-		thprac_module = GetModuleHandleW(L"thprac.dll");
+	thprac_module = ToolStateX64::Module();
 	return thprac_module != nullptr;
 }
 
@@ -413,23 +415,19 @@ void discover_thprac_interpolation_state() {
 				"section, UI replay disabled\n");
 			return;
 		}
-		thprac_game_gui_progress = (volatile LONG*)(
-			(uint8_t*)thprac_module + version.game_gui_progress_rva);
+		ToolStateX64::UseState((volatile LONG*)(
+			(uint8_t*)thprac_module + version.game_gui_progress_rva));
 		printf("TH06NC: thprac %s UI replay state at RVA 0x%llX\n",
 			hash, (unsigned long long)version.game_gui_progress_rva);
 		return;
 	}
 
-	printf("TH06NC: unsupported thprac hash %s, UI replay disabled\n",
+	printf("TH06NC: unsupported thprac hash %s, searching UI state by behavior\n",
 		hash);
 }
 
 void prepare_thprac_for_extra_presentation() {
-	if (thprac_game_gui_progress == nullptr ||
-		*thprac_game_gui_progress != 0) {
-		return;
-	}
-	InterlockedExchange(thprac_game_gui_progress, 2);
+	ToolStateX64::ReadyToDraw();
 }
 
 using CreateSwapChainForHwndFunction = HRESULT(__fastcall*)(
@@ -558,13 +556,30 @@ void restore_logic_state_if_changed() {
 	++current_frame_state_restores;
 }
 
-void advance_flying_bullets(float t) {
+// The update at RVA 0x10870 scales the velocity by 1/2, 1/2.5 or
+// 1/3 while a bullet is spawning, and by 1/2 while it is despawning.
+float bullet_step_scale(uint16_t state) {
+	switch (state) {
+	case kBulletStateSpawningFast:
+	case kBulletStateDespawning:
+		return 0.5f;
+	case kBulletStateSpawningNormal:
+		return 0.4f;
+	case kBulletStateSpawningSlow:
+		return 1.0f / 3.0f;
+	default:
+		return 1.0f;
+	}
+}
+
+void advance_bullets(float t) {
 	projected_bullet_count = 0;
 	for (unsigned int i = 0; i < kBulletSlotCount; ++i) {
 		uint8_t* bullet =
 			game_address(kBulletSlotsRva) + (size_t)i * kBulletSlotSize;
-		if (*(const uint16_t*)(bullet + kBulletStateOffset) !=
-			kBulletStateFlying) {
+		const uint16_t state =
+			*(const uint16_t*)(bullet + kBulletStateOffset);
+		if (state == kBulletStateInactive) {
 			continue;
 		}
 
@@ -572,11 +587,12 @@ void advance_flying_bullets(float t) {
 		projected.slot = bullet;
 		float* position = (float*)(bullet + kBulletPositionOffset);
 		const float* velocity = (const float*)(bullet + kBulletVelocityOffset);
+		const float scale = bullet_step_scale(state);
 		memcpy(projected.original_position, position,
 			sizeof(projected.original_position));
 		for (unsigned int axis = 0; axis < 3; ++axis) {
 			position[axis] = position[axis] +
-				velocity[axis] * t;
+				velocity[axis] * scale * t;
 		}
 	}
 	current_frame_bullets_projected = projected_bullet_count;
@@ -1470,7 +1486,7 @@ void write_diagnostic() {
 		*(void* const*)game_address(kReplayControllerRva);
 
 	fprintf(file, "oilp x64 runtime diagnostics\n");
-	fprintf(file, "version: th06nc_old, module base 0x%p, process %lu\n",
+	fprintf(file, "version: th06nc v1.03a, module base 0x%p, process %lu\n",
 		(void*)game_base, (unsigned long)GetCurrentProcessId());
 	fprintf(file,
 		"logic frame rate %.2f, display refresh %uHz\n",
@@ -1517,7 +1533,7 @@ void write_diagnostic() {
 		thprac_external_game_fps(),
 		(unsigned int)*(const uint8_t*)game_address(
 			kReplayFastLoopImmediateRva) + 1,
-		thprac_game_gui_progress != nullptr ? 1 : 0);
+		ToolStateX64::HasState() ? 1 : 0);
 	fprintf(file,
 		"game state: mode %u (%s), input 0x%08lx, "
 		"live input 0x%08lX, focus %d, shoot %d, "
@@ -1740,6 +1756,7 @@ uintptr_t frame_begin() {
 	synchronize_thprac_compatibility();
 	update_thprac_slow_tracking();
 	discover_thprac_interpolation_state();
+	ToolStateX64::BeginFrame();
 	update_foreground_state();
 	if (logic_update_hook_installed) {
 		current_frame_updates =
@@ -1786,6 +1803,7 @@ uintptr_t frame_finish() {
 
 	QueryPerformanceCounter(&normal_presentation_base);
 	const uintptr_t result = screen_flip();
+	ToolStateX64::EndFrame();
 	Limiter::MarkFrameWorkEnd();
 	DiagFrame& frame =
 		diag_frames[(size_t)(diag_frame_count % kDiagFrameCapacity)];
@@ -1856,7 +1874,7 @@ uintptr_t __fastcall frame_compose_hook() {
 		const float t = (float)k / (float)(extras + 1);
 		const bool enemy_blocked = enemy_object_updates_blocked();
 		if (X64Config::InterpolateBulletsAndLasers && !enemy_blocked)
-			advance_flying_bullets(t);
+			advance_bullets(t);
 		if (X64Config::InterpolatePlayerBody)
 			advance_player_and_options(t);
 		if (X64Config::InterpolatePlayerShots)

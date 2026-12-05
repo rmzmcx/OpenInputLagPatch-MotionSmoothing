@@ -1,6 +1,7 @@
 #include <Windows.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <shlwapi.h>
 #include <tlhelp32.h>
 #include "common.h"
@@ -11,11 +12,72 @@
 #endif
 #include "imgui_overlay_x64.h"
 #include "limiter.h"
+#include "patch_util.h"
 #include "x64_overlay.h"
 #include "x64_games.h"
 
 namespace {
 volatile LONG crash_log_written;
+typedef HWND(WINAPI* CreateWindowExA_t)(
+	DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int,
+	HWND, HMENU, HINSTANCE, LPVOID);
+typedef HWND(WINAPI* CreateWindowExW_t)(
+	DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int,
+	HWND, HMENU, HINSTANCE, LPVOID);
+typedef FARPROC(WINAPI* GetProcAddress_t)(HMODULE, LPCSTR);
+
+CreateWindowExA_t create_window_ex_a_original;
+CreateWindowExW_t create_window_ex_w_original;
+GetProcAddress_t get_proc_address_original;
+
+HWND WINAPI create_window_ex_a_hook(
+	DWORD ex_style, LPCSTR class_name, LPCSTR window_name, DWORD style,
+	int x, int y, int width, int height, HWND parent, HMENU menu,
+	HINSTANCE instance, LPVOID parameter) {
+	show_queued_ui_messages();
+	return create_window_ex_a_original(ex_style, class_name, window_name,
+		style, x, y, width, height, parent, menu, instance, parameter);
+}
+
+HWND WINAPI create_window_ex_w_hook(
+	DWORD ex_style, LPCWSTR class_name, LPCWSTR window_name, DWORD style,
+	int x, int y, int width, int height, HWND parent, HMENU menu,
+	HINSTANCE instance, LPVOID parameter) {
+	show_queued_ui_messages();
+	return create_window_ex_w_original(ex_style, class_name, window_name,
+		style, x, y, width, height, parent, menu, instance, parameter);
+}
+
+FARPROC WINAPI get_proc_address_hook(HMODULE module, LPCSTR name) {
+	FARPROC result = get_proc_address_original(module, name);
+	if (result == nullptr || name == nullptr)
+		return result;
+	if (_stricmp(name, "CreateWindowExA") == 0 &&
+		create_window_ex_a_original != nullptr) {
+		return (FARPROC)&create_window_ex_a_hook;
+	}
+	if (_stricmp(name, "CreateWindowExW") == 0 &&
+		create_window_ex_w_original != nullptr) {
+		return (FARPROC)&create_window_ex_w_hook;
+	}
+	return result;
+}
+
+void install_startup_message_hook() {
+	HMODULE user32 = GetModuleHandleW(L"user32.dll");
+	create_window_ex_a_original =
+		(CreateWindowExA_t)GetProcAddress(user32, "CreateWindowExA");
+	create_window_ex_w_original =
+		(CreateWindowExW_t)GetProcAddress(user32, "CreateWindowExW");
+	get_proc_address_original = (GetProcAddress_t)iat_hook(
+		nullptr, "kernel32.dll", "GetProcAddress",
+		(void*)&get_proc_address_hook);
+	if (create_window_ex_a_original == nullptr ||
+		create_window_ex_w_original == nullptr ||
+		get_proc_address_original == nullptr) {
+		printf("OpenInputLagPatch x64: startup message hook unavailable\n");
+	}
+}
 
 bool is_fatal_exception(DWORD code) {
 	switch (code) {
@@ -187,8 +249,9 @@ void create_console() {
 
 void patcher_main() {
 	AddVectoredExceptionHandler(1, oilp_crash_handler);
+	install_startup_message_hook();
 	if (!Config::Load()) {
-		panic_msgbox(UiMessage_GamePathUnavailable);
+		queue_ui_message(UiMessage_GamePathUnavailable, MB_ICONERROR, true);
 		return;
 	}
 	if (Config::DebugConsole)
@@ -197,23 +260,25 @@ void patcher_main() {
 	EditorInput::Install();
 #endif
 
-	const X64Game game = detect_current_game();
-	if (game == X64Game::Unknown) {
-		queue_ui_message(UiMessage_UnsupportedGame, MB_ICONERROR, true);
-		show_queued_ui_messages();
+	const X64GameDetection detection = detect_current_game();
+	if (detection.game == X64Game::Unknown) {
+		queue_ui_message(UiMessage_UnsupportedGame, MB_ICONERROR, false);
 		return;
 	}
+	if (!detection.hash_matched) {
+		queue_ui_message(UiMessage_NonOriginalGame,
+			MB_OK | MB_ICONWARNING, false,
+			game_name(detection.game));
+	}
 
-	printf("Detected %ls\n", game_name(game));
-	Limiter::Initialize(game_replay_callback(game));
-	X64GamePatchFunction patch = game_patch_function(game);
+	printf("Detected %ls\n", game_name(detection.game));
+	Limiter::Initialize(game_replay_callback(detection.game));
+	X64GamePatchFunction patch = game_patch_function(detection.game);
 	if (patch == nullptr) {
 		queue_ui_message(UiMessage_MissingPatchFunction, MB_ICONERROR, true);
-		show_queued_ui_messages();
 		return;
 	}
 	patch();
-	show_queued_ui_messages();
 }
 }
 

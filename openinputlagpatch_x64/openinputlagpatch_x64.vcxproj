@@ -127,6 +127,7 @@
     <ClCompile Include="imgui\imgui_widgets.cpp" />
     <ClCompile Include="imgui_overlay_x64.cpp" />
     <ClCompile Include="overlay_x64.cpp" />
+    <ClCompile Include="tool_state_x64.cpp" />
     <ClCompile Include="ui_text_editor_x64.cpp" />
     <ClCompile Include="ui_text_x64.cpp" />
     <ClCompile Include="x64_config.cpp" />
@@ -158,6 +159,7 @@
     <ClInclude Include="x64_config.h" />
     <ClInclude Include="x64_games.h" />
     <ClInclude Include="x64_overlay.h" />
+    <ClInclude Include="tool_state_x64.h" />
     <ClInclude Include="games\touhou6nc.h" />
   </ItemGroup>
   <ItemGroup>
