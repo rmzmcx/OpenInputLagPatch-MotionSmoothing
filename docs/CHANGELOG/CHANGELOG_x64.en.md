@@ -5,6 +5,38 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2026-12-07
+
+### Added
+
+- **x64 now supports th06c (Touhou 6: the Embodiment of Scarlet Devil, original edition)** (`36b35e9`)
+
+  The x64 runtime now recognises th06c by SHA-256 and filename and has its own patch entry,
+  interpolation, replay speed controls, ImGui, diagnostics and crash reporting. The th06c code
+  lives in the x64 project and does not compile x86 sources.
+
+- **Added the x64 `FullscreenRefreshRate` setting** (`36b35e9`)
+
+  The `[Option]` section and ImGui now expose a fullscreen refresh-rate setting: `0` follows the
+  display's current refresh rate, `1` forces 60Hz, and `2` selects the highest multiple of 60
+  available at that resolution. It only affects exclusive fullscreen.
+
+### Fixed
+
+- **Improved D3D11 swap-chain and resolution-change stability** (`36b35e9`)
+
+  A newly created swap chain is validated before DxLib receives it. `ResizeBuffers` preserves
+  `ALLOW_TEARING` and, on failure, releases the patch's references and retries once. Before a
+  screen-mode change, the patch releases its swap-chain, ImGui and overlay device resources,
+  reducing the chance of touching D3D11 or DXGI after they begin unloading during a rebuild or
+  shutdown.
+
+- **Fixed relaunching immediately after the game exits** (`36b35e9`)
+
+  When the loader finds an old game process without a visible window, it waits for that process
+  to exit before starting a new instance. The DLL now cleans up through `ExitProcess` and
+  `FreeLibrary`, and crash reports include the process ID and graphics-module state.
+
 ## 2026-12-06
 
 ### Fixed
