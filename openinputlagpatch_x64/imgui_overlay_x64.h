@@ -16,6 +16,9 @@ namespace X64Imgui {
 
 	// Draws the panels and submits the draw data to the current D3D11 render target.
 	void Render();
+	// Releases the D3D11 backend objects before the game recreates the device
+	// or swap chain. The ImGui context and Win32 backend stay alive.
+	void ReleaseDevice();
 	void Shutdown();
 
 	bool WantsMouse();

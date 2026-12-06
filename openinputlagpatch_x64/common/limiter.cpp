@@ -154,6 +154,12 @@ void Limiter::Initialize(ReplayCallback callback) {
 	initialized = true;
 }
 
+void Limiter::Resync() {
+	QueryPerformanceCounter(&start_time);
+	frame_num = 0;
+	last_wait_amount.QuadPart = 0;
+}
+
 // Updates the limiter's parameters to reflect things such as replay skipping or external FPS changes via the API
 // Returns true if the player is skipping or slowing down a replay
 bool Limiter::UpdateTargetFPS() {
@@ -192,18 +198,6 @@ bool Limiter::UpdateTargetFPS() {
 
 	wait_amount.QuadPart = (LONGLONG)((double)perf_freq.QuadPart / (double)target);
 	blt_prepare_time.QuadPart = min(wait_amount.QuadPart / 2, perf_freq.QuadPart / 1000 * (LONGLONG)Config::BltPrepareTime);
-
-	// When the target framerate goes above the display refresh rate (replay skip, thprac
-	// speedup), presenting every frame would throttle the logic down to the refresh rate -
-	// which is exactly what happens under dgVoodoo2, where the present blocks on the
-	// D3D11 flip queue and nothing else can pace the game.
-	if (!refresh_queried) {
-		refresh_queried = true;
-		DEVMODEA mode = {};
-		mode.dmSize = sizeof(mode);
-		if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &mode))
-			display_refresh = mode.dmDisplayFrequency;
-	}
 
 	return target != base_target;
 }
@@ -355,6 +349,20 @@ void Limiter::MarkFrameWorkEnd() {
 
 // What the display is running at (see limiter.h)
 unsigned int Limiter::DisplayRefresh() {
+	// A fullscreen switch changes the display mode, so the value is re-read
+	// periodically instead of being fixed on the first frame.
+	static DWORD last_query;
+	const DWORD now = GetTickCount();
+	if (!refresh_queried || now - last_query >= 1000) {
+		refresh_queried = true;
+		last_query = now;
+		DEVMODEA mode = {};
+		mode.dmSize = sizeof(mode);
+		if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &mode) &&
+			mode.dmDisplayFrequency > 1) {
+			display_refresh = mode.dmDisplayFrequency;
+		}
+	}
 	return display_refresh;
 }
 

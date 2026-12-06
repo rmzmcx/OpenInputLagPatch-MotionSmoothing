@@ -34,12 +34,14 @@ uintptr_t kFactory2SwapChainWrapperRva;
 uintptr_t kFactory1SwapChainWrapperRva;
 uintptr_t kDxgiFactoryObjectRva;
 uintptr_t kD3d11DeviceObjectRva;
+uintptr_t kScreenChangeModeRva;
 uintptr_t kReplayIndicatorRva;
 uintptr_t kReplayRateTextPatchRva;
 uintptr_t kAsciiManagerRva;
 constexpr uintptr_t kAsciiColorOffset = 0x52CC;
 uintptr_t kDrawAsciiTextRva;
 uintptr_t kGameModeRva;
+uintptr_t kScreenRegionRva;
 constexpr uint32_t kMenuMode = 1;
 constexpr uint32_t kGameplayMode = 2;
 uintptr_t kInputStateRva;
@@ -169,11 +171,13 @@ void configure_th06nc_version(X64Game game) {
 		kFactory1SwapChainWrapperRva = 0x272810;
 		kDxgiFactoryObjectRva = 0x9FCC78;
 		kD3d11DeviceObjectRva = 0x9FCC98;
+		kScreenChangeModeRva = 0x93D30;
 		kReplayIndicatorRva = 0x6D330;
 		kReplayRateTextPatchRva = 0x6D4A6;
 		kAsciiManagerRva = 0x429270;
 		kDrawAsciiTextRva = 0xA1D0;
 		kGameModeRva = 0xC6DFBC;
+		kScreenRegionRva = 0xC6E05C;
 		kInputStateRva = 0xABAE80;
 		kReplayControllerRva = 0xABAE58;
 		kReplayModeRva = 0x53D3DC;
@@ -249,11 +253,13 @@ void configure_th06nc_version(X64Game game) {
 		kFactory1SwapChainWrapperRva = 0x270A60;
 		kDxgiFactoryObjectRva = 0x9B1CD8;
 		kD3d11DeviceObjectRva = 0x9B1CF8;
+		kScreenChangeModeRva = 0x91FC0;
 		kReplayIndicatorRva = 0x6BC30;
 		kReplayRateTextPatchRva = 0x6BE3C;
 		kAsciiManagerRva = 0x3DE620;
 		kDrawAsciiTextRva = 0x9AA0;
 		kGameModeRva = 0xC21D9C;
+		kScreenRegionRva = 0xC21E3C;
 		kInputStateRva = 0xA6EC60;
 		kReplayControllerRva = 0xA6EC38;
 		kReplayModeRva = 0x4F278C;
@@ -632,18 +638,76 @@ using CreateSwapChainFunction = HRESULT(__fastcall*)(
 CreateSwapChainForHwndFunction create_swapchain_for_hwnd_original;
 CreateSwapChainFunction create_swapchain_original;
 
+void track_swapchain(IDXGISwapChain* swapchain) {
+	if (swapchain != nullptr)
+		d3d11_install_swapchain_present_hook(swapchain);
+}
+
 HRESULT __fastcall create_swapchain_for_hwnd_flip(
 	IUnknown* device, HWND window, const DXGI_SWAP_CHAIN_DESC1* desc,
 	const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreen, IDXGIOutput* output,
 	IDXGISwapChain1** swapchain) {
 	if (create_swapchain_for_hwnd_original == nullptr || desc == nullptr)
 		return E_POINTER;
+	d3d11_prepare_swapchain_recreate();
+	if (fullscreen != nullptr && !fullscreen->Windowed) {
+		swapchain_creation_path = 4;
+		DXGI_SWAP_CHAIN_FULLSCREEN_DESC adjusted_fullscreen = {};
+		const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* use_fullscreen =
+			fullscreen;
+		const UINT refresh = d3d11_fullscreen_refresh_override(
+			desc->Width, desc->Height);
+		if (refresh != 0) {
+			adjusted_fullscreen = *fullscreen;
+			adjusted_fullscreen.RefreshRate.Numerator = refresh;
+			adjusted_fullscreen.RefreshRate.Denominator = 1;
+			use_fullscreen = &adjusted_fullscreen;
+		}
+		HRESULT result = create_swapchain_for_hwnd_original(
+			device, window, desc, use_fullscreen, output, swapchain);
+		swapchain_creation_result = result;
+		if (SUCCEEDED(result) && swapchain != nullptr &&
+			!d3d11_validate_swapchain(*swapchain)) {
+			if (*swapchain != nullptr) {
+				(*swapchain)->Release();
+				*swapchain = nullptr;
+			}
+			result = E_FAIL;
+			swapchain_creation_result = result;
+		}
+		if (FAILED(result) && use_fullscreen != fullscreen) {
+			result = create_swapchain_for_hwnd_original(
+				device, window, desc, fullscreen, output, swapchain);
+			swapchain_creation_result = result;
+			if (SUCCEEDED(result) && swapchain != nullptr &&
+				!d3d11_validate_swapchain(*swapchain)) {
+				if (*swapchain != nullptr) {
+					(*swapchain)->Release();
+					*swapchain = nullptr;
+				}
+				result = E_FAIL;
+				swapchain_creation_result = result;
+			}
+		}
+		if (SUCCEEDED(result) && swapchain != nullptr)
+			track_swapchain(*swapchain);
+		return result;
+	}
 	DXGI_SWAP_CHAIN_DESC1 adjusted = *desc;
 	d3d11_prepare_flip_discard(&adjusted, X64Config::AllowTearing != FALSE);
 	swapchain_creation_path = 1;
 	HRESULT result = create_swapchain_for_hwnd_original(
 		device, window, &adjusted, fullscreen, output, swapchain);
 	swapchain_creation_result = result;
+	if (SUCCEEDED(result) && swapchain != nullptr &&
+		!d3d11_validate_swapchain(*swapchain)) {
+		if (*swapchain != nullptr) {
+			(*swapchain)->Release();
+			*swapchain = nullptr;
+		}
+		result = E_FAIL;
+		swapchain_creation_result = result;
+	}
 	if (FAILED(result)) {
 		printf("D3D11: FLIP_DISCARD+tearing creation failed (0x%08lx), "
 			"retrying without tearing\n",
@@ -652,14 +716,34 @@ HRESULT __fastcall create_swapchain_for_hwnd_flip(
 		result = create_swapchain_for_hwnd_original(
 			device, window, &adjusted, fullscreen, output, swapchain);
 		swapchain_creation_result = result;
+		if (SUCCEEDED(result) && swapchain != nullptr &&
+			!d3d11_validate_swapchain(*swapchain)) {
+			if (*swapchain != nullptr) {
+				(*swapchain)->Release();
+				*swapchain = nullptr;
+			}
+			result = E_FAIL;
+			swapchain_creation_result = result;
+		}
 		if (FAILED(result)) {
 			printf("D3D11: FLIP_DISCARD creation failed (0x%08lx), "
 				"retrying the game desc\n", (unsigned long)result);
 			result = create_swapchain_for_hwnd_original(
 				device, window, desc, fullscreen, output, swapchain);
 			swapchain_creation_result = result;
+			if (SUCCEEDED(result) && swapchain != nullptr &&
+				!d3d11_validate_swapchain(*swapchain)) {
+				if (*swapchain != nullptr) {
+					(*swapchain)->Release();
+					*swapchain = nullptr;
+				}
+				result = E_FAIL;
+				swapchain_creation_result = result;
+			}
 		}
 	}
+	if (SUCCEEDED(result) && swapchain != nullptr)
+		track_swapchain(*swapchain);
 	return result;
 }
 
@@ -668,6 +752,8 @@ HRESULT create_swapchain_for_hwnd_from_legacy(
 	bool allow_tearing) {
 	if (desc == nullptr || swapchain == nullptr)
 		return E_POINTER;
+	if (!desc->Windowed)
+		return create_swapchain_original(desc, swapchain);
 	IDXGIFactory* factory =
 		*(IDXGIFactory* const*)game_address(kDxgiFactoryObjectRva);
 	IUnknown* device =
@@ -702,8 +788,18 @@ HRESULT create_swapchain_for_hwnd_from_legacy(
 		device, desc->OutputWindow, &adjusted, &fullscreen, nullptr,
 		&created);
 	swapchain_creation_result = result;
+	if (SUCCEEDED(result) && !d3d11_validate_swapchain(created)) {
+		if (created != nullptr) {
+			created->Release();
+			created = nullptr;
+		}
+		result = E_FAIL;
+		swapchain_creation_result = result;
+	}
 	if (SUCCEEDED(result))
 		*swapchain = created;
+	if (SUCCEEDED(result))
+		track_swapchain(created);
 	factory2->Release();
 	return result;
 }
@@ -712,24 +808,72 @@ HRESULT __fastcall create_swapchain_flip(
 	DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** swapchain) {
 	if (create_swapchain_original == nullptr || desc == nullptr)
 		return E_POINTER;
+	d3d11_prepare_swapchain_recreate();
+	if (!desc->Windowed) {
+		swapchain_creation_path = 4;
+		DXGI_SWAP_CHAIN_DESC adjusted = *desc;
+		DXGI_SWAP_CHAIN_DESC* use_desc = desc;
+		const UINT refresh = d3d11_fullscreen_refresh_override(
+			desc->BufferDesc.Width, desc->BufferDesc.Height);
+		if (refresh != 0) {
+			adjusted.BufferDesc.RefreshRate.Numerator = refresh;
+			adjusted.BufferDesc.RefreshRate.Denominator = 1;
+			use_desc = &adjusted;
+		}
+		HRESULT result = create_swapchain_original(use_desc, swapchain);
+		swapchain_creation_result = result;
+		if (SUCCEEDED(result) && swapchain != nullptr &&
+			!d3d11_validate_swapchain(*swapchain)) {
+			if (*swapchain != nullptr) {
+				(*swapchain)->Release();
+				*swapchain = nullptr;
+			}
+			result = E_FAIL;
+			swapchain_creation_result = result;
+		}
+		if (FAILED(result) && use_desc != desc) {
+			result = create_swapchain_original(desc, swapchain);
+			swapchain_creation_result = result;
+			if (SUCCEEDED(result) && swapchain != nullptr &&
+				!d3d11_validate_swapchain(*swapchain)) {
+				if (*swapchain != nullptr) {
+					(*swapchain)->Release();
+					*swapchain = nullptr;
+				}
+				result = E_FAIL;
+				swapchain_creation_result = result;
+			}
+		}
+		if (SUCCEEDED(result) && swapchain != nullptr)
+			track_swapchain(*swapchain);
+		return result;
+	}
 	if (kDxgiFactoryObjectRva != 0) {
 		HRESULT result = create_swapchain_for_hwnd_from_legacy(
 			desc, swapchain, X64Config::AllowTearing != FALSE);
-		if (SUCCEEDED(result))
+		if (SUCCEEDED(result)) {
+			if (swapchain != nullptr)
+				track_swapchain(*swapchain);
 			return result;
+		}
 		printf("D3D11: CreateSwapChainForHwnd+tearing failed "
 			"(0x%08lx), retrying without tearing\n",
 			(unsigned long)result);
 		result = create_swapchain_for_hwnd_from_legacy(
 			desc, swapchain, false);
-		if (SUCCEEDED(result))
+		if (SUCCEEDED(result)) {
+			if (swapchain != nullptr)
+				track_swapchain(*swapchain);
 			return result;
+		}
 		printf("D3D11: CreateSwapChainForHwnd failed (0x%08lx), "
 			"falling back to the game swap chain\n",
 			(unsigned long)result);
 		swapchain_creation_path = 3;
 		result = create_swapchain_original(desc, swapchain);
 		swapchain_creation_result = result;
+		if (SUCCEEDED(result) && swapchain != nullptr)
+			track_swapchain(*swapchain);
 		return result;
 	}
 	DXGI_SWAP_CHAIN_DESC adjusted = *desc;
@@ -737,6 +881,8 @@ HRESULT __fastcall create_swapchain_flip(
 	swapchain_creation_path = 3;
 	HRESULT result = create_swapchain_original(&adjusted, swapchain);
 	swapchain_creation_result = result;
+	if (SUCCEEDED(result) && swapchain != nullptr)
+		track_swapchain(*swapchain);
 	if (FAILED(result)) {
 		printf("D3D11: legacy FLIP_DISCARD+tearing creation failed "
 			"(0x%08lx), retrying without tearing\n",
@@ -744,12 +890,16 @@ HRESULT __fastcall create_swapchain_flip(
 		d3d11_prepare_flip_discard(&adjusted, false);
 		result = create_swapchain_original(&adjusted, swapchain);
 		swapchain_creation_result = result;
+		if (SUCCEEDED(result) && swapchain != nullptr)
+			track_swapchain(*swapchain);
 		if (FAILED(result)) {
 			printf("D3D11: legacy FLIP_DISCARD creation failed "
 				"(0x%08lx), retrying the game desc\n",
 				(unsigned long)result);
 			result = create_swapchain_original(desc, swapchain);
 			swapchain_creation_result = result;
+			if (SUCCEEDED(result) && swapchain != nullptr)
+				track_swapchain(*swapchain);
 		}
 	}
 	return result;
@@ -1667,26 +1817,29 @@ UINT thprac_external_game_fps() {
 }
 
 double interpolation_present_rate() {
-	if (X64Config::InterpolationFPS != 0)
-		return (double)X64Config::InterpolationFPS;
-	if (Limiter::game_fps <= 0.0)
-		return 0.0;
-
-	if (X64Config::Interpolation == 1) {
-		return (double)Limiter::DisplayRefresh();
-	}
-
-	int multiplier = X64Config::Interpolation;
-	if (multiplier < 0) {
-		const UINT display = Limiter::DisplayRefresh();
-		const UINT logic = (UINT)(Limiter::game_fps + 0.5);
-		if (display == 0 || logic == 0)
+	double rate = 0.0;
+	if (X64Config::InterpolationFPS != 0) {
+		rate = (double)X64Config::InterpolationFPS;
+	} else {
+		if (Limiter::game_fps <= 0.0)
 			return 0.0;
-		multiplier = (int)(display / logic);
+		if (X64Config::Interpolation == 1) {
+			rate = (double)Limiter::DisplayRefresh();
+		} else {
+			int multiplier = X64Config::Interpolation;
+			if (multiplier < 0) {
+				const UINT display = Limiter::DisplayRefresh();
+				const UINT logic = (UINT)(Limiter::game_fps + 0.5);
+				if (display == 0 || logic == 0)
+					return 0.0;
+				multiplier = (int)(display / logic);
+			}
+			if (multiplier < 2)
+				return 0.0;
+			rate = Limiter::game_fps * (double)multiplier;
+		}
 	}
-	if (multiplier < 2)
-		return 0.0;
-	return Limiter::game_fps * (double)multiplier;
+	return rate;
 }
 
 bool interpolation_eligible() {
@@ -1783,7 +1936,7 @@ void write_diagnostic() {
 		"ShowOverlay %d, DebugConsole %d, "
 		"ForceFlipDiscard %d, interpolation mode %d, "
 		"fixed rate %u, BulletsAndLasers %d, PlayerBody %d, "
-		"PlayerShots %d, AllowTearing %d\n",
+		"PlayerShots %d, AllowTearing %d, FullscreenRefreshRate %d\n",
 		Config::GameFPS, Config::ReplaySpeedControl ? 1 : 0,
 		X64Config::ReplaySlowDiv, X64Config::ReplayFastRate,
 		Config::ShowOverlay,
@@ -1793,16 +1946,23 @@ void write_diagnostic() {
 		X64Config::InterpolateBulletsAndLasers ? 1 : 0,
 		X64Config::InterpolatePlayerBody ? 1 : 0,
 		X64Config::InterpolatePlayerShots ? 1 : 0,
-		X64Config::AllowTearing ? 1 : 0);
+		X64Config::AllowTearing ? 1 : 0,
+		(int)Config::FullscreenRefreshRate);
 	fprintf(file,
 		"swap chain: FLIP_DISCARD hook %d, current FLIP_DISCARD %d, "
-		"current tearing %d\n",
+		"windowed %d, current tearing %d\n",
 		flip_discard_hook_installed ? 1 : 0,
 		d3d11_swapchain_is_flip_discard() ? 1 : 0,
+		d3d11_swapchain_is_windowed() ? 1 : 0,
 		d3d11_swapchain_allows_tearing() ? 1 : 0);
 	fprintf(file,
 		"swap chain creation: path %u, last result 0x%08lX\n",
 		swapchain_creation_path, (unsigned long)swapchain_creation_result);
+	d3d11_write_diagnostics(file);
+	const int* screen_region = (const int*)game_address(kScreenRegionRva);
+	fprintf(file, "game screen region: %d,%d - %d,%d\n",
+		screen_region[0], screen_region[1], screen_region[2],
+		screen_region[3]);
 	fprintf(file,
 		"hooks: replay indicator %d, update chain %d, "
 		"transition gate %d, "
@@ -2496,6 +2656,12 @@ void th06nc_install_patches() {
 			printf("TH06NC: legacy DXGI swap-chain call at RVA %p does not match\n",
 				(void*)kFactory1SwapChainCallRva);
 		}
+	}
+
+	if (!d3d11_install_screen_change_hook(
+			game_base + kScreenChangeModeRva)) {
+		printf("TH06NC: screen mode change at RVA 0x%llX does not match\n",
+			(unsigned long long)kScreenChangeModeRva);
 	}
 
 	uint8_t* d3d11_present_call = game_address(kPresentCallRva);

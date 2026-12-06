@@ -229,6 +229,39 @@ std::wstring absolute_path(const wchar_t* path) {
 	return length != 0 && length < _countof(full_path) ? full_path : path;
 }
 
+struct VisibleWindowSearch {
+	DWORD pid;
+	bool found;
+};
+
+BOOL CALLBACK find_visible_window(HWND window, LPARAM parameter) {
+	VisibleWindowSearch* search = (VisibleWindowSearch*)parameter;
+	DWORD pid = 0;
+	GetWindowThreadProcessId(window, &pid);
+	if (pid == search->pid && IsWindowVisible(window) &&
+		GetWindow(window, GW_OWNER) == nullptr) {
+		search->found = true;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+bool process_has_visible_window(DWORD pid) {
+	VisibleWindowSearch search = { pid, false };
+	EnumWindows(find_visible_window, (LPARAM)&search);
+	return search.found;
+}
+
+bool wait_for_process_exit(DWORD pid, DWORD timeout_ms) {
+	HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+		FALSE, pid);
+	if (process == nullptr)
+		return true;
+	const DWORD result = WaitForSingleObject(process, timeout_ms);
+	CloseHandle(process);
+	return result == WAIT_OBJECT_0;
+}
+
 DWORD find_running_game(const wchar_t* path) {
 	const std::wstring wanted = absolute_path(path);
 	HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -257,10 +290,7 @@ DWORD find_running_game(const wchar_t* path) {
 	return found;
 }
 
-int attach_to_game(const wchar_t* path) {
-	const DWORD pid = find_running_game(path);
-	if (pid == 0)
-		return 1;
+int attach_to_process(DWORD pid) {
 	HANDLE process = OpenProcess(
 		PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION |
 			PROCESS_VM_WRITE | PROCESS_VM_READ, FALSE, pid);
@@ -273,6 +303,27 @@ int attach_to_game(const wchar_t* path) {
 		write_console(message.c_str());
 	}
 	return result;
+}
+
+int attach_to_game(const wchar_t* path) {
+	const DWORD pid = find_running_game(path);
+	if (pid == 0)
+		return 1;
+	return attach_to_process(pid);
+}
+
+int start_or_attach(const wchar_t* path, X64Game game) {
+	DWORD pid = find_running_game(path);
+	if (pid != 0 && !process_has_visible_window(pid)) {
+		// A game that is already closing has no visible window. Do not
+		// inject into that process; give D3D11 and DXGI time to unload, then
+		// launch a fresh instance.
+		wait_for_process_exit(pid, 3000);
+		pid = find_running_game(path);
+	}
+	if (pid != 0)
+		return attach_to_process(pid);
+	return run_game_and_inject(path, game);
 }
 
 std::string read_line() {
@@ -316,9 +367,7 @@ int wmain(int argc, wchar_t** argv) {
 	if (games.size() == 1) {
 		if (attach)
 			return attach_to_game(games[0].path.c_str());
-		if (find_running_game(games[0].path.c_str()) != 0)
-			return attach_to_game(games[0].path.c_str());
-		return run_game_and_inject(games[0].path.c_str(), games[0].game);
+		return start_or_attach(games[0].path.c_str(), games[0].game);
 	}
 
 	for (size_t i = 0; i < games.size(); ++i) {
@@ -337,7 +386,7 @@ int wmain(int argc, wchar_t** argv) {
 			selected = games.size();
 		}
 	} while (selected >= games.size());
-	if (attach || find_running_game(games[selected].path.c_str()) != 0)
+	if (attach)
 		return attach_to_game(games[selected].path.c_str());
-	return run_game_and_inject(games[selected].path.c_str(), games[selected].game);
+	return start_or_attach(games[selected].path.c_str(), games[selected].game);
 }

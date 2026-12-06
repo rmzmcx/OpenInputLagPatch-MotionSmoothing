@@ -133,6 +133,7 @@
     <ClCompile Include="x64_config.cpp" />
     <ClCompile Include="x64_games.cpp" />
     <ClCompile Include="games\touhou6nc.cpp" />
+    <ClCompile Include="games\touhou6c.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="common\common.h" />
@@ -161,6 +162,7 @@
     <ClInclude Include="x64_overlay.h" />
     <ClInclude Include="tool_state_x64.h" />
     <ClInclude Include="games\touhou6nc.h" />
+    <ClInclude Include="games\touhou6c.h" />
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="default_ini.rc" />

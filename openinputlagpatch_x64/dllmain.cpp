@@ -30,6 +30,50 @@ CreateWindowExA_t create_window_ex_a_original;
 CreateWindowExW_t create_window_ex_w_original;
 GetProcAddress_t get_proc_address_original;
 
+typedef void(WINAPI* ExitProcess_t)(UINT);
+ExitProcess_t exit_process_original;
+typedef BOOL(WINAPI* FreeLibrary_t)(HMODULE);
+FreeLibrary_t free_library_original;
+
+void WINAPI exit_process_hook(UINT exit_code) {
+	d3d11_begin_shutdown();
+	if (d3d11_modules_loaded()) {
+		X64Imgui::Shutdown();
+		x64_overlay_destroy();
+		d3d11_shutdown();
+	}
+	exit_process_original(exit_code);
+}
+
+void install_exit_process_hook() {
+	exit_process_original = (ExitProcess_t)iat_hook(nullptr,
+		"kernel32.dll", "ExitProcess", (void*)&exit_process_hook);
+	if (exit_process_original == nullptr)
+		printf("OpenInputLagPatch x64: ExitProcess import was not hooked\n");
+}
+
+BOOL WINAPI free_library_hook(HMODULE module) {
+	const HMODULE d3d11 = GetModuleHandleW(L"d3d11.dll");
+	const HMODULE dxgi = GetModuleHandleW(L"dxgi.dll");
+	if (module != nullptr && (module == d3d11 || module == dxgi) &&
+		!d3d11_is_shutting_down()) {
+		d3d11_begin_shutdown();
+		if (d3d11_modules_loaded()) {
+			X64Imgui::Shutdown();
+			x64_overlay_destroy();
+			d3d11_shutdown();
+		}
+	}
+	return free_library_original(module);
+}
+
+void install_free_library_hook() {
+	free_library_original = (FreeLibrary_t)iat_hook(nullptr,
+		"kernel32.dll", "FreeLibrary", (void*)&free_library_hook);
+	if (free_library_original == nullptr)
+		printf("OpenInputLagPatch x64: FreeLibrary import was not hooked\n");
+}
+
 HWND WINAPI create_window_ex_a_hook(
 	DWORD ex_style, LPCSTR class_name, LPCSTR window_name, DWORD style,
 	int x, int y, int width, int height, HWND parent, HMENU menu,
@@ -160,6 +204,10 @@ LONG WINAPI oilp_crash_handler(EXCEPTION_POINTERS* exception_info) {
 
 	const EXCEPTION_RECORD* record = exception_info->ExceptionRecord;
 	fprintf(file, "OpenInputLagPatch x64 fatal exception\n");
+	fprintf(file, "process id: %lu\n", GetCurrentProcessId());
+	fprintf(file, "graphics modules: d3d11 %d, dxgi %d\n",
+		GetModuleHandleW(L"d3d11.dll") != nullptr ? 1 : 0,
+		GetModuleHandleW(L"dxgi.dll") != nullptr ? 1 : 0);
 	fprintf(file, "code: 0x%08lx\n", record->ExceptionCode);
 	fprintf(file, "address: 0x%p\n", record->ExceptionAddress);
 	fprintf(file, "flags: 0x%08lx\n", record->ExceptionFlags);
@@ -218,6 +266,15 @@ LONG WINAPI oilp_crash_handler(EXCEPTION_POINTERS* exception_info) {
 	log_code_bytes(file, record->ExceptionAddress);
 
 	fprintf(file, "modules:\n");
+	fprintf(file,
+		"d3d11 state: tracked swap chain %d, windowed %d, "
+		"FLIP_DISCARD %d, tearing %d, shutting down %d\n",
+		d3d11_swapchain_is_tracked() ? 1 : 0,
+		d3d11_swapchain_is_windowed() ? 1 : 0,
+		d3d11_swapchain_is_flip_discard() ? 1 : 0,
+		d3d11_swapchain_allows_tearing() ? 1 : 0,
+		d3d11_is_shutting_down() ? 1 : 0);
+	d3d11_write_diagnostics(file);
 	HANDLE snapshot = CreateToolhelp32Snapshot(
 		TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
 	if (snapshot != INVALID_HANDLE_VALUE) {
@@ -249,6 +306,8 @@ void create_console() {
 
 void patcher_main() {
 	AddVectoredExceptionHandler(1, oilp_crash_handler);
+	install_exit_process_hook();
+	install_free_library_hook();
 	install_startup_message_hook();
 	if (!Config::Load()) {
 		queue_ui_message(UiMessage_GamePathUnavailable, MB_ICONERROR, true);
@@ -288,10 +347,11 @@ BOOL APIENTRY DllMain(HMODULE, DWORD reason, LPVOID) {
 		patcher_main();
 		break;
 	case DLL_PROCESS_DETACH:
-		if (d3d11_modules_loaded()) {
-			d3d11_shutdown();
+		if (d3d11_modules_loaded() && !d3d11_is_shutting_down()) {
+			d3d11_begin_shutdown();
 			X64Imgui::Shutdown();
 			x64_overlay_destroy();
+			d3d11_shutdown();
 		}
 		break;
 	}

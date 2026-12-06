@@ -681,3 +681,8 @@ void x64_overlay_destroy() {
 		DeleteDC(overlay.memory_dc);
 	overlay = {};
 }
+
+void x64_overlay_release_device() {
+	OverlayLock lock;
+	release_renderer();
+}

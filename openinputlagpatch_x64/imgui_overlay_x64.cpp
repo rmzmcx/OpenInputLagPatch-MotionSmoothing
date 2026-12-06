@@ -1,4 +1,5 @@
 #include <Windows.h>
+#include <d3d11.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
@@ -14,6 +15,7 @@
 #include "imgui/imgui_impl_win32.h"
 #include "imgui_overlay_x64.h"
 #include "ui_text_x64.h"
+#include "x64_games.h"
 #ifdef OILP_UI_TEXT_EDITOR
 #include "ui_text_editor_x64.h"
 #endif
@@ -24,6 +26,9 @@ namespace X64Imgui {
 	static bool open = false;
 	static bool hotkey_down = false;
 	static DWORD hint_until = 0;
+	static ID3D11Device* held_device = nullptr;
+	static ID3D11DeviceContext* held_context = nullptr;
+	static bool backend_suspended = false;
 
 	// Temporary: a trace of what the overlay does, written next to the game's exe.
 	static FILE* trace_file = nullptr;
@@ -121,6 +126,7 @@ namespace X64Imgui {
 		{ "ReplaySlowDiv", "Replay slowdown divisor", "replay 减速除数", "リプレイ減速除数" },
 		{ "BltPrepareTime", "Presentation headroom", "呈现预留时间", "提示の余裕時間" },
 		{ "Sleep", "Wait method", "等待方式", "待機方法" },
+		{ "FullscreenRefreshRate", "Fullscreen refresh rate", "全屏刷新率", "全画面リフレッシュレート" },
 		{ "ShowOverlay", "Performance readout", "显示性能数据", "パフォーマンス表示" },
 		{ "ForceFlipDiscard", "Force flip-discard swap chain", "强制使用 Flip Discard", "Flip Discard を強制" },
 		{ "AllowTearing", "Allow tearing", "允许画面撕裂", "画面のティアリングを許可" },
@@ -158,9 +164,10 @@ namespace X64Imgui {
 		{ "ReplaySlowDiv", "Runs one logic update every N replay frames while the focus action is held. 2 to 32.", "按住低速移动键时，每 N 个 replay 帧才执行一次逻辑更新。范围 2 到 32。", "低速移動キーを押している間、リプレイの N フレームにつき 1 回論理更新します。2 から 32。" },
 		{ "BltPrepareTime", "How much of the frame is left for the present. Tuned with the render time readout (ShowOverlay = 2).", "为呈现预留的时间，配合渲染耗时显示（ShowOverlay = 2）调整。", "描画に残す時間。描画時間表示（ShowOverlay = 2）を見ながら調整します。" },
 		{ "ShowOverlay", "\"Actual interpolated presentation rate\" is only shown when interpolation was enabled when the game started.", "“补帧实际呈现帧率”仅在启动游戏时补帧功能为开启状态时显示", "「補間の実際の提示フレームレート」はゲーム起動時に補間が有効だった場合にのみ表示されます。" },
-		{ "ForceFlipDiscard", "Requests DXGI_SWAP_EFFECT_FLIP_DISCARD when the swap chain is created. Only affects a fresh launch.", "创建交换链时请求 DXGI_SWAP_EFFECT_FLIP_DISCARD，仅在启动游戏前注入时生效。", "スワップチェーン作成時に DXGI_SWAP_EFFECT_FLIP_DISCARD を要求します。起動前の注入時のみ有効です。" },
+		{ "ForceFlipDiscard", "Requests DXGI_SWAP_EFFECT_FLIP_DISCARD whenever the swap chain is created.", "每次创建交换链时请求 DXGI_SWAP_EFFECT_FLIP_DISCARD。", "スワップチェーン作成時に DXGI_SWAP_EFFECT_FLIP_DISCARD を要求します。" },
 		{ "AllowTearing", "Allows unsynchronised presentation while ForceFlipDiscard is enabled.", "在启用 Flip Discard 时允许无同步 Present，可能产生撕裂。", "Flip Discard 有効時に同期なしの Present を許可し、ティアリングが発生する場合があります。" },
 		{ "Sleep", "The high-precision wait spins without pause.\nThe other uses vpatch's own wait mechanism, which uses less CPU but is more likely to drop frames on some machines.", "高精度等待为不间断自旋；\n另一个是使用 vpatch 自身的等待机制，CPU 占用更低，但部分电脑上可能更容易跳帧。", "高精度待機は途切れずにスピンします。\nもう一方は vpatch 自身の待機機構を使うため CPU 負荷は低くなりますが、一部の環境ではフレーム落ちしやすくなります。" },
+		{ "FullscreenRefreshRate", "0 follows the display's current refresh rate, 1 forces 60Hz, 2 picks the highest multiple of 60 the display offers at that resolution. Only affects exclusive fullscreen.", "0 跟随显示器当前刷新率，1 固定 60Hz，2 选择该分辨率下显示器支持的最高 60 倍数。仅影响独占全屏。", "0 はディスプレイの現在のリフレッシュレート、1 は 60Hz 固定、2 はその解像度で選べる 60 の倍数の最大値です。排他的全画面のみに影響します。" },
 		{ "DebugConsole", "Attaches a console window with the patch's own live log output.", "打开一个控制台窗口显示补丁自身的实时日志。", "パッチ自身のリアルタイムログを表示するコンソールを開きます。" },
 	};
 
@@ -181,6 +188,11 @@ namespace X64Imgui {
 	static const char* const kSleepChoices[2][3] = {
 		{ "High-precision wait", "高精度等待", "高精度待機" },
 		{ "vpatch's wait", "vpatch 的等待方式", "vpatch の待機方式" },
+	};
+	static const char* const kRefreshChoices[3][3] = {
+		{ "Display rate", "显示器刷新率", "ディスプレイ" },
+		{ "60hz", "60Hz", "60Hz" },
+		{ "Multiple of 60", "60 的倍数", "60 の倍数" },
 	};
 	static const char* const kOverlayChoices[4][3] = {
 		{ "Off", "不显示", "非表示" },
@@ -238,6 +250,7 @@ namespace X64Imgui {
 
 		RegisterChoices("Interpolation", kInterpolationForms, 5);
 		RegisterChoices("Sleep", kSleepChoices, 2);
+		RegisterChoices("FullscreenRefreshRate", kRefreshChoices, 3);
 		RegisterChoices("ShowOverlay", kOverlayChoices, 4);
 	}
 
@@ -809,7 +822,7 @@ namespace X64Imgui {
 			(int)X64Config::ReplayFastRate);
 		SaveSetting(L"Option", L"ReplaySlowDiv",
 			(int)X64Config::ReplaySlowDiv);
-		th06nc_apply_replay_fast_rate();
+		x64_apply_replay_fast_rate();
 		rate_drafts_dirty = false;
 	}
 
@@ -1253,6 +1266,12 @@ namespace X64Imgui {
 				kSleepChoices, 2))
 				Config::Sleep = (SleepType)sleep;
 		}
+		{
+			int rate = (int)Config::FullscreenRefreshRate;
+			if (OptionChoice("FullscreenRefreshRate", &rate, L"Option",
+				L"FullscreenRefreshRate", kRefreshChoices, 3))
+				Config::FullscreenRefreshRate = (TargetRefreshRate)rate;
+		}
 		OptionBool("DebugConsole", &Config::DebugConsole,
 			L"Option", L"DebugConsole", true);
 	}
@@ -1279,10 +1298,37 @@ namespace X64Imgui {
 	}
 
 	bool Install(void* hwnd, ID3D11Device* device, ID3D11DeviceContext* context) {
-		if (installed)
-			return true;
 		if (!Enabled() || !hwnd || !device || !context)
 			return false;
+		if (installed) {
+			if (!backend_suspended &&
+				held_device == device && held_context == context)
+				return true;
+			// DxLib can recreate the D3D11 device on a fullscreen or
+			// resolution change. Rebuild only the backend objects; the
+			// ImGui context and the Win32 backend stay valid.
+			if (!backend_suspended)
+				ImGui_ImplDX11_Shutdown();
+			if (held_context != nullptr) {
+				held_context->Release();
+				held_context = nullptr;
+			}
+			if (held_device != nullptr) {
+				held_device->Release();
+				held_device = nullptr;
+			}
+			if (!ImGui_ImplDX11_Init(device, context)) {
+				installed = false;
+				backend_suspended = false;
+				return false;
+			}
+			device->AddRef();
+			context->AddRef();
+			held_device = device;
+			held_context = context;
+			backend_suspended = false;
+			return true;
+		}
 		installed = true;
 
 		RegisterTexts();
@@ -1310,6 +1356,14 @@ namespace X64Imgui {
 			ImGui::DestroyContext();
 			return false;
 		}
+		// Keep the device and context alive until the backend has released its
+		// own objects. DxLib destroys its graphics objects before this DLL is
+		// detached, so the pointers it handed over would otherwise be stale.
+		device->AddRef();
+		context->AddRef();
+		held_device = device;
+		held_context = context;
+		backend_suspended = false;
 
 		if (Config::ShowPatchAppliedMessage)
 			hint_until = GetTickCount() + 3000;
@@ -1455,7 +1509,17 @@ namespace X64Imgui {
 		if (!installed)
 			return;
 		installed = false;
-		ImGui_ImplDX11_Shutdown();
+		if (!backend_suspended)
+			ImGui_ImplDX11_Shutdown();
+		backend_suspended = false;
+		if (held_context != nullptr) {
+			held_context->Release();
+			held_context = nullptr;
+		}
+		if (held_device != nullptr) {
+			held_device->Release();
+			held_device = nullptr;
+		}
 		Gui::ImplWin32UnHookWndProc();
 		Gui::ImplWin32Shutdown();
 		ImGui::DestroyContext();
@@ -1464,5 +1528,20 @@ namespace X64Imgui {
 			fclose(trace_file);
 			trace_file = nullptr;
 		}
+	}
+
+	void ReleaseDevice() {
+		if (!installed || backend_suspended)
+			return;
+		ImGui_ImplDX11_Shutdown();
+		if (held_context != nullptr) {
+			held_context->Release();
+			held_context = nullptr;
+		}
+		if (held_device != nullptr) {
+			held_device->Release();
+			held_device = nullptr;
+		}
+		backend_suspended = true;
 	}
 }

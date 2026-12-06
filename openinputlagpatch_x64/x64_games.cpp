@@ -4,10 +4,13 @@
 #include "sha256.h"
 #ifndef OILP_LOADER
 #include "games\touhou6nc.h"
+#include "games\touhou6c.h"
 #endif
 #include "x64_games.h"
 
 namespace {
+X64Game active_game = X64Game::Unknown;
+
 struct X64GameVersion {
 	X64Game game;
 	const char* hash;
@@ -25,6 +28,11 @@ const X64GameVersion versions[] = {
 		"48630a42a2eb6762d0db2a7e0d151203efbe67220fef7d2f9d0d51857928ac82",
 		L"th06nc v1.03b",
 	},
+	{
+		X64Game::Th06c,
+		"581f6c679100eebe2baf33cc786ad8c2d6306b86e0ee1b3cb945692320067ed6",
+		L"th06c",
+	},
 };
 
 X64GameDetection match_game_name(const wchar_t* path) {
@@ -41,6 +49,9 @@ X64GameDetection match_game_name(const wchar_t* path) {
 	if (_wcsicmp(name, L"th06nc v1.03b.exe") == 0 ||
 		_wcsicmp(name, L"th06nc_v1.03b.exe") == 0) {
 		return { X64Game::Th06ncV103b, false };
+	}
+	if (_wcsicmp(name, L"th06c.exe") == 0) {
+		return { X64Game::Th06c, false };
 	}
 	return { X64Game::Unknown, false };
 }
@@ -61,7 +72,9 @@ X64GameDetection detect_current_game() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(nullptr, path, _countof(path)))
 		return { X64Game::Unknown, false };
-	return detect_game_file(path);
+	const X64GameDetection detection = detect_game_file(path);
+	active_game = detection.game;
+	return detection;
 }
 
 const wchar_t* game_name(X64Game game) {
@@ -76,6 +89,7 @@ const wchar_t* game_steam_appid(X64Game game) {
 	switch (game) {
 	case X64Game::Th06ncV103a:
 	case X64Game::Th06ncV103b:
+	case X64Game::Th06c:
 		return L"4659620";
 	default:
 		return nullptr;
@@ -89,6 +103,8 @@ X64GamePatchFunction game_patch_function(X64Game game) {
 		return th06nc_install_patches_103a;
 	case X64Game::Th06ncV103b:
 		return th06nc_install_patches_103b;
+	case X64Game::Th06c:
+		return th06c_install_patches;
 	default:
 		return nullptr;
 	}
@@ -99,8 +115,24 @@ ReplayCallback game_replay_callback(X64Game game) {
 	case X64Game::Th06ncV103a:
 	case X64Game::Th06ncV103b:
 		return th06nc_replay_callback;
+	case X64Game::Th06c:
+		return th06c_replay_callback;
 	default:
 		return nullptr;
+	}
+}
+
+void x64_apply_replay_fast_rate() {
+	switch (active_game) {
+	case X64Game::Th06ncV103a:
+	case X64Game::Th06ncV103b:
+		th06nc_apply_replay_fast_rate();
+		break;
+	case X64Game::Th06c:
+		th06c_apply_replay_fast_rate();
+		break;
+	default:
+		break;
 	}
 }
 #endif

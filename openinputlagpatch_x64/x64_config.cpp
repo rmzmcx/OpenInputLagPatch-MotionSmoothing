@@ -14,6 +14,7 @@ int Config::ReplaySlowFPS = 30;
 UINT Config::BltPrepareTime = 2;
 SleepType Config::Sleep = SleepType::Vpatch;
 int Config::ShowOverlay = 1;
+TargetRefreshRate Config::FullscreenRefreshRate = TargetRefreshRate::Max;
 BOOL Config::DebugConsole = FALSE;
 BOOL Config::UseInGameImguiOverlay = TRUE;
 BOOL Config::ShowPatchAppliedMessage = TRUE;
@@ -122,6 +123,9 @@ void load_config_file(const wchar_t* config_path) {
 		L"Option", L"BltPrepareTime", Config::BltPrepareTime, config_path);
 	Config::Sleep = (SleepType)GetPrivateProfileIntW(
 		L"Option", L"Sleep", (int)Config::Sleep, config_path);
+	Config::FullscreenRefreshRate = (TargetRefreshRate)GetPrivateProfileIntW(
+		L"Option", L"FullscreenRefreshRate",
+		(int)Config::FullscreenRefreshRate, config_path);
 	Config::DebugConsole = GetPrivateProfileIntW(
 		L"Option", L"DebugConsole", Config::DebugConsole, config_path);
 	Config::UseInGameImguiOverlay = GetPrivateProfileIntW(
@@ -203,6 +207,7 @@ void reset_config_defaults() {
 	Config::BltPrepareTime = 2;
 	Config::Sleep = SleepType::Vpatch;
 	Config::ShowOverlay = 1;
+	Config::FullscreenRefreshRate = TargetRefreshRate::Max;
 	Config::DebugConsole = FALSE;
 	Config::UseInGameImguiOverlay = TRUE;
 	Config::ShowPatchAppliedMessage = TRUE;
@@ -310,6 +315,11 @@ bool Config::Load() {
 		Config::ShowOverlay = 0;
 	else if (Config::ShowOverlay > 3)
 		Config::ShowOverlay = 3;
+	if ((int)Config::FullscreenRefreshRate < (int)TargetRefreshRate::Max)
+		Config::FullscreenRefreshRate = TargetRefreshRate::Max;
+	else if ((int)Config::FullscreenRefreshRate >
+		(int)TargetRefreshRate::MultipleOfSixty)
+		Config::FullscreenRefreshRate = TargetRefreshRate::MultipleOfSixty;
 	if (Config::Language < 0 || Config::Language > 2)
 		Config::Language = 0;
 	Config::UseInGameImguiOverlay = Config::UseInGameImguiOverlay != FALSE;

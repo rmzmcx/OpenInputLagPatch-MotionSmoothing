@@ -30,6 +30,7 @@
     <ClCompile Include="x64_config.cpp" />
     <ClCompile Include="x64_games.cpp" />
     <ClCompile Include="games\touhou6nc.cpp"><Filter>Games</Filter></ClCompile>
+    <ClCompile Include="games\touhou6c.cpp"><Filter>Games</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="common\common.h"><Filter>Shared</Filter></ClInclude>
@@ -58,6 +59,7 @@
     <ClInclude Include="x64_games.h" />
     <ClInclude Include="x64_overlay.h" />
     <ClInclude Include="games\touhou6nc.h"><Filter>Games</Filter></ClInclude>
+    <ClInclude Include="games\touhou6c.h"><Filter>Games</Filter></ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="default_ini.rc" />
