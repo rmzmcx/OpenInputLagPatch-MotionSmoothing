@@ -7,6 +7,18 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-09
+
+### Unconfirmed
+
+- **Replay player interpolation now reads recorded input** (`01b3445`)
+
+  Replays in th06, th07, th08, th09/th09.5, th10-th18, th12.5, th14.3 and th20 now take
+  the next input from each game's replay cursor for player-interpolation prediction. If the
+  cursor is unavailable or the replay has ended, the path falls back to the current logic
+  input. Normal play still polls live input. This change has not been confirmed in game;
+  move it to Added after verification.
+
 ## 2026-12-04
 
 ### Fixed

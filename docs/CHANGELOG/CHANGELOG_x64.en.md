@@ -5,6 +5,19 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2026-12-09
+
+### Added
+
+- **x64 replay interpolation for the player body and options** (`13cc303`)
+
+  th06nc and th06c now read the replay input record for the current logic frame and use it to
+  predict player movement instead of relying on the live keyboard state. th06nc uses the recorded
+  input for the player-body prediction; th06c keeps the measured path during normal play,
+  derives the replay body step from the character speed fields, focus state and playfield bounds,
+  and applies the same correction to both options. Fast-forward and replay slowdown still skip
+  this path to avoid mismatched positions when logic frames are skipped.
+
 ## 2026-12-07
 
 ### Added
