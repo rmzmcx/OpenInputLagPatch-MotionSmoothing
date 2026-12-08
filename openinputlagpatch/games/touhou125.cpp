@@ -849,11 +849,34 @@ static void th125_player_measure() {
 static PlayerInterpolation::Step th125_player_predicted_step() {
 	PlayerInterpolation::Step step = { 0.0f, 0.0f };
 	unsigned char* player = (unsigned char*)*th125_player_manager;
-	if (player == nullptr || th125_objects_held() ||
-		(*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1))
+	if (player == nullptr || th125_objects_held())
 		return step;
 
-	const unsigned int fresh_input = ((unsigned short(__cdecl*)())0x004629E0)();
+	unsigned int fresh_input;
+	if (*CReplayManager::InstancePtr != nullptr &&
+		(*CReplayManager::InstancePtr)->mode == 1) {
+		const unsigned char* manager = *(unsigned char* const*)0x004B68CC;
+		const int stage = manager == nullptr ? -1 : *(const int*)(manager + 0x1CA8);
+		const unsigned char* stage_data =
+			manager != nullptr && stage >= 0 && stage < 140
+				? manager + 0x8E8 + stage * 0x24
+				: nullptr;
+		const unsigned char* header = stage_data == nullptr
+			? nullptr
+			: *(const unsigned char* const*)(stage_data + 0x10);
+		const unsigned short* next =
+			stage_data == nullptr || header == nullptr ||
+			*(const int*)(stage_data + 0x14) >= *(const int*)(header + 4)
+				? nullptr
+				: *(const unsigned short* const*)(stage_data + 4);
+		if (next != nullptr) {
+			fresh_input = *next;
+		} else {
+			fresh_input = *(const unsigned short*)0x004D8FB8;
+		}
+	} else {
+		fresh_input = ((unsigned short(__cdecl*)())0x004629E0)();
+	}
 	const PlayerInterpolation::Controls after = {
 		PlayerInterpolation::StandardDirection(fresh_input, 8, 0x10, 0x20, 0x40),
 		(fresh_input & 4) != 0,

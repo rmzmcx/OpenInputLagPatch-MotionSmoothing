@@ -1140,14 +1140,37 @@ static unsigned int th95_fresh_input() {
 		(Poll)0x00419AE0, 0, (void*)0x004BE218);
 }
 
+static bool th95_replay_input(unsigned int* input) {
+    if (*CReplayManager::InstancePtr == nullptr ||
+        (*CReplayManager::InstancePtr)->mode != 1)
+        return false;
+    const unsigned char* manager = *(unsigned char* const*)0x004C4E74;
+    if (manager != nullptr) {
+        const unsigned short* next =
+            *(const unsigned short* const*)(manager + 0x10);
+        if (next != nullptr) {
+            *input = *next;
+            return true;
+        }
+    }
+    *input = *(const unsigned short*)0x004BE244;
+    return true;
+}
+
 static PlayerInterpolation::Step th95_player_predicted_step() {
     PlayerInterpolation::Step step = { 0.0f, 0.0f };
     unsigned char* player = *(unsigned char**)0x004C4E70;
-    if (player == nullptr ||
-        (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1))
+    if (player == nullptr)
         return step;
 
-    const unsigned int fresh_input = th95_fresh_input();
+    unsigned int fresh_input;
+    if (*CReplayManager::InstancePtr != nullptr &&
+        (*CReplayManager::InstancePtr)->mode == 1) {
+        if (!th95_replay_input(&fresh_input))
+            return step;
+    } else {
+        fresh_input = th95_fresh_input();
+    }
     const PlayerInterpolation::Controls after =
         PlayerInterpolation::StandardControls(fresh_input, 1);
 

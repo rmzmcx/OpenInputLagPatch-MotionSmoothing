@@ -1313,12 +1313,32 @@ static unsigned int th6_moved_shot_count;
 // Extra presentations use the current control state and the character's speed table. The measured
 // step is still recorded for diagnostics and attached sprites, but it is no longer the body
 // interpolation path.
+static bool th6_replay_next_input(unsigned int* input) {
+    const unsigned char* manager = *(unsigned char* const*)0x006D3F18;
+    if (manager == nullptr)
+        return false;
+    if (*(const int*)(manager + 0x08) != 1)
+        return false;
+    const unsigned char* records = *(unsigned char* const*)(manager + 0x48);
+    if (records != nullptr && *(const unsigned int*)(records + 8) < 9999999)
+        *input = *(const unsigned short*)(records + 12);
+    else
+        *input = *(const unsigned short*)0x0069D904;
+    return true;
+}
+
 static PlayerInterpolation::Step th6_player_predicted_step() {
     PlayerInterpolation::Step step = { 0.0f, 0.0f };
-    if (CEngine::Instance->state != 2 || CGame::Instance->is_replay)
+    if (CEngine::Instance->state != 2)
         return step;
 
-    const unsigned int fresh_input = get_input();
+    unsigned int fresh_input;
+    if (CGame::Instance->is_replay) {
+        if (!th6_replay_next_input(&fresh_input))
+            return step;
+    } else {
+        fresh_input = get_input();
+    }
     const PlayerInterpolation::Controls after =
         PlayerInterpolation::StandardControls(fresh_input, InputState::Focus);
 

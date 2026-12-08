@@ -709,11 +709,22 @@ static void th13_player_measure() {
 static PlayerInterpolation::Step th13_player_predicted_step() {
 	PlayerInterpolation::Step step = { 0.0f, 0.0f };
 	void* player = *th13_player;
-	if (player == nullptr || th13_bullets_held() ||
-		(*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1))
+	if (player == nullptr || th13_bullets_held())
 		return step;
 
-	const unsigned int fresh_input = ((unsigned short(__cdecl*)())0x00471E20)();
+	unsigned int fresh_input;
+	if (*CReplayManager::InstancePtr != nullptr &&
+		(*CReplayManager::InstancePtr)->mode == 1) {
+		const unsigned char* manager = *(unsigned char* const*)0x004C22C8;
+		if (!PlayerInterpolation::ReplayStageInput(
+			manager, 0x10, 0xC8, 0x28, *(const int*)0x004BE81C, &fresh_input)) {
+			if (manager == nullptr)
+				return step;
+			fresh_input = *(const unsigned short*)0x004E4C08;
+		}
+	} else {
+		fresh_input = ((unsigned short(__cdecl*)())0x00471E20)();
+	}
 	const PlayerInterpolation::Controls after =
 		PlayerInterpolation::StandardControls(fresh_input, InputState::Focus);
 

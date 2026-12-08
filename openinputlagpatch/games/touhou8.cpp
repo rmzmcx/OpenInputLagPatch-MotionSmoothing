@@ -425,13 +425,36 @@ static bool th8_player_pos_known;
 // What the player moved by over the last frame, for the diagnostics
 static float th8_player_step_length;
 
+static bool th8_replay_next_input(unsigned int* input) {
+    const unsigned char* manager = *(unsigned char* const*)0x018B8A28;
+    if (manager == nullptr)
+        return false;
+    if (*(const int*)(manager + 0x10) != 1)
+        return false;
+    const unsigned char* replay_data = *(unsigned char* const*)(manager + 0x08);
+    const bool practice =
+        replay_data != nullptr && *(const unsigned char*)(replay_data + 6) != 0;
+    const unsigned char* record =
+        *(unsigned char* const*)(manager + (practice ? 0x78 : 0x50));
+    if (record != nullptr)
+        *input = *(const unsigned short*)record;
+    else
+        *input = *(const unsigned short*)0x0164D52C;
+    return true;
+}
+
 static PlayerInterpolation::Step th8_player_predicted_step() {
     PlayerInterpolation::Step step = { 0.0f, 0.0f };
-    if (th8_interpolation_frozen() || CEngine::Instance->state != 2 ||
-        ((CGame::Instance->flags >> 3) & 1) != 0)
+    if (th8_interpolation_frozen() || CEngine::Instance->state != 2)
         return step;
 
-    const unsigned int fresh_input = get_input();
+    unsigned int fresh_input;
+    if (((CGame::Instance->flags >> 3) & 1) != 0) {
+        if (!th8_replay_next_input(&fresh_input))
+            return step;
+    } else {
+        fresh_input = get_input();
+    }
     const PlayerInterpolation::Controls after =
         PlayerInterpolation::StandardControls(fresh_input, InputState::Focus);
 

@@ -874,11 +874,22 @@ static unsigned int th18_fresh_input() {
 static PlayerInterpolation::Step th18_player_predicted_step() {
 	PlayerInterpolation::Step step = { 0.0f, 0.0f };
 	void* player = *th18_player;
-	if (player == nullptr || th18_bullets_held() ||
-		(*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1))
+	if (player == nullptr || th18_bullets_held())
 		return step;
 
-	const unsigned int fresh_input = th18_fresh_input();
+	unsigned int fresh_input;
+	if (*CReplayManager::InstancePtr != nullptr &&
+		(*CReplayManager::InstancePtr)->mode == 1) {
+		const unsigned char* manager = *(unsigned char* const*)0x004CF418;
+		if (!PlayerInterpolation::ReplayStageInput(
+			manager, 0x0C, 0xC4, 0x28, *(const int*)0x004CCCDC, &fresh_input)) {
+			if (manager == nullptr)
+				return step;
+			fresh_input = *(const unsigned short*)0x004CA428;
+		}
+	} else {
+		fresh_input = th18_fresh_input();
+	}
 	const PlayerInterpolation::Controls after =
 		PlayerInterpolation::StandardControls(fresh_input, InputState::Focus);
 

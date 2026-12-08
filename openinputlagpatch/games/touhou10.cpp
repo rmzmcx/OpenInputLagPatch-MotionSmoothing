@@ -962,14 +962,32 @@ static void th10_player_measure() {
 // Read the controller without advancing its press/release history, then rebuild the body move from
 // the live controls and speed fields. The speed fields are the integers
 // the player's own update adds to its fixed-point position; the output position is in 1/100 px.
+static bool th10_replay_input(unsigned int* input) {
+	const unsigned char* manager = *(unsigned char* const*)0x00477838;
+	if (PlayerInterpolation::ReplayStageInput(
+		manager, 0x10, 0xA0, 0x24, *(const int*)0x00474C7C, input))
+		return true;
+	if (manager != nullptr && *(const int*)(manager + 0x10) == 1) {
+		*input = *(const unsigned short*)0x00474E5C;
+		return true;
+	}
+	return false;
+}
+
 static PlayerInterpolation::Step th10_player_predicted_step() {
 	PlayerInterpolation::Step step = { 0.0f, 0.0f };
 	void* player = *th10_player;
-	if (player == nullptr || th10_held() ||
-		(*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1))
+	if (player == nullptr || th10_held())
 		return step;
 
-	const unsigned int fresh_input = ((unsigned short(__cdecl*)())0x0044AD30)();
+	unsigned int fresh_input;
+	if (*CReplayManager::InstancePtr != nullptr &&
+		(*CReplayManager::InstancePtr)->mode == 1) {
+		if (!th10_replay_input(&fresh_input))
+			return step;
+	} else {
+		fresh_input = ((unsigned short(__cdecl*)())0x0044AD30)();
+	}
 	const PlayerInterpolation::Controls after =
 		PlayerInterpolation::StandardControls(fresh_input, InputState::Focus);
 

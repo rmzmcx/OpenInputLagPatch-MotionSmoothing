@@ -1031,13 +1031,35 @@ static PlayerInterpolation::Step th20_player_predicted_step(const Th20PlayerMoti
 	PlayerInterpolation::Step step = { 0.0f, 0.0f };
 	const bool replay = *(const int*)rebase(0x005C6128) == replay_state &&
 		*(const DWORD*)rebase(0x005C60FC) != 0;
-	if (motion.player == nullptr || th20_bullets_held() || replay)
+	if (motion.player == nullptr || th20_bullets_held())
 		return step;
 
 	const int index = th20_input_index(motion.player);
 	if (index < 0)
 		return step;
-	const unsigned int fresh_input = th20_fresh_input(index);
+	unsigned int fresh_input;
+	if (replay) {
+		const unsigned char* manager = *(unsigned char* const*)rebase(0x005C60FC);
+		const int stage = manager == nullptr ? -1 : *(const int*)(manager + 0x258);
+		const unsigned char* stage_data =
+			manager != nullptr && stage >= 0 && stage < 8
+				? manager + 0xE8 + stage * 0x2C
+				: nullptr;
+		const unsigned char* header = stage_data == nullptr
+			? nullptr
+			: *(const unsigned char* const*)(stage_data + 0x10);
+		const unsigned short* next =
+			stage_data == nullptr || header == nullptr ||
+			*(const int*)(stage_data + 0x14) >= *(const int*)(header + 8)
+				? nullptr
+				: *(const unsigned short* const*)(stage_data + 4);
+		if (next != nullptr)
+			fresh_input = *next;
+		else
+			fresh_input = th20_current_input(index);
+	} else {
+		fresh_input = th20_fresh_input(index);
+	}
 	const PlayerInterpolation::Controls after =
 		PlayerInterpolation::StandardControls(fresh_input, InputState::Focus);
 

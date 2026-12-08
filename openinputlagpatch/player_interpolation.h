@@ -143,6 +143,28 @@ namespace PlayerInterpolation {
 			step->y = max_y - y;
 	}
 
+	// th10-th18 keep the current replay input cursor in the stage record. The game advances that
+	// cursor after the update, so at an extra presentation it already points at the next frame.
+	inline bool ReplayStageInput(const void* manager, size_t mode_offset, size_t stage_base,
+		size_t stage_stride, int stage, unsigned int* input) {
+		if (manager == nullptr || stage < 1 || stage > 7)
+			return false;
+		const unsigned char* base = (const unsigned char*)manager;
+		if (*(const int*)(base + mode_offset) != 1)
+			return false;
+
+		const unsigned char* stage_data = base + stage_base + stage * stage_stride;
+		const unsigned char* header = *(const unsigned char* const*)(stage_data + 0x10);
+		if (header == nullptr ||
+			*(const int*)(stage_data + 0x14) >= *(const int*)(header + 4))
+			return false;
+		const unsigned short* current = *(const unsigned short* const*)(stage_data + 4);
+		if (current == nullptr)
+			return false;
+		*input = *current;
+		return true;
+	}
+
 	// Some games expose their complete keyboard/controller poller but no side-effect-free getter.
 	// A poll is safe to reuse when its only remaining effects are the input state and the button
 	// history stored beside it: snapshot that block, poll, then put it back before game code sees it.

@@ -261,6 +261,22 @@ static __int16 th9_poll_input(int side) {
     return get_input(side);
 }
 
+static bool th9_replay_input(int side, unsigned int* input) {
+    if (CGame::Instance->replay == nullptr || !CGame::Instance->replay->is_replay)
+        return false;
+    const unsigned char* manager = *(unsigned char* const*)0x004A7E64;
+    if (manager != nullptr && *(const int*)(manager + 0x114) == 1) {
+        const unsigned short* next =
+            *(const unsigned short* const*)(manager + 0x0C + side * 4);
+        if (next != nullptr) {
+            *input = *next;
+            return true;
+        }
+    }
+    *input = *(const unsigned short*)(0x004ACE18 + 0x8E * side);
+    return true;
+}
+
 static PlayerInterpolation::Step th9_predicted_player_step(int side) {
     PlayerInterpolation::Step step = { 0.0f, 0.0f };
     if ((*(unsigned int*)0x004A7EC4 & 4) == 0)
@@ -268,12 +284,16 @@ static PlayerInterpolation::Step th9_predicted_player_step(int side) {
     unsigned char* player = th9_player(side);
     if (player == nullptr || *(unsigned int*)(player + 0xA8) == 0)
         return step;
-    if (CGame::Instance->replay != nullptr && CGame::Instance->replay->is_replay)
-        return step;
 
-    unsigned char* input_state = (unsigned char*)(0x004ACE18 + 0x8E * side);
-    const unsigned int input = PlayerInterpolation::PollWithoutState<0x2C>(
-        th9_poll_input, side, input_state);
+    unsigned int input;
+    if (CGame::Instance->replay != nullptr && CGame::Instance->replay->is_replay) {
+        if (!th9_replay_input(side, &input))
+            return step;
+    } else {
+        unsigned char* input_state = (unsigned char*)(0x004ACE18 + 0x8E * side);
+        input = PlayerInterpolation::PollWithoutState<0x2C>(
+            th9_poll_input, side, input_state);
+    }
     const PlayerInterpolation::Controls controls =
         PlayerInterpolation::StandardControls(input, InputState::Focus);
 
