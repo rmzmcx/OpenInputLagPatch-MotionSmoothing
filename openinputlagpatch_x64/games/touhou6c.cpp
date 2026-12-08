@@ -10,6 +10,7 @@
 #include "imgui_overlay_x64.h"
 #include "limiter.h"
 #include "patch_util.h"
+#include "player_interpolation.h"
 #include "x64_config.h"
 #include "x64_games.h"
 #include "touhou6c.h"
@@ -98,6 +99,12 @@ constexpr uintptr_t kLaserPosition = 0x258;
 constexpr uintptr_t kPlayerRva = 0xBB89F0;
 constexpr uintptr_t kPlayerX = 0x7248;
 constexpr uintptr_t kPlayerY = 0x724C;
+constexpr uintptr_t kPlayerMoveMultiplierX = 0x7228;
+constexpr uintptr_t kPlayerMoveMultiplierY = 0x722C;
+constexpr uintptr_t kPlayerSpeed = 0x7380;
+constexpr uintptr_t kPlayerFocusSpeed = 0x7384;
+constexpr uintptr_t kPlayerDiagonal = 0x7388;
+constexpr uintptr_t kPlayerFocusDiagonal = 0x738C;
 constexpr uintptr_t kPlayerOption0 = 0x73A0;
 constexpr uintptr_t kPlayerOption1 = 0x73AC;
 constexpr uintptr_t kPlayerState = 0x73B8;
@@ -114,6 +121,14 @@ constexpr float kLaserMaxStep = 48.0f;
 constexpr float kLaserMaxAngleStep = 0.7853981634f;
 
 constexpr uintptr_t kInputStateRva = 0x955390;
+constexpr uintptr_t kReplayManagerRva = 0x955380;
+constexpr uintptr_t kReplayNextFrameOffset = 0x30;
+constexpr uint32_t kReplayInputMask = 0x3FF;
+constexpr size_t kReplayRecordSize = 12;
+constexpr uintptr_t kPlayerLeftLevelRva = 0x3EE7F4;
+constexpr uintptr_t kPlayerTopLevelRva = 0x3EE7F8;
+constexpr uintptr_t kPlayerWidthLevelRva = 0x3EE7FC;
+constexpr uintptr_t kPlayerHeightLevelRva = 0x3EE800;
 constexpr uintptr_t kPreviousInputStateRva = 0x955394;
 constexpr uintptr_t kGameModeRva = 0xBC28AC;
 constexpr uintptr_t kAudioStreamRva = 0x3EEA3C;
@@ -493,15 +508,74 @@ void reset_player_measurements() {
 	memset(player_shot_motion, 0, sizeof(player_shot_motion));
 }
 
+// Replay records are 12-byte {frame, input, previous}; the manager's +0x30 field is
+// the next frame to process. Use the record that covers it, not the live keyboard.
+bool replay_next_input(uint32_t* input) {
+	uint8_t* manager =
+		*(uint8_t* const*)(game_base + kReplayManagerRva);
+	if (manager == nullptr)
+		return false;
+	uint32_t* record = *(uint32_t**)manager;
+	if (record == nullptr)
+		return false;
+	const uint32_t frame =
+		*(const uint32_t*)(manager + kReplayNextFrameOffset);
+	while (frame >= record[3])
+		record = (uint32_t*)((uint8_t*)record + kReplayRecordSize);
+	*input = record[1] & kReplayInputMask;
+	return true;
+}
+
+bool replay_predicted_player_step(PlayerInterpolation::Step* step) {
+	uint32_t input;
+	if (!replay_next_input(&input))
+		return false;
+	const PlayerInterpolation::Controls controls =
+		PlayerInterpolation::StandardControls(input, 0x04);
+	const uint8_t* player = (const uint8_t*)(game_base + kPlayerRva);
+	*step = PlayerInterpolation::FromSpeeds(
+		controls.direction, controls.focus,
+		*(const float*)(player + kPlayerSpeed),
+		*(const float*)(player + kPlayerFocusSpeed),
+		*(const float*)(player + kPlayerDiagonal),
+		*(const float*)(player + kPlayerFocusDiagonal));
+	step->x *= *(const float*)(player + kPlayerMoveMultiplierX);
+	step->y *= *(const float*)(player + kPlayerMoveMultiplierY);
+	const float min_x =
+		*(const float*)(game_base + kPlayerLeftLevelRva);
+	const float min_y =
+		*(const float*)(game_base + kPlayerTopLevelRva);
+	const float max_x = min_x +
+		*(const float*)(game_base + kPlayerWidthLevelRva);
+	const float max_y = min_y +
+		*(const float*)(game_base + kPlayerHeightLevelRva);
+	PlayerInterpolation::ClampStep(
+		*(const float*)(player + kPlayerX),
+		*(const float*)(player + kPlayerY),
+		min_x, max_x, min_y, max_y, step);
+	return true;
+}
+
 void advance_player_and_options(float t) {
 	uint8_t* player = (uint8_t*)(game_base + kPlayerRva);
-	*(float*)(player + kPlayerX) += player_step.x * t;
-	*(float*)(player + kPlayerY) += player_step.y * t;
+	PlayerInterpolation::Step predicted = { player_step.x, player_step.y };
+	if (*(const uint8_t*)(game_base + kReplayModeRva) != 0 &&
+		current_frame_updates == 1 && !replay_slow_active) {
+		PlayerInterpolation::Step replay_step;
+		if (replay_predicted_player_step(&replay_step))
+			predicted = replay_step;
+	}
+	const float extra_x = (predicted.x - player_step.x) * t;
+	const float extra_y = (predicted.y - player_step.y) * t;
+	*(float*)(player + kPlayerX) += predicted.x * t;
+	*(float*)(player + kPlayerY) += predicted.y * t;
 	for (unsigned int option = 0; option < 2; ++option) {
 		const uintptr_t offset = option == 0
 			? kPlayerOption0 : kPlayerOption1;
-		*(float*)(player + offset) += option_step[option].x * t;
-		*(float*)(player + offset + 4) += option_step[option].y * t;
+		*(float*)(player + offset) +=
+			option_step[option].x * t + extra_x;
+		*(float*)(player + offset + 4) +=
+			option_step[option].y * t + extra_y;
 	}
 }
 
@@ -1128,10 +1202,8 @@ void run_extra_presentations() {
 			advance_bullets(t);
 			advance_lasers(t);
 		}
-		const bool replay =
-			*(const uint8_t*)(game_base + kReplayModeRva) != 0;
 		if (!replay_slow_active &&
-			X64Config::InterpolatePlayerBody && !replay)
+			X64Config::InterpolatePlayerBody)
 			advance_player_and_options(t);
 		if (!replay_slow_active &&
 			X64Config::InterpolatePlayerShots)

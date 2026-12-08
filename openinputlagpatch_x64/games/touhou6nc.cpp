@@ -57,6 +57,9 @@ uintptr_t kReplayFastLoopBranchRva;
 uintptr_t kReplayFastLoopImmediateRva;
 constexpr uint32_t kInputFocusMask = 0x4;
 constexpr uint32_t kInputShootMask = 0x8000;
+constexpr uint32_t kReplayInputMask = 0x3FF;
+constexpr uintptr_t kReplayNextFrameOffset = 0x30;
+constexpr size_t kReplayRecordSize = 12;
 uintptr_t kThpracShiftHeldRva;
 uintptr_t kThpracFarTriggerHeldRva;
 uintptr_t kFpsLimiterConstantRva;
@@ -1256,13 +1259,28 @@ void measure_player_and_shots() {
 }
 
 bool player_body_prediction_allowed() {
-	const void* replay_controller =
-		*(void* const*)game_address(kReplayControllerRva);
 	return *(const uint32_t*)game_address(kGameModeRva) ==
 			kGameplayMode &&
-		!replay_is_active(replay_controller) &&
 		*(const uint8_t*)game_address(kReplaySpeedBlockedRva) == 0 &&
 		*(const uint8_t*)game_address(kBulletUpdateBlockedRva) == 0;
+}
+
+// Replay records are 12-byte {frame, input, previous}; the manager's +0x30 field is
+// the next frame to process. Use the record that covers it, not the live keyboard.
+bool replay_next_input(uint32_t* input) {
+	uint8_t* manager =
+		*(uint8_t* const*)game_address(kReplayControllerRva);
+	if (manager == nullptr)
+		return false;
+	uint32_t* record = *(uint32_t**)manager;
+	if (record == nullptr)
+		return false;
+	const uint32_t frame =
+		*(const uint32_t*)(manager + kReplayNextFrameOffset);
+	while (frame >= record[3])
+		record = (uint32_t*)((uint8_t*)record + kReplayRecordSize);
+	*input = record[1] & kReplayInputMask;
+	return true;
 }
 
 bool enemy_object_updates_blocked() {
@@ -1275,8 +1293,16 @@ PlayerInterpolation::Step predicted_player_step() {
 	if (!player_body_prediction_allowed())
 		return step;
 
-	const unsigned int input =
-		*(const uint32_t*)game_address(kInputStateRva);
+	const void* replay_controller =
+		*(void* const*)game_address(kReplayControllerRva);
+	uint32_t input;
+	if (replay_is_active(replay_controller)) {
+		if (current_frame_updates != 1 || replay_slow_active ||
+			!replay_next_input(&input))
+			return step;
+	} else {
+		input = *(const uint32_t*)game_address(kInputStateRva);
+	}
 	const PlayerInterpolation::Controls controls =
 		PlayerInterpolation::StandardControls(input, kInputFocusMask);
 	uint8_t* player = game_address(kPlayerStateRva);
