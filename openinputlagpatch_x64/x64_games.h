@@ -17,8 +17,15 @@ struct X64GameDetection {
 	bool hash_matched;
 };
 
+struct X64GameInfo {
+	const char* name;
+	const char* version;
+};
+
 X64GameDetection detect_game_file(const wchar_t* path);
 X64GameDetection detect_current_game();
+X64GameInfo current_game_info();
+bool current_game_is_original();
 const wchar_t* game_name(X64Game game);
 const wchar_t* game_steam_appid(X64Game game);
 #ifndef OILP_LOADER

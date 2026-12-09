@@ -9,8 +9,39 @@
 #include "games_def.h"
 #include "games_name.h"
 
+static const GameInfo game_display_info[] = {
+	{ "custom.exe", "" },
+	{ "TH06", "v1.02h" },
+	{ "TH10", "v1.00a" },
+	{ "TH07", "v1.00b" },
+	{ "TH08", "v1.00d" },
+	{ "TH09", "v1.50a" },
+	{ "TH11", "v1.00a" },
+	{ "TH12", "v1.00b" },
+	{ "TH13", "v1.00c" },
+	{ "TH14", "v1.00b" },
+	{ "TH15", "v1.00b" },
+	{ "TH16", "v1.00a" },
+	{ "TH17", "v1.00b" },
+	{ "TH18", "v1.00a" },
+	{ "TH09.5", "v1.02a" },
+	{ "TH12.5", "v1.00a" },
+	{ "TH12.8", "v1.00a" },
+	{ "TH14.3", "v1.00a" },
+	{ "TH16.5", "v1.00a" },
+	{ "TH18.5", "v1.00a" },
+	{ "TH19", "v1.10c" },
+	{ "TH20", "v1.00c" },
+	{ "TH19", "v1.00a" },
+};
+static_assert(sizeof(game_display_info) / sizeof(game_display_info[0]) ==
+	(size_t)TouhouGame::MaxValue, "Forgot to update game_display_info");
+
+static bool current_game_original;
+
 // Try to detect the current game
 static TouhouGame detect_game_uncached() {
+	current_game_original = false;
 	if (Config::GameOverride != TouhouGame::Unknown) {
 		printf("Game is being overridden to %s, things are probably about to break!\n", game_to_string[(size_t)Config::GameOverride]);
 		return Config::GameOverride;
@@ -46,6 +77,7 @@ static TouhouGame detect_game_uncached() {
 		for (size_t j = 0; j < game_hashes[i].size(); j++) {
 			if (!strcmp(hash_str, game_hashes[i][j])) {
 				printf("Detected game: %s\n", game_to_string[i]);
+				current_game_original = (j == 0);
 				return (TouhouGame)i;
 			}
 		}
@@ -77,6 +109,17 @@ TouhouGame detect_game() {
 
 	result = detect_game_uncached();
 	return result;
+}
+
+GameInfo current_game_info() {
+	const TouhouGame game = detect_game();
+	if (game < TouhouGame::Custom || game >= TouhouGame::MaxValue)
+		return { "Unknown", "" };
+	return game_display_info[(size_t)game];
+}
+
+bool current_game_is_original() {
+	return current_game_original;
 }
 
 // Get the per-game patch function for a specified game

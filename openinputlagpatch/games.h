@@ -41,7 +41,14 @@ typedef void(*GamePatchFunction)();
 // runs through, so it works whether or not the frame interpolation is on.
 typedef void(*DiagDumpFunction)();
 
+struct GameInfo {
+	const char* name;
+	const char* version;
+};
+
 TouhouGame detect_game();
+GameInfo current_game_info();
+bool current_game_is_original();
 
 #ifndef OILP_LOADER
 GamePatchFunction get_patch_function(TouhouGame game);

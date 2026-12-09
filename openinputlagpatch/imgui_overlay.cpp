@@ -5,6 +5,7 @@
 #include <fstream>
 #include <string>
 #include "config.h"
+#include "games.h"
 #include "limiter.h"
 #include "overlay.h"
 #include "imgui/imgui.h"
@@ -274,6 +275,8 @@ namespace OilpImgui {
 		UiText::Register("info.logic", kStrings[0].info_logic, kStrings[1].info_logic, kStrings[2].info_logic);
 		UiText::Register("info.present", kStrings[0].info_present, kStrings[1].info_present, kStrings[2].info_present);
 		UiText::Register("info.shown", kStrings[0].info_shown, kStrings[1].info_shown, kStrings[2].info_shown);
+		UiText::Register("info.original", "原版", "Original", "原版");
+		UiText::Register("info.modified", "修改版", "Modified", "改変版");
 		UiText::Register("info.objects", "当前补帧对象（最近额外帧）", "Current interpolation objects (last extra frame)", "現在の補間対象（最後の追加フレーム）");
 		UiText::Register("info.extras", "额外帧（平均每逻辑帧）", "Extra frames (average per logic frame)", "追加フレーム（論理フレーム平均）");
 		UiText::Register("info.body", "自机本体", "Player body", "自機本体");
@@ -1125,7 +1128,20 @@ namespace OilpImgui {
 		ImGui::Text("%s: %u", label, InterpolationDiag::Count(object));
 	}
 
+	static void DrawGameInfo() {
+		const GameInfo info = current_game_info();
+		const char* state = current_game_is_original() ? T("info.original") : T("info.modified");
+		char text[128] = {};
+		if (info.version[0] != '\0')
+			sprintf_s(text, "%s %s [%s]", info.name, info.version, state);
+		else
+			sprintf_s(text, "%s [%s]", info.name, state);
+		ImGui::TextUnformatted(text);
+		ImGui::Separator();
+	}
+
 	static void DrawInfoTab() {
+		DrawGameInfo();
 		ImGui::Text("%s: %.2f", S().info_logic, Limiter::game_fps);
 		ImGui::Text("%s: %.2f", S().info_present, Limiter::PresentRate());
 		ImGui::Text("%s: %.1f fps", S().info_shown, overlay_present_rate());

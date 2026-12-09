@@ -15,23 +15,33 @@ struct X64GameVersion {
 	X64Game game;
 	const char* hash;
 	const wchar_t* name;
+	const char* display_name;
+	const char* version;
 };
+
+bool active_hash_matched;
 
 const X64GameVersion versions[] = {
 	{
 		X64Game::Th06ncV103a,
 		"07850c8c6e469c0e82c13423e6d0d096a88d693455bdacacbb44c0aa3bcce473",
 		L"th06nc v1.03a",
+		"TH06NC",
+		"v1.03a",
 	},
 	{
 		X64Game::Th06ncV103b,
 		"48630a42a2eb6762d0db2a7e0d151203efbe67220fef7d2f9d0d51857928ac82",
 		L"th06nc v1.03b",
+		"TH06NC",
+		"v1.03b",
 	},
 	{
 		X64Game::Th06c,
 		"581f6c679100eebe2baf33cc786ad8c2d6306b86e0ee1b3cb945692320067ed6",
 		L"th06c",
+		"TH06C",
+		"",
 	},
 };
 
@@ -74,7 +84,20 @@ X64GameDetection detect_current_game() {
 		return { X64Game::Unknown, false };
 	const X64GameDetection detection = detect_game_file(path);
 	active_game = detection.game;
+	active_hash_matched = detection.hash_matched;
 	return detection;
+}
+
+X64GameInfo current_game_info() {
+	for (const X64GameVersion& version : versions) {
+		if (version.game == active_game)
+			return { version.display_name, version.version };
+	}
+	return { "Unknown", "" };
+}
+
+bool current_game_is_original() {
+	return active_hash_matched;
 }
 
 const wchar_t* game_name(X64Game game) {
