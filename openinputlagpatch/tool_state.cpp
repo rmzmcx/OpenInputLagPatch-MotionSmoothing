@@ -11,6 +11,7 @@
 #include <TlHelp32.h>
 #include <stdio.h>
 #include <vector>
+#include "config.h"
 #include "tool_state.h"
 
 namespace {
@@ -147,6 +148,8 @@ namespace {
 
 void ToolState::WatchFrameReady(unsigned char* frame_address, unsigned char* draw_address,
 	unsigned char plain_byte, bool draw_pops_argument) {
+	if (Config::Interpolation == 0 && Config::InterpolationFPS == 0)
+		return;
 	if (search_over && frame_value == nullptr)
 		return;
 	if (!tool_present(frame_address, plain_byte))
@@ -189,6 +192,8 @@ void ToolState::WatchFrameReady(unsigned char* frame_address, unsigned char* dra
 }
 
 void ToolState::WatchFrameDrawn() {
+	if (Config::Interpolation == 0 && Config::InterpolationFPS == 0)
+		return;
 	if (!searching || frame_value != nullptr)
 		return;
 
@@ -210,6 +215,8 @@ void ToolState::WatchFrameDrawn() {
 }
 
 void ToolState::ReadyToDraw() {
+	if (Config::Interpolation == 0 && Config::InterpolationFPS == 0)
+		return;
 	if (frame_value != nullptr)
 		*frame_value = 2;
 }

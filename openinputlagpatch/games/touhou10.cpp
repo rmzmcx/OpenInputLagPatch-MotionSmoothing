@@ -1873,7 +1873,9 @@ void th10_install_patches() {
 			printf("th10 native replay speed branch at 0x42A401 doesn't look like the known one, skipping!\n");
 		}
 	}
-	if (Config::Interpolation || Config::InterpolationFPS) {
+	// The hooks stay installed with interpolation off, so the in-game switch can enable it without
+	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
+	{
 		// Take over the call into the game's own update walk as well, only to count how many times
 		// it ran for a frame (see th10_update_hook); the walk itself runs exactly as it always did
 		BYTE* update_call = (BYTE*)0x0043942F;

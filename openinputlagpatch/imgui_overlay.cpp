@@ -173,7 +173,7 @@ namespace OilpImgui {
 		{ "ShowInterpolationDiagnostics", "Shows the current interpolation object counts in the information tab. Only the information page changes.", "在信息页显示当前补帧对象的数量。只影响信息页的显示。", "情報タブに現在の補間対象の数を表示します。表示のみに影響します。" },
 
 		{ "BetterRenderPipeline", "Indexes the ANM sprites by layer instead of rebuilding or scanning the whole list for every layer. This removes the th16 crashes caused by deleted sprites left in the draw lists and by freeing a parent before its children, and the extra per-layer scans in th17 and later. Takes effect after a restart.", "按图层为 ANM 精灵建立索引，不再每层重建或扫描整条链表。修复 th16 因已删除的精灵残留在绘制链表中、以及父精灵先于子精灵释放而导致的崩溃，并去掉 th17 及以后每层重复扫描全部精灵的开销。重启后生效。", "ANM スプライトをレイヤーごとに索引し、レイヤーごとのリスト再構築や全走査を行いません。th16 で削除済みスプライトが描画リストに残るクラッシュと、親より先に子を解放してしまうクラッシュを解消し、th17 以降のレイヤーごとの全走査もなくします。再起動後に反映されます。" },
-		{ "Interpolation", "The extra frames are extrapolated, so no render latency is added.", "补帧使用外推法，不增加渲染延迟。", "補間は外挿で行うため描画遅延は増えません。" },
+		{ "Interpolation", "The extra frames are extrapolated, so no render latency is added. Changes apply immediately.", "补帧使用外推法，不增加渲染延迟；修改后立即生效。", "補間は外挿で行うため描画遅延は増えません。変更はすぐに反映されます。" },
 		{ "FixBulletPixelSnapping", "Keeps the real subpixel position of bullets instead of rounding it to whole pixels.\nThis changes how the original looks even with the interpolation off.", "保留子弹的真实亚像素位置，不再四舍五入到整像素。\n这是更改了原版的特性，即使不开补帧也会有明显区别。", "弾の実際のサブピクセル位置を保持し、整数ピクセルに丸めません。\n補間を切っていても元の見た目から変わります。" },
 		{ "PlayerBody", "Whether the extra frames extrapolate the player's body.", "补帧时是否外推自机本体。", "補間時に自機本体を外挿するかどうか。" },
 		{ "PlayerShots", "Whether the extra frames extrapolate the player's shots.", "补帧时是否外推自机射击的子弹。", "補間時に自機ショットを外挿するかどうか。" },
@@ -184,7 +184,7 @@ namespace OilpImgui {
 		{ "ReplaySkipFPS", "The frame rate used while a replay is fast-forwarded, held with the shot or dialog-skip key.", "replay 快进时使用的帧率，使用射击键或跳过对话键。", "リプレイ早送り中のフレームレート。ショットキーまたは会話スキップキーで行います。" },
 		{ "ReplaySlowFPS", "The frame rate used while a replay is slowed down, held with the focus key.", "replay 慢放时使用的帧率，使用低速移动按键。", "リプレイスロー再生中のフレームレート。低速移動キーで行います。" },
 		{ "BltPrepareTime", "How much of the frame is left for the present. Tuned with the render time readout (ShowOverlay = 2).", "为呈现预留的时间，配合渲染耗时显示（ShowOverlay = 2）调整。", "描画に残す時間。描画時間表示（ShowOverlay = 2）を見ながら調整します。" },
-		{ "ShowOverlay", "\"Actual interpolated presentation rate\" is only shown when interpolation was enabled when the game started.", "“补帧实际呈现帧率”仅在启动游戏时补帧功能为开启状态时显示", "「補間の実際の提示フレームレート」はゲーム起動時に補間が有効だった場合にのみ表示されます。" },
+		{ "ShowOverlay", "The actual presentation rate is shown while interpolation is on.", "仅在补帧开启时显示实际呈现帧率。", "補間が有効な間だけ実際の提示フレームレートを表示します。" },
 		{ "Sleep", "The high-precision wait spins without pause.\nThe other uses vpatch's own wait mechanism, which uses less CPU but is more likely to drop frames on some machines.", "高精度等待为不间断自旋；\n另一个是使用 vpatch 自身的等待机制，CPU 占用更低，但部分电脑上可能更容易跳帧。", "高精度待機は途切れずにスピンします。\nもう一方は vpatch 自身の待機機構を使うため CPU 負荷は低くなりますが、一部の環境ではフレーム落ちしやすくなります。" },
 		{ "D3D9Ex", "Creates the device as D3D9Ex, which allows the frame queue and GPU priority tweaks under the BitBlt presentation model to cut latency.", "以 D3D9Ex 创建设备，在 BitBlt 显示模型下可调整帧队列与 GPU 优先级以降低延迟。", "D3D9Ex としてデバイスを作成します。BitBlt 表示モデルではフレームキューと GPU 優先度を調整でき、遅延を抑えられます。" },
 		{ "FullscreenRefreshRate", "0 keeps the display's own rate, 1 forces 60hz, 2 picks the highest multiple of 60 the display offers at that resolution.", "显示器刷新率保持原样；60Hz 强制 60；60 的倍数取该分辨率下支持的最高 60 倍数。", "0 はディスプレイの設定のまま。1 は 60Hz 固定。2 はその解像度で選べる 60 の倍数の最大値。" },
@@ -267,10 +267,6 @@ namespace OilpImgui {
 		UiText::Register("keys.diag", kStrings[0].diag_key, kStrings[1].diag_key, kStrings[2].diag_key);
 		UiText::Register("keys.language", kStrings[0].language, kStrings[1].language, kStrings[2].language);
 		UiText::Register("keys.restart", kStrings[0].restart, kStrings[1].restart, kStrings[2].restart);
-		UiText::Register("keys.interpolation_restart",
-			"当启动游戏时没有启用时需重启后生效",
-			"Restart required if it was off when the game started",
-			"ゲーム起動時に無効だった場合は再起動後に反映");
 		UiText::Register("hint.startup", kStrings[0].hint, kStrings[1].hint, kStrings[2].hint);
 		UiText::Register("keys.capture_hint", kStrings[0].capture_hint, kStrings[1].capture_hint, kStrings[2].capture_hint);
 		UiText::Register("keys.key_help", kStrings[0].key_help, kStrings[1].key_help, kStrings[2].key_help);
@@ -1184,7 +1180,7 @@ namespace OilpImgui {
 
 		ImGui::TextDisabled("[Imgui]");
 		OptionBool("UseInGameImguiOverlay", &Config::UseInGameImguiOverlay, L"Imgui", L"UseInGameImguiOverlay", true);
-		OptionBool("ShowPatchAppliedMessage", &Config::ShowPatchAppliedMessage, L"Imgui", L"ShowPatchAppliedMessage", false);
+		OptionBool("ShowPatchAppliedMessage", &Config::ShowPatchAppliedMessage, L"Imgui", L"ShowPatchAppliedMessage", true);
 
 		ImGui::TextDisabled("[Rendering]");
 		OptionBool("BetterRenderPipeline", &Config::BetterRenderPipeline, L"Rendering", L"BetterRenderPipeline", true);
@@ -1202,7 +1198,6 @@ namespace OilpImgui {
 
 			ImGui::TextUnformatted(OptionDisplayName("Interpolation"));
 			ImGui::SameLine();
-			ImGui::TextDisabled("(%s)", T("keys.interpolation_restart"));
 			HelpMarker("Interpolation");
 			const int column = Config::Language == 0 ? 1 : Config::Language == 1 ? 0 : 2;
 			for (int i = 0; i < 5; ++i) {
@@ -1286,7 +1281,7 @@ namespace OilpImgui {
 			FrameRateSetting("GameFPS", &draft_game_fps, 15, 8, 6000, false, &free_game_fps);
 			ImGui::EndTable();
 		}
-		OptionBool("ReplaySpeedControl", &Config::ReplaySpeedControl, L"Option", L"ReplaySpeedControl", false);
+		OptionBool("ReplaySpeedControl", &Config::ReplaySpeedControl, L"Option", L"ReplaySpeedControl", true);
 		if (ImGui::BeginTable("##replay_rates", 2, ImGuiTableFlags_SizingFixedFit)) {
 			ImGui::TableSetupColumn("##replay_rate_labels", ImGuiTableColumnFlags_WidthFixed, rate_label_width);
 			ImGui::TableSetupColumn("##replay_rate_values", ImGuiTableColumnFlags_WidthStretch);
@@ -1310,7 +1305,7 @@ namespace OilpImgui {
 		OptionBool("D3D9Ex", &Config::D3D9Ex, L"Option", L"D3D9Ex", true);
 		{
 			int rate = (int)Config::FullscreenRefreshRate;
-			if (OptionChoice("FullscreenRefreshRate", &rate, L"Option", L"FullscreenRefreshRate", kRefreshChoices, 3))
+			if (OptionChoice("FullscreenRefreshRate", &rate, L"Option", L"FullscreenRefreshRate", kRefreshChoices, 3, true))
 				Config::FullscreenRefreshRate = (TargetRefreshRate)rate;
 		}
 		OptionBool("ForceRatio_4_3", &Config::ForceRatio43, L"Option", L"ForceRatio_4_3", false);
@@ -1325,9 +1320,9 @@ namespace OilpImgui {
 		OptionBool("FixTH10ReplayResave", &Config::FixTH10ReplayResave, L"Option", L"FixTH10ReplayResave", true);
 		OptionBool("FixTH12ScoreDisplay", &Config::FixTH12ScoreDisplay, L"Option", L"FixTH12ScoreDisplay", true);
 		OptionBool("FixPracModeReplayCrash", &Config::FixPracModeReplayCrash, L"Option", L"FixPracModeReplayCrash", true);
-		OptionBool("FixInputGlitching", &Config::FixInputGlitching, L"Option", L"FixInputGlitching", false);
-		OptionBool("CalcFPS", &Config::CalcFPS, L"Option", L"CalcFPS", false);
-		OptionBool("AlwaysBlt", &Config::AlwaysBlt, L"Option", L"AlwaysBlt", false);
+		OptionBool("FixInputGlitching", &Config::FixInputGlitching, L"Option", L"FixInputGlitching", true);
+		OptionBool("CalcFPS", &Config::CalcFPS, L"Option", L"CalcFPS", true);
+		OptionBool("AlwaysBlt", &Config::AlwaysBlt, L"Option", L"AlwaysBlt", true);
 		OptionInt("GameOverride", (int*)&Config::GameOverride, L"Option", L"GameOverride", 1, 1, true,
 			0x7FFFFFFF, -1);
 

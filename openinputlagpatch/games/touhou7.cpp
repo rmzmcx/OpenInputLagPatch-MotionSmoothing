@@ -801,8 +801,10 @@ void th7_install_patches() {
     }
     if (Config::FixBulletPixelSnapping)
         th7_install_bullet_pixel_snapping();
-    if (Config::Interpolation != 0 || Config::InterpolationFPS != 0)
-        th7_install_interpolation();
+    // Keep the interpolation hooks installed so the in-game switch can turn it on without a
+    // restart. The hook only adds extra presentations while Limiter::PresentRate() is above zero
+    // (see th7_present_hook).
+    th7_install_interpolation();
 }
 
 // ---------------------------------------------------------------------------

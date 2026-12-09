@@ -84,8 +84,6 @@ double Limiter::PresentRate() {
 unsigned int Limiter::ExtraPresentations(double rate, LARGE_INTEGER& spacing) {
 	InterpolationDiag::BeginFrame();
 	spacing.QuadPart = 0;
-	if (rate <= 0.0 || game_fps <= 0.0)
-		return 0;
 
 	// The game's own presentation is one of the frame's presentations, and the fraction is carried
 	// over to the next frame so a rate that isn't a multiple of the game's frame rate still
@@ -102,6 +100,14 @@ unsigned int Limiter::ExtraPresentations(double rate, LARGE_INTEGER& spacing) {
 		presentations_owed = 0.0;
 		last_rate = rate;
 		last_game_fps = game_fps;
+	}
+
+	// The interpolation can be switched off and on while the game is running. A presentation rate
+	// of zero ends the carry here, so a fraction left over from the old rate cannot add an extra
+	// presentation after it is switched back on.
+	if (rate <= 0.0 || game_fps <= 0.0) {
+		presentations_owed = 0.0;
+		return 0;
 	}
 
 	// At or below one presentation per logic frame there is no extra presentation to carry. The

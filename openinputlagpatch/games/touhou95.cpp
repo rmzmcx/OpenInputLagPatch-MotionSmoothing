@@ -1570,9 +1570,9 @@ int __fastcall th95_window_update_hook(void* self) {
     // them until the first window update, after the game's globals and D3D device exist.
     if (!th95_interpolation_install_attempted) {
         th95_interpolation_install_attempted = true;
-        if (Config::Interpolation != 0 || Config::InterpolationFPS != 0) {
-            th95_install_interpolation();
-        }
+        // Always install here; the present hook adds extra presentations only while the in-game
+        // settings ask for them, so the switch works without restarting.
+        th95_install_interpolation();
     }
 
     Limiter::Tick();

@@ -773,8 +773,10 @@ void th6_install_patches() {
         }
     }
     th6_install_present_hook();
-    if (Config::Interpolation != 0 || Config::InterpolationFPS != 0)
-        th6_install_interpolation();
+    // The interpolation hooks stay installed whether the setting is on at startup or not, so the
+    // in-game switch can turn the extra presentations on without restarting. The hook itself only
+    // adds them while Limiter::PresentRate() is above zero (see th6_present_hook).
+    th6_install_interpolation();
 }
 
 FPSTarget th6_replay_callback() {

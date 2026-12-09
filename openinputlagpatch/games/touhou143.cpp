@@ -1365,7 +1365,9 @@ void th143_install_patches() {
 		BYTE patch[] = { 0xEB, 0x1A };
 		patch_bytes(0x00455462, patch, sizeof(patch));
 	}
-	if (Config::Interpolation || Config::InterpolationFPS) {
+	// The hooks stay installed with interpolation off, so the in-game switch can enable it without
+	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
+	{
 		static const DWORD render_calls[] = {
 			0x0046ED1D, 0x0046F12D, 0x0046F2CC
 		};

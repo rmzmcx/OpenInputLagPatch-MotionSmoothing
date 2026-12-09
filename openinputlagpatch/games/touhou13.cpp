@@ -1247,7 +1247,9 @@ void th13_install_patches() {
 		BYTE patch[] = { 0xEB, 0x1D };
 		patch_bytes(0x00448E6F, patch, sizeof(patch));
 	}
-	if (Config::Interpolation || Config::InterpolationFPS) {
+	// The hooks stay installed with interpolation off, so the in-game switch can enable it without
+	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
+	{
 		// Take over the object render, only to remember the viewport the scene is drawn with (see
 		// th13_render_hook); the render itself runs exactly the way it always did
 		static const DWORD render_calls[] = { 0x0045CFFF, 0x0045D452, 0x0045D637 };

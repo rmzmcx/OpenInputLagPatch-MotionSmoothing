@@ -2059,6 +2059,7 @@ static HRESULT th19_present_hook() {
 	IDirect3DDevice9* device = th19_device();
 	if (device == nullptr)
 		return E_FAIL;
+	const bool interpolating = Config::Interpolation != 0 || Config::InterpolationFPS != 0;
 
 	static bool freq_queried = false;
 	if (!freq_queried) {
@@ -2096,11 +2097,13 @@ static HRESULT th19_present_hook() {
 	// Where the players, their own shots and both sides' lasers are, and how far they moved - once
 	// per game frame, where the game's own work for it has finished (see th19_player_measure,
 	// th19_shots_measure and th19_lasers_measure)
-	th19_player_measure();
-	th19_player_predict();
-	th19_options_measure();
-	th19_shots_measure();
-	th19_lasers_measure();
+	if (interpolating) {
+		th19_player_measure();
+		th19_player_predict();
+		th19_options_measure();
+		th19_shots_measure();
+		th19_lasers_measure();
+	}
 
 	// Where the game's own part of this frame started, so the extras can tell whether they still
 	// fit before the next frame is due. The limiter's own FrameWork() can't be used here: th19 is
@@ -2109,6 +2112,11 @@ static HRESULT th19_present_hook() {
 	LARGE_INTEGER frame_start = Limiter::FrameStart();
 	LARGE_INTEGER game_work;
 	game_work.QuadPart = base.QuadPart - frame_start.QuadPart;
+
+	// With interpolation off there is no extra render pass to mark the layer index dirty. Do it
+	// here at the end of the frame, the way the old present-polling path did.
+	if (!interpolating && Config::BetterRenderPipeline)
+		th19_anm_mark_layers_dirty();
 
 	// The game's own presentation of this frame, through the device it drew with, so that the
 	// hooks the user's tools have on it still see it
@@ -2178,25 +2186,27 @@ static HRESULT th19_present_hook() {
 		}
 	}
 
-	// What the frame's presentations left the text list at. The game's own pass is what it is
-	// supposed to end at (see th19_text_record_count above), so a bigger number than that is the
-	// extra presentations having appended on top of the game's records instead of in their place,
-	// which is the text being drawn twice
-	th19_text_records_end = th19_text_count();
+	if (interpolating) {
+		// What the frame's presentations left the text list at. The game's own pass is what it is
+		// supposed to end at (see th19_text_record_count above), so a bigger number than that is the
+		// extra presentations having appended on top of the game's records instead of in their place,
+		// which is the text being drawn twice
+		th19_text_records_end = th19_text_count();
 
-	// The extra presentations have put the player's position back by now, and this says whether
-	// they really did (see th19_player_check_restored)
-	th19_player_check_restored();
+		// The extra presentations have put the player's position back by now, and this says whether
+		// they really did (see th19_player_check_restored)
+		th19_player_check_restored();
 
-	// The objects measured above are what the next extra presentation would move. Report them
-	// again after the presentation loop so a frame whose extras were all dropped for lack of time
-	// does not briefly show zero, while a menu with no player still reports zero.
-	InterpolationDiag::Report(
-		Config::InterpolatePlayerBody ? th19_players_live : 0u,
-		Config::InterpolatePlayerBody ? th19_options_live : 0u,
-		Config::InterpolatePlayerShots ? th19_shots_in_play : 0u,
-		Config::InterpolateBulletsAndLasers && th19_players_live != 0 ? th19_bullets_moved : 0u,
-		Config::InterpolateBulletsAndLasers && th19_players_live != 0 ? th19_lasers_projected : 0u);
+		// The objects measured above are what the next extra presentation would move. Report them
+		// again after the presentation loop so a frame whose extras were all dropped for lack of time
+		// does not briefly show zero, while a menu with no player still reports zero.
+		InterpolationDiag::Report(
+			Config::InterpolatePlayerBody ? th19_players_live : 0u,
+			Config::InterpolatePlayerBody ? th19_options_live : 0u,
+			Config::InterpolatePlayerShots ? th19_shots_in_play : 0u,
+			Config::InterpolateBulletsAndLasers && th19_players_live != 0 ? th19_bullets_moved : 0u,
+			Config::InterpolateBulletsAndLasers && th19_players_live != 0 ? th19_lasers_projected : 0u);
+	}
 
 	// Record the frame for the diagnostics
 	{
@@ -2210,21 +2220,6 @@ static HRESULT th19_present_hook() {
 
 	// U dumps the diagnostics
 	return result;
-}
-
-// Presents the frame the game just drew, and refreshes the frame rate target, for when the
-// interpolation is off. th19 only reaches Limiter::TickUntil() while its clock still says the next
-// frame is ahead of it, so a game that has been pushed to a rate it can't keep up with never looks
-// at the target again and stays at that rate after it is lowered - a present is reached once per
-// frame whatever the pacing does. Nothing of the interpolation runs here.
-static HRESULT th19_present_poll_hook() {
-	// The layer index is rebuilt from the lists before the first layer of a frame. With the
-	// interpolation off there is no render hook to mark it dirty, so the present at the end of the
-	// frame does it for the next one.
-	if (Config::BetterRenderPipeline)
-		th19_anm_mark_layers_dirty();
-	Limiter::PollTargetFPS();
-	return d3d9_present_frame(th19_device());
 }
 
 // The present the game sets up at each present call site: the device load, the arguments and the
@@ -2362,14 +2357,6 @@ static void th19_install_bullet_pixel_snapping() {
 	printf("th19 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
-// The target has to be refreshed from every rendered frame even with the interpolation off (see
-// th19_present_poll_hook). The game presents once per frame, so its presents are where that
-// happens.
-static void th19_install_present_polling() {
-	unsigned int present_patched = th19_take_over_presents((DWORD)&th19_present_poll_hook);
-	printf("Frame rate polling: %u present call(s) taken over\n", present_patched);
-}
-
 void th19_install_patches() {
 	th19_force_fast_input_method_v110c();
 	th19_install_config_persistence_v110c();
@@ -2408,7 +2395,9 @@ void th19_install_patches() {
 	}
 	if (Config::BetterRenderPipeline)
 		th19_install_anm_layer_index();
-	if (Config::Interpolation || Config::InterpolationFPS) {
+	// The interpolation hooks stay installed with interpolation off, so the in-game switch can
+	// enable it without a restart. th19_present_hook keeps polling the target frame rate as well.
+	{
 		// Take over the object render, only to remember what the scene is drawn with (see
 		// th19_render_hook); the render itself runs exactly the way it always did
 		static const DWORD render_calls[] = { 0x004B5E32, 0x004B6189, 0x004B65E5, 0x004B76EB };
@@ -2449,8 +2438,6 @@ void th19_install_patches() {
 		// rather than at the bottom right corner of the window where it would sit on top of the
 		// frame rate and slowdown readout thprac draws there (see overlay.h)
 		overlay_set_present_rate_follow_text(true);
-	} else {
-		th19_install_present_polling();
 	}
 	if (Config::FixBulletPixelSnapping)
 		th19_install_bullet_pixel_snapping();

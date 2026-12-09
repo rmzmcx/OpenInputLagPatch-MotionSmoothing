@@ -114,9 +114,7 @@ static void patch_frame_wait(DWORD address) {
 // Takes over the game's render block and its presents (defined below, after the comment that
 // explains what they are)
 static void th20_install_interpolation();
-static void th20_install_present_polling();
 static void th20_install_anm_layer_index();
-static void th20_install_anm_render_hook();
 
 // The game has its own replay speed control in ReplayInf::Update: while a replay is playing it
 // reads the skip/shoot bits and, every eighth frame, returns 6 to speed playback up. OilP's
@@ -264,14 +262,9 @@ void th20_install_patches() {
 		th20_disable_native_replay_speed();
 	if (Config::BetterRenderPipeline)
 		th20_install_anm_layer_index();
-	if (Config::Interpolation || Config::InterpolationFPS) {
-		th20_install_interpolation();
-	} else {
-		if (Config::BetterRenderPipeline)
-			th20_install_anm_render_hook();
-		if (Config::ReplaySpeedControl)
-			th20_install_present_polling();
-	}
+	// The interpolation hooks stay installed with interpolation off, so the in-game switch can
+	// enable it without a restart.
+	th20_install_interpolation();
 }
 
 // The game runs replay playback as its own app state, which is what this checks before it lets
@@ -2026,13 +2019,16 @@ static HRESULT th20_present_hook() {
 	IDirect3DDevice9* device = th20_device();
 	if (device == nullptr)
 		return E_FAIL;
+	const bool interpolating = Config::Interpolation != 0 || Config::InterpolationFPS != 0;
 
 	// Where the player is and how far it moved - once per game frame, where the game's own work for
 	// it has finished (see th20_player_measure)
-	th20_player_measure();
-	th20_shots_measure();
-	th20_options_measure();
-	th20_lasers_measure();
+	if (interpolating) {
+		th20_player_measure();
+		th20_shots_measure();
+		th20_options_measure();
+		th20_lasers_measure();
+	}
 
 	static bool freq_queried = false;
 	if (!freq_queried) {
@@ -2071,6 +2067,11 @@ static HRESULT th20_present_hook() {
 	LARGE_INTEGER frame_start = Limiter::FrameStart();
 	LARGE_INTEGER game_work;
 	game_work.QuadPart = base.QuadPart - frame_start.QuadPart;
+
+	// With interpolation off there is no extra render pass to mark the layer index dirty. Do it
+	// here at the end of the frame, the way the old present-polling path did.
+	if (!interpolating && Config::BetterRenderPipeline)
+		th20_anm_mark_layers_dirty();
 
 	// The game's own presentation of this frame, through the device it drew with, so that the
 	// hooks the user's tools have on it still see it
@@ -2140,19 +2141,21 @@ static HRESULT th20_present_hook() {
 		}
 	}
 
-	// What the frame's presentations left the text list at (see the menus' text above)
-	th20_text_records_end_check();
+	if (interpolating) {
+		// What the frame's presentations left the text list at (see the menus' text above)
+		th20_text_records_end_check();
 
-	// The objects measured above are what the next extra presentation would move. Report them
-	// again after the presentation loop so a frame whose extras were all dropped for lack of time
-	// does not briefly show zero, while a menu with no player still reports zero.
-	const bool gameplay = th20_player() != nullptr;
-	InterpolationDiag::Report(
-		Config::InterpolatePlayerBody && gameplay && th20_player_motion.tracked ? 1u : 0u,
-		Config::InterpolatePlayerBody && gameplay ? th20_options_live : 0u,
-		Config::InterpolatePlayerShots && gameplay ? th20_shots_in_play : 0u,
-		Config::InterpolateBulletsAndLasers && gameplay ? th20_bullets_moved : 0u,
-		Config::InterpolateBulletsAndLasers && gameplay ? th20_lasers_projected : 0u);
+		// The objects measured above are what the next extra presentation would move. Report them
+		// again after the presentation loop so a frame whose extras were all dropped for lack of time
+		// does not briefly show zero, while a menu with no player still reports zero.
+		const bool gameplay = th20_player() != nullptr;
+		InterpolationDiag::Report(
+			Config::InterpolatePlayerBody && gameplay && th20_player_motion.tracked ? 1u : 0u,
+			Config::InterpolatePlayerBody && gameplay ? th20_options_live : 0u,
+			Config::InterpolatePlayerShots && gameplay ? th20_shots_in_play : 0u,
+			Config::InterpolateBulletsAndLasers && gameplay ? th20_bullets_moved : 0u,
+			Config::InterpolateBulletsAndLasers && gameplay ? th20_lasers_projected : 0u);
+	}
 
 	// Record the frame for the diagnostics
 	{
@@ -2166,19 +2169,6 @@ static HRESULT th20_present_hook() {
 
 	// U dumps the diagnostics
 	return result;
-}
-
-// The replay target has to be refreshed from a presentation even when frame interpolation is
-// off. At a high replay fast-forward rate the game's clock can stay behind its own update path,
-// so TickUntil() is not reached and the shoot key release would otherwise remain unnoticed.
-// This hook keeps the game's present path intact; it only adds the target poll before Present.
-static HRESULT th20_present_poll_hook() {
-	Limiter::PollTargetFPS();
-
-	IDirect3DDevice9* device = th20_device();
-	if (device == nullptr)
-		return E_FAIL;
-	return d3d9_present_frame(device);
 }
 
 // The present the game sets up at each present call site: the renderer load, the device it returns,
@@ -2282,15 +2272,6 @@ static void th20_install_anm_layer_index() {
 	printf("Better render pipeline: %u of 2 th20 layer selection walk(s) taken over\n", patched);
 }
 
-// With interpolation off, the render block still needs a point where the layer index is rebuilt
-// for the frame's draw walk. This hook only marks the index dirty and runs the original walk.
-static void th20_install_anm_render_hook() {
-	th20_render_patched = th20_patch_render_calls((void*)th20_anm_render_hook);
-	th20_anm_index_reuse = th20_render_patched == th20_render_sites;
-	printf("Better render pipeline: %u of %u th20 render call(s) mark the layer index dirty\n",
-		th20_render_patched, th20_render_sites);
-}
-
 // Takes over the object render (only to watch what the scene is drawn with and where the tool's
 // frame is) and the three presents
 static void th20_install_interpolation() {
@@ -2341,17 +2322,4 @@ static void th20_install_interpolation() {
 	// than at the bottom right corner of the window where it would sit on top of the frame rate and
 	// slowdown readout thprac draws there (see overlay.h)
 	overlay_set_present_rate_follow_text(true);
-}
-
-// When interpolation is off, the game still presents once per frame. Taking those presents over
-// lets a release of the replay fast-forward key be noticed even when the game's own wait never
-// reaches TickUntil(). Nothing from the interpolation path is installed here.
-static void th20_install_present_polling() {
-	unsigned int present_patched = 0;
-	for (DWORD address : th20_present_call_sites) {
-		if (th20_hook_present(address, (DWORD)&th20_present_poll_hook))
-			++present_patched;
-	}
-	printf("Replay speed control: %u present call(s) taken over for target polling\n",
-		present_patched);
 }

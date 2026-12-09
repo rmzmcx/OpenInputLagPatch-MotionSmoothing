@@ -1233,8 +1233,8 @@ void th9_install_patches() {
     }
     if (Config::CalcFPS)
         th9_install_fps_measurement();
-    if (Config::Interpolation != 0 || Config::InterpolationFPS != 0)
-        th9_install_interpolation();
+    // Always install: the in-game switch can enable interpolation without a restart.
+    th9_install_interpolation();
 }
 
 void th9_diag_dump() {

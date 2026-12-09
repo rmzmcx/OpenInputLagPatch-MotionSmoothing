@@ -1531,7 +1531,9 @@ void th18_install_patches() {
 	}
 	if (Config::BetterRenderPipeline)
 		th18_install_anm_layer_index();
-	if (Config::Interpolation || Config::InterpolationFPS) {
+	// The hooks stay installed with interpolation off, so the in-game switch can enable it without
+	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
+	{
 		// Take over the object render, only to remember the viewport, the transforms and the two
 		// queue floats the scene is drawn with (see th18_render_hook); the render itself runs
 		// exactly the way it always did

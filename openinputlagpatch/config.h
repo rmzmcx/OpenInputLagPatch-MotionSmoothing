@@ -118,7 +118,8 @@ public:
 	//   N   = present N times per game frame
 	//   *R  = present at R frames per second no matter what the game's frame rate is (e.g. *144)
 	// Interpolation holds the first four forms and InterpolationFPS holds the last one, so
-	// InterpolationFPS takes priority when it is set.
+	// InterpolationFPS takes priority when it is set. The per-game hooks stay installed while this
+	// is zero, so the in-game settings can switch it on without restarting the game.
 	static int Interpolation;
 	static UINT InterpolationFPS;
 

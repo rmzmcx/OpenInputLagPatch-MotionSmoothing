@@ -2254,7 +2254,9 @@ void th125_install_patches() {
 		BYTE patch[] = { 0xEB };
 		patch_bytes(0x0043C86C, patch, sizeof(patch));
 	}
-	if (Config::Interpolation || Config::InterpolationFPS) {
+	// The hooks stay installed with interpolation off, so the in-game switch can enable it without
+	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
+	{
 		BYTE* remove_call = (BYTE*)0x00461A7C;
 		if (remove_call[0] == 0xE8 &&
 			(DWORD)0x00461A7C + 5 + *(DWORD*)(remove_call + 1) == 0x00461C40) {

@@ -1582,7 +1582,9 @@ void th16_install_patches() {
 		patch_bytes(0x00448E62, patch, sizeof(patch));
 	}
 	th16_install_better_render_pipeline();
-	if (Config::Interpolation || Config::InterpolationFPS) {
+	// The hooks stay installed with interpolation off, so the in-game switch can enable it without
+	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
+	{
 		// Take over the object render, only to remember the viewport the scene is drawn with (see
 		// th16_render_hook); the render itself runs exactly the way it always did
 		static const DWORD render_calls[] = { 0x0045A99C, 0x0045AD9C, 0x0045AF28 };

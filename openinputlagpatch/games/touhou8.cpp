@@ -146,8 +146,9 @@ void th8_install_patches() {
             patch_jmp(0x00452D52, th8_input_flag_setter);
         }
     }
-    if (Config::Interpolation != 0 || Config::InterpolationFPS != 0)
-        th8_install_interpolation();
+    // Installed even while interpolation is off: the in-game switch must be able to turn the extra
+    // presentations on without a restart. The present hook checks Limiter::PresentRate() first.
+    th8_install_interpolation();
     if (Config::CalcFPS)
         th8_install_fps_measurement();
     if (Config::FixBulletPixelSnapping)
