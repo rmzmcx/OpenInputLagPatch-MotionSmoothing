@@ -95,4 +95,8 @@ void EditorInput::Install() {
 void EditorInput::SetBlocked(bool value) {
 	blocked = value;
 }
+
+bool EditorInput::Blocked() {
+	return blocked;
+}
 #endif

@@ -14,6 +14,9 @@
 #include "x64_config.h"
 #include "x64_games.h"
 #include "touhou6c.h"
+#ifdef OILP_UI_TEXT_EDITOR
+#include "editor_input_x64.h"
+#endif
 
 namespace {
 constexpr uintptr_t kUpdateChainRva = 0x256B0;
@@ -1480,6 +1483,13 @@ int __fastcall input_update_hook() {
 	// raw result here so replay slowdown follows the currently held game key.
 	const int result = input_update_original();
 	physical_input_state = (uint32_t)result;
+#ifdef OILP_UI_TEXT_EDITOR
+	if (EditorInput::Blocked()) {
+		physical_input_state = 0;
+		*(uint32_t*)(game_base + kInputStateRva) = 0;
+		return 0;
+	}
+#endif
 	return result;
 }
 

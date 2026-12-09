@@ -4,5 +4,6 @@
 namespace EditorInput {
 	void Install();
 	void SetBlocked(bool blocked);
+	bool Blocked();
 }
 #endif

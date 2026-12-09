@@ -14,6 +14,9 @@
 #include "touhou6nc.h"
 #include "x64_config.h"
 #include "x64_games.h"
+#ifdef OILP_UI_TEXT_EDITOR
+#include "editor_input_x64.h"
+#endif
 
 namespace {
 uintptr_t kRenderChainRva;
@@ -1542,6 +1545,13 @@ InputUpdateFunction103b input_update_original_103b;
 
 uint32_t __fastcall input_update_hook() {
 	live_input_state = input_update_original();
+#ifdef OILP_UI_TEXT_EDITOR
+	if (EditorInput::Blocked()) {
+		live_input_state = 0;
+		physical_input_state = 0;
+		*(uint32_t*)game_address(kInputStateRva) = 0;
+	}
+#endif
 	physical_input_state = live_input_state;
 	mirror_focus_for_thprac();
 	return live_input_state;
@@ -1550,6 +1560,13 @@ uint32_t __fastcall input_update_hook() {
 int64_t __fastcall input_update_hook_103b(void* input) {
 	const int64_t result = input_update_original_103b(input);
 	live_input_state = *(const uint32_t*)game_address(kInputStateRva);
+#ifdef OILP_UI_TEXT_EDITOR
+	if (EditorInput::Blocked()) {
+		live_input_state = 0;
+		physical_input_state = 0;
+		*(uint32_t*)game_address(kInputStateRva) = 0;
+	}
+#endif
 	return result;
 }
 
@@ -1559,6 +1576,12 @@ InputTaskFunction input_task_original;
 int64_t __fastcall input_task_hook(void* task) {
 	const int64_t result = input_task_original(task);
 	physical_input_state = *(const uint32_t*)game_address(kInputStateRva);
+#ifdef OILP_UI_TEXT_EDITOR
+	if (EditorInput::Blocked()) {
+		physical_input_state = 0;
+		*(uint32_t*)game_address(kInputStateRva) = 0;
+	}
+#endif
 	mirror_focus_for_thprac();
 	return result;
 }
