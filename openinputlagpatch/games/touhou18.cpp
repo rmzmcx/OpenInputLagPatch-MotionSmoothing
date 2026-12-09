@@ -647,6 +647,12 @@ static void th18_bullets_undo() {
 static void** const th18_player = (void**)0x004CF410;
 static const size_t th18_player_position = 0x620;      // the player's own position, 3 floats
 static const size_t th18_player_shot_sprite = 0x476B0; // the sprite its own shot is drawn with
+static const size_t th18_player_options_a = 0x670;      // the first option array
+static const size_t th18_player_options_a_count = 4;
+static const size_t th18_player_options_b = 0xA30;      // the second one
+static const size_t th18_player_options_b_count = 12;
+static const size_t th18_player_option_size = 0xF0;
+static const size_t th18_player_option_sprite = 0xB0;   // 2 object ids
 static const size_t th18_player_shots = 0x1570;        // 128 slots of 0xF8 bytes
 static const size_t th18_player_shot_count = 128;
 static const size_t th18_player_shot_size = 0xF8;
@@ -669,7 +675,9 @@ static const float th18_max_step = 48.0f;
 
 // One thing to move for an extra presentation: the sprite object whose position is shifted. What
 // the sprite moved by is measured on that same position, so the entry only has to remember it.
-static const size_t th18_tracked_max = 1 + 1 + th18_player_shot_count + th18_cards_max;
+static const size_t th18_tracked_max = 1 + 1
+	+ (th18_player_options_a_count + th18_player_options_b_count) * 2
+	+ th18_player_shot_count + th18_cards_max;
 
 struct Th18SpriteMotion {
 	void* sprite;         // the sprite object it is about, null while the entry is free
@@ -693,6 +701,8 @@ static float th18_player_movement;
 // Diagnostics: how many sprites this frame couldn't be given a movement record (see
 // th18_sprite_motion - it should stay 0)
 static unsigned int th18_sprites_untracked;
+static unsigned int th18_options_live;
+static unsigned int th18_shots_live;
 
 // The sprite object an id refers to: the same lookup the game does (0x488B40), written out instead
 // of called (see the comment above).
@@ -755,19 +765,19 @@ static Th18SpriteMotion* th18_sprite_motion(void* sprite) {
 }
 
 // Adds a sprite to what this frame moves, and works out what it moved by since the frame before
-static void th18_track(float* position, unsigned int kind) {
+static bool th18_track(float* position, unsigned int kind) {
 	if (th18_tracked_count >= th18_tracked_max)
-		return;
+		return false;
 	// Two ids can name the same sprite (the game doesn't mind), and moving one twice would put it
 	// twice as far out and only be able to put back one of the two
 	for (size_t i = 0; i < th18_tracked_count; ++i) {
 		if (th18_tracked[i] == position)
-			return;
+			return false;
 	}
 	Th18SpriteMotion* motion = th18_sprite_motion(position);
 	if (motion == nullptr) {
 		++th18_sprites_untracked;
-		return;
+		return false;
 	}
 
 	const float x = position[0];
@@ -798,6 +808,7 @@ static void th18_track(float* position, unsigned int kind) {
 
 	th18_tracked_kind[th18_tracked_count] = kind;
 	th18_tracked[th18_tracked_count++] = position;
+	return true;
 }
 
 // Collects what is on screen this frame and works out what it moved by since the frame before.
@@ -805,6 +816,8 @@ static void th18_track(float* position, unsigned int kind) {
 static void th18_player_measure() {
 	th18_tracked_count = 0;
 	th18_sprites_untracked = 0;
+	th18_options_live = 0;
+	th18_shots_live = 0;
 	++th18_motion_frame;
 
 	void* player = *th18_player;
@@ -831,11 +844,39 @@ static void th18_player_measure() {
 			th18_track((float*)((char*)object + th18_object_position), th18_kind_shot);
 	}
 
+	// The player's own options: two arrays of slots of 0xF0 bytes, 4 and 12 of them. A live
+	// slot keeps the two sprite ids it is drawn with at +0xB0/+0xB4. The cleanup path in
+	// sub_45D090 releases exactly those ids for both arrays.
+	const size_t option_arrays[2][2] = {
+		{ th18_player_options_a, th18_player_options_a_count },
+		{ th18_player_options_b, th18_player_options_b_count },
+	};
+	for (size_t array = 0; array < 2; ++array) {
+		for (size_t i = 0; i < option_arrays[array][1]; ++i) {
+			const char* slot = (const char*)player + option_arrays[array][0] +
+				i * th18_player_option_size;
+			if (*(const int*)slot == 0)
+				continue;
+			bool tracked = false;
+			for (int sprite = 0; sprite < 2; ++sprite) {
+				void* object = th18_object_by_id(
+					*(const unsigned int*)(slot + th18_player_option_sprite + sprite * 4));
+				if (object == nullptr)
+					continue;
+				if (th18_track((float*)((char*)object + th18_object_position), th18_kind_body))
+					tracked = true;
+			}
+			if (tracked)
+				++th18_options_live;
+		}
+	}
+
 	// The shots, which are only measured while they are up
 	for (size_t i = 0; i < th18_player_shot_count; ++i) {
 		const char* slot = (const char*)player + th18_player_shots + i * th18_player_shot_size;
 		if (*(const int*)(slot + th18_player_shot_live) == 0)
 			continue;
+		++th18_shots_live;
 		void* object = th18_object_by_id(*(const unsigned int*)(slot + th18_player_shot_sprite_id));
 		if (object == nullptr)
 			continue;
@@ -843,7 +884,8 @@ static void th18_player_measure() {
 	}
 
 	// The effect sprite of every ability card the player carries, which the card's code puts
-	// around the player (see the comment above)
+	// around the player (see the comment above). This is the card-side "option", and it is
+	// already moved by the body's projection below.
 	void* cards = *th18_ability_manager;
 	if (cards != nullptr) {
 		void* node = *(void**)((char*)cards + th18_ability_list);
@@ -851,8 +893,14 @@ static void th18_player_measure() {
 			void* card = *(void**)node;
 			if (card != nullptr) {
 				void* object = th18_object_by_id(*(const unsigned int*)((char*)card + th18_card_effect_sprite));
-				if (object != nullptr)
-					th18_track((float*)((char*)object + th18_object_position), th18_kind_body);
+				if (object != nullptr) {
+					// A card can put the same sprite it draws its effect with into one of the
+					// player's option slots (sub_40A790 writes the id to both card+0x1C and
+					// slot+0xB0). th18_track drops that second reference, so count the card only
+					// when it added a sprite that the slots did not already account for.
+					if (th18_track((float*)((char*)object + th18_object_position), th18_kind_body))
+						++th18_options_live;
+				}
 			}
 			node = *(void**)((char*)node + th18_ability_next);
 		}
@@ -1240,6 +1288,12 @@ static void th18_extra_presentation(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th18_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody && th18_tracked_count != 0 ? 1u : 0u,
+		Config::InterpolatePlayerBody ? th18_options_live : 0u,
+		Config::InterpolatePlayerShots ? th18_shots_live : 0u,
+		Config::InterpolateBulletsAndLasers ? th18_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th18_lasers_projected : 0u);
 	// The text list goes back to how the game's own run of the walk found it, so this presentation
 	// draws the same text that one drew (see th18_text_record_count above)
 	th18_text_records_restore();

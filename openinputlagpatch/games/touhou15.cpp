@@ -321,6 +321,8 @@ static float th15_player_movement;
 // Diagnostics: how many sprites this frame couldn't be given a movement record (see
 // th15_sprite_motion - it should stay 0)
 static unsigned int th15_sprites_untracked;
+static unsigned int th15_options_live;
+static unsigned int th15_shots_live;
 
 // The animation object a sprite id refers to: the same lookup the game does (0x488510), written
 // out instead of called. Calling it would be the way to get this wrong - it takes its argument on
@@ -447,6 +449,8 @@ static void th15_track(float* shift, const void* watch, bool watch_is_int, unsig
 static void th15_player_measure() {
 	th15_tracked_count = 0;
 	th15_sprites_untracked = 0;
+	th15_options_live = 0;
+	th15_shots_live = 0;
 	++th15_motion_frame;
 
 	void* player = *th15_player;
@@ -470,13 +474,17 @@ static void th15_player_measure() {
 		const char* slot = (const char*)player + th15_player_options + i * th15_player_option_size;
 		if (*(const int*)slot == 0)
 			continue;
+		bool found = false;
 		for (int sprite = 0; sprite < 2; ++sprite) {
 			void* object = th15_object_by_id(*(const unsigned int*)(slot + th15_player_option_sprite + sprite * 4));
 			if (object == nullptr)
 				continue;
 			th15_track((float*)((char*)object + th15_object_position),
 				slot + th15_player_option_position, true, th15_kind_body);
+			found = true;
 		}
+		if (found)
+			++th15_options_live;
 	}
 
 	for (size_t i = 0; i < th15_player_shot_count; ++i) {
@@ -488,6 +496,7 @@ static void th15_player_measure() {
 			continue;
 		th15_track((float*)((char*)object + th15_object_position),
 			slot + th15_player_shot_position, false, th15_kind_shot);
+		++th15_shots_live;
 	}
 
 }
@@ -1002,6 +1011,12 @@ static void th15_extra_presentation(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th15_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody && th15_tracked_count != 0 ? 1u : 0u,
+		Config::InterpolatePlayerBody ? th15_options_live : 0u,
+		Config::InterpolatePlayerShots ? th15_shots_live : 0u,
+		Config::InterpolateBulletsAndLasers ? th15_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th15_lasers_projected : 0u);
 	// The text list goes back to how the game's own run of the walk found it, so this presentation
 	// draws the same text that one drew (see th15_text_record_count above)
 	th15_text_records_restore();

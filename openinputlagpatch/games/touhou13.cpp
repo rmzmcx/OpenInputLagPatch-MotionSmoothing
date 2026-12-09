@@ -271,6 +271,7 @@ static unsigned int th13_sprites_untracked;
 static unsigned int th13_body_sprites;
 static unsigned int th13_option_sprites;
 static unsigned int th13_shot_sprites;
+static unsigned int th13_options_live;
 static unsigned int th13_lasers_seen;
 static unsigned int th13_lasers_projected;
 
@@ -666,6 +667,7 @@ static void th13_track_object(unsigned int id, unsigned int kind) {
 static void th13_player_measure() {
 	th13_tracked_count = 0;
 	th13_sprites_untracked = 0;
+	th13_options_live = 0;
 	++th13_motion_frame;
 
 	void* player = *th13_player;
@@ -691,6 +693,7 @@ static void th13_player_measure() {
 		const char* slot = (const char*)player + th13_player_options + i * th13_player_option_size;
 		if (*(const int*)(slot + th13_player_option_live) == 0)
 			continue;
+		++th13_options_live;
 		for (int sprite = 0; sprite < 2; ++sprite)
 			th13_track_object(*(const unsigned int*)(slot + th13_player_option_sprite + sprite * 4),
 				th13_kind_option);
@@ -1005,6 +1008,12 @@ static void th13_extra_presentation(IDirect3DDevice9* device, float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th13_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody ? th13_body_sprites : 0u,
+		Config::InterpolatePlayerBody ? th13_options_live : 0u,
+		Config::InterpolatePlayerShots ? th13_shot_sprites : 0u,
+		Config::InterpolateBulletsAndLasers ? th13_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th13_lasers_projected : 0u);
 	// The pool the text is laid out in goes back to what the game's own run of the walk started with,
 	// so this presentation draws the same line the way that one did (see Th13TextPool)
 	th13_text_pool_restore();

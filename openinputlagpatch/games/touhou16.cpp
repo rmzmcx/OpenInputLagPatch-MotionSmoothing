@@ -794,6 +794,8 @@ static float th16_player_movement;
 // Diagnostics: how many sprites this frame couldn't be given a movement record (see
 // th16_sprite_motion - it should stay 0)
 static unsigned int th16_sprites_untracked;
+static unsigned int th16_options_live;
+static unsigned int th16_shots_live;
 
 // The sprite object an id refers to: the same lookup the game does (0x46EFA0), written out
 // instead of called (see the comment above).
@@ -906,6 +908,8 @@ static void th16_track(float* position, unsigned int kind) {
 static void th16_player_measure() {
 	th16_tracked_count = 0;
 	th16_sprites_untracked = 0;
+	th16_options_live = 0;
+	th16_shots_live = 0;
 	++th16_motion_frame;
 
 	void* player = *th16_player;
@@ -935,12 +939,16 @@ static void th16_player_measure() {
 			const char* slot = (const char*)player + option_arrays[array][0] + i * th16_player_option_size;
 			if (*(const int*)slot == 0)
 				continue;
+			bool found = false;
 			for (int sprite = 0; sprite < 2; ++sprite) {
 				void* object = th16_object_by_id(*(const unsigned int*)(slot + th16_player_option_sprite + sprite * 4));
 				if (object == nullptr)
 					continue;
 				th16_track((float*)((char*)object + th16_object_position), th16_kind_body);
+				found = true;
 			}
+			if (found)
+				++th16_options_live;
 		}
 	}
 
@@ -952,6 +960,7 @@ static void th16_player_measure() {
 		if (object == nullptr)
 			continue;
 		th16_track((float*)((char*)object + th16_object_position), th16_kind_shot);
+		++th16_shots_live;
 	}
 }
 
@@ -1316,6 +1325,12 @@ static void th16_extra_presentation(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th16_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody && th16_tracked_count != 0 ? 1u : 0u,
+		Config::InterpolatePlayerBody ? th16_options_live : 0u,
+		Config::InterpolatePlayerShots ? th16_shots_live : 0u,
+		Config::InterpolateBulletsAndLasers ? th16_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th16_lasers_projected : 0u);
 	// The text list goes back to how the game's own run of the walk found it, so this presentation
 	// draws the same text that one drew (see th16_text_record_count above)
 	th16_text_records_restore();

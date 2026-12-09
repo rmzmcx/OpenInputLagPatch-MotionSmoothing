@@ -947,6 +947,10 @@ static float* th20_player_written[th20_player_copies_count];
 static float th20_player_written_value[th20_player_copies_count][3];
 static unsigned int th20_players_moved;
 static float th20_player_movement; // the largest step seen since the last dump, in pixels
+static unsigned int th20_options_live;
+static void th20_options_measure();
+static void th20_options_advance(float t);
+static void th20_options_undo();
 
 using Th20InputPoll = unsigned int(__fastcall*)(void*);
 static char** const th20_input_manager = (char**)rebase(0x005B8898);
@@ -1160,10 +1164,127 @@ static char* th20_sprite_for_id(unsigned int id) {
 	if (manager == nullptr || id == 0 || (id & 0xFFFF) == 0xFFFF)
 		return nullptr;
 	char* sprite = manager + th20_sprite_base + (size_t)(id & 0xFFFF) * th20_sprite_stride;
-	if (!th20_readable(sprite + th20_sprite_position, th20_sprite_in_use - th20_sprite_position + 1) ||
-		sprite[th20_sprite_in_use] == 0 || *(unsigned int*)(sprite + th20_sprite_id) != id)
+	if (sprite[th20_sprite_in_use] == 0 || *(unsigned int*)(sprite + th20_sprite_id) != id)
 		return nullptr;
 	return sprite;
+}
+
+// The two option arrays the player owns: 10 and 12 slots of 0x12C bytes. A slot that is up keeps
+// its two sprite ids at +0xDC/+0xE0; the update copies the position it is drawn at into those
+// sprites, which is not replayed by an extra presentation. The position is measured on the
+// sprites themselves, the same way the shots' sprites are.
+static const size_t th20_option_arrays[2] = { 0x684, 0x123C };
+static const size_t th20_option_counts[2] = { 10, 12 };
+static const size_t th20_option_stride = 0x12C;
+static const size_t th20_option_live = 0x00;
+static const size_t th20_option_sprites = 0xDC;
+static const size_t th20_option_slot_count = 10 + 12;
+
+struct Th20OptionMotion {
+	char* sprite;
+	unsigned int id;
+	bool tracked;
+	float position[3];
+	float delta[3];
+};
+
+static Th20OptionMotion th20_option_motion[th20_option_slot_count][2];
+static float* th20_option_written[th20_option_slot_count][2];
+static float th20_option_written_value[th20_option_slot_count][2][3];
+
+static Th20OptionMotion* th20_option_motion_at(size_t slot, size_t sprite) {
+	return &th20_option_motion[slot][sprite];
+}
+
+static size_t th20_option_slot_array(size_t slot) {
+	return slot < th20_option_counts[0] ? 0 : 1;
+}
+
+static size_t th20_option_slot_index(size_t slot) {
+	return slot < th20_option_counts[0] ? slot : slot - th20_option_counts[0];
+}
+
+static void th20_options_measure() {
+	th20_options_live = 0;
+
+	void* player = th20_player();
+	for (size_t slot = 0; slot < th20_option_slot_count; ++slot) {
+		const size_t array = th20_option_slot_array(slot);
+		const size_t index = th20_option_slot_index(slot);
+		const char* option = player == nullptr
+			? nullptr
+			: (const char*)player + th20_option_arrays[array] +
+				index * th20_option_stride;
+		const bool live = option != nullptr &&
+			*(const int*)(option + th20_option_live) != 0;
+		for (size_t sprite = 0; sprite < 2; ++sprite) {
+			Th20OptionMotion& motion = *th20_option_motion_at(slot, sprite);
+			const unsigned int id = live
+				? *(const unsigned int*)(option + th20_option_sprites + sprite * 4)
+				: 0;
+			char* object = live ? th20_sprite_for_id(id) : nullptr;
+			if (object == nullptr) {
+				motion.tracked = false;
+				motion.sprite = nullptr;
+				motion.id = 0;
+				continue;
+			}
+
+			const float* position = (const float*)(object + th20_sprite_position);
+			for (int axis = 0; axis < 3; ++axis) {
+				float delta = 0.0f;
+				if (motion.tracked && motion.sprite == object && motion.id == id)
+					delta = position[axis] - motion.position[axis];
+				if (!(fabsf(delta) <= 48.0f))
+					delta = 0.0f;
+				motion.delta[axis] = delta;
+				motion.position[axis] = position[axis];
+			}
+			motion.sprite = object;
+			motion.id = id;
+			motion.tracked = true;
+		}
+		if (live)
+			++th20_options_live;
+	}
+}
+
+static void th20_options_advance(float t) {
+	if (th20_bullets_held())
+		return;
+
+	for (size_t slot = 0; slot < th20_option_slot_count; ++slot)
+		for (size_t sprite = 0; sprite < 2; ++sprite)
+			th20_option_written[slot][sprite] = nullptr;
+
+	const bool enabled = Config::InterpolatePlayerBody != FALSE;
+	for (size_t slot = 0; slot < th20_option_slot_count; ++slot) {
+		for (size_t sprite = 0; sprite < 2; ++sprite) {
+			const Th20OptionMotion& motion = *th20_option_motion_at(slot, sprite);
+			if (!motion.tracked || motion.sprite == nullptr)
+				continue;
+			float* written = (float*)(motion.sprite + th20_sprite_position);
+			for (int axis = 0; axis < 3; ++axis) {
+				th20_option_written_value[slot][sprite][axis] = written[axis];
+				if (enabled)
+					written[axis] += motion.delta[axis] * t;
+			}
+			th20_option_written[slot][sprite] = written;
+		}
+	}
+}
+
+static void th20_options_undo() {
+	for (size_t slot = 0; slot < th20_option_slot_count; ++slot) {
+		for (size_t sprite = 0; sprite < 2; ++sprite) {
+			float* written = th20_option_written[slot][sprite];
+			if (written == nullptr)
+				continue;
+			for (int axis = 0; axis < 3; ++axis)
+				written[axis] = th20_option_written_value[slot][sprite][axis];
+			th20_option_written[slot][sprite] = nullptr;
+		}
+	}
 }
 
 struct Th20ShotMotion {
@@ -1185,8 +1306,7 @@ static unsigned int th20_shots_with_sprite;
 static unsigned int th20_shots_without_sprite;
 
 static float* th20_shot_position_at(char* player, size_t slot) {
-	char* position = player + th20_shot_pool + th20_shot_stride * slot + th20_shot_position;
-	return th20_readable(position, 12) ? (float*)position : nullptr;
+	return (float*)(player + th20_shot_pool + th20_shot_stride * slot + th20_shot_position);
 }
 
 // Measures where each shot is and how far it moved, once per game frame (see th20_player_measure)
@@ -1414,7 +1534,7 @@ static const float th20_laser_growth_max = 256.0f;
 // constructors: FUN_004C88E0 writes 0x571148 into a LaserLineInf, FUN_004C8880 0x5712E8 into a
 // LaserInfiniteInf)
 static bool th20_laser_straight(const void* object) {
-	if (!th20_readable(object, 4))
+	if (object == nullptr)
 		return false;
 	const DWORD vtable = *(const DWORD*)object;
 	return vtable == rebase(0x00571148) || vtable == rebase(0x005712E8);
@@ -1532,16 +1652,13 @@ static void th20_lasers_measure() {
 		void* node = *(void**)(manager + th20_laser_newest);
 		for (unsigned int guard = 0; node != nullptr && guard < count + 8 && guard < th20_lasers_max;
 			++guard) {
-			if (!th20_readable(node, 8))
-				break;
 			void* object = *(void**)((char*)node + th20_laser_node_object);
 			void* next = *(void**)((char*)node + th20_laser_node_next);
 
 			// The draw walk leaves out a laser whose state says so, so there is nothing on screen
-			// to project for it; every other field read here is behind a readability check
+			// to project for it
 			if (th20_laser_straight(object) &&
-				*(const int*)((char*)object + th20_laser_state) != 1 &&
-				th20_readable((char*)object + th20_laser_position, 12)) {
+				*(const int*)((char*)object + th20_laser_state) != 1) {
 				++th20_lasers_in_play;
 				th20_laser_track(object);
 			}
@@ -1574,8 +1691,7 @@ static void th20_lasers_advance(float t) {
 	for (size_t i = 0; i < th20_laser_motions; ++i) {
 		Th20LaserMotion& motion = th20_laser_motion[i];
 		motion.written = false;
-		if (motion.object == nullptr || !th20_laser_straight(motion.object) ||
-			!th20_readable((char*)motion.object + th20_laser_position, 12))
+		if (!th20_laser_straight(motion.object))
 			continue;
 
 		float* position = (float*)((char*)motion.object + th20_laser_position);
@@ -1603,8 +1719,7 @@ static void th20_lasers_undo() {
 		if (!motion.written)
 			continue;
 		motion.written = false;
-		if (motion.object == nullptr || !th20_laser_straight(motion.object) ||
-			!th20_readable((char*)motion.object + th20_laser_position, 12))
+		if (!th20_laser_straight(motion.object))
 			continue;
 
 		float* position = (float*)((char*)motion.object + th20_laser_position);
@@ -1650,8 +1765,6 @@ static void th20_bullets_advance(float t) {
 			// The list is the game's own and this runs where nothing can change it; the bound is
 			// only so a list that got broken some other way can't run away with the frame
 			for (size_t guard = 0; bullet != nullptr && guard < th20_bullets_saved_max * 4; ++guard) {
-				if (!th20_readable(bullet, th20_bullet_velocity + 12))
-					break;
 				void* next = *(void**)((char*)bullet + th20_bullet_layer_next);
 				const unsigned int flags = *(const unsigned int*)((char*)bullet + th20_bullet_flags);
 				// A held bullet is neither moved nor drawn, so there is nothing to project for it
@@ -1849,6 +1962,7 @@ static void th20_extra_presentation(float t) {
 	}
 	if (Config::InterpolatePlayerBody) {
 		th20_player_advance(t);
+		th20_options_advance(t);
 	}
 	if (Config::InterpolatePlayerShots) {
 		th20_shots_advance(t);
@@ -1856,6 +1970,12 @@ static void th20_extra_presentation(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th20_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody ? th20_players_moved : 0u,
+		Config::InterpolatePlayerBody ? th20_options_live : 0u,
+		Config::InterpolatePlayerShots ? th20_shots_in_play : 0u,
+		Config::InterpolateBulletsAndLasers ? th20_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th20_lasers_projected : 0u);
 	// The text list goes back to how the game's own pass of the walk found it, so this
 	// presentation appends its records where that pass put its own and draws the same text it drew
 	th20_text_records_restore();
@@ -1879,6 +1999,7 @@ static void th20_extra_presentation(float t) {
 	th20_stage_restore();
 	th20_lasers_undo();
 	th20_shots_undo();
+	th20_options_undo();
 	th20_player_undo();
 	th20_bullets_undo();
 	th20_draw_sprite_queue(*th20_sprite_manager);
@@ -1910,6 +2031,7 @@ static HRESULT th20_present_hook() {
 	// it has finished (see th20_player_measure)
 	th20_player_measure();
 	th20_shots_measure();
+	th20_options_measure();
 	th20_lasers_measure();
 
 	static bool freq_queried = false;
@@ -2020,6 +2142,17 @@ static HRESULT th20_present_hook() {
 
 	// What the frame's presentations left the text list at (see the menus' text above)
 	th20_text_records_end_check();
+
+	// The objects measured above are what the next extra presentation would move. Report them
+	// again after the presentation loop so a frame whose extras were all dropped for lack of time
+	// does not briefly show zero, while a menu with no player still reports zero.
+	const bool gameplay = th20_player() != nullptr;
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody && gameplay && th20_player_motion.tracked ? 1u : 0u,
+		Config::InterpolatePlayerBody && gameplay ? th20_options_live : 0u,
+		Config::InterpolatePlayerShots && gameplay ? th20_shots_in_play : 0u,
+		Config::InterpolateBulletsAndLasers && gameplay ? th20_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers && gameplay ? th20_lasers_projected : 0u);
 
 	// Record the frame for the diagnostics
 	{

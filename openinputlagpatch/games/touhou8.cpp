@@ -1642,6 +1642,13 @@ static void th8_extra_presentation(float t) {
     if (interpolateBulletsAndLasers) {
         th8_lasers_advance(t);
     }
+    const bool gameplay = CEngine::Instance->state == 2 && !th8_interpolation_frozen();
+    InterpolationDiag::Report(
+        gameplay && interpolatePlayerBody ? 1u : 0u,
+        gameplay && interpolatePlayerBody ? th8_familiars_projected : 0u,
+        gameplay && interpolatePlayerShots ? th8_shots_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th8_bullets_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th8_lasers_projected : 0u);
 
     // The player's sprite, the familiars and the player's own shots are drawn from positions the
     // game's own code writes while drawing, so those are nudged where they are drawn instead - this

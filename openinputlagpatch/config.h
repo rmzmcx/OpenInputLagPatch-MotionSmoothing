@@ -58,6 +58,9 @@ public:
 	//   Language                0 = Simplified Chinese, 1 = English, 2 = Japanese
 	static BOOL UseInGameImguiOverlay;
 	static BOOL ShowPatchAppliedMessage;
+	// Whether the information tab shows the interpolation's current object counts. The counters
+	// are always measured for the diagnostics; this only decides whether they are drawn.
+	static BOOL ShowInterpolationDiagnostics;
 	static char OverlayKey[64];
 	static char DiagKey[64];
 	static int Language;

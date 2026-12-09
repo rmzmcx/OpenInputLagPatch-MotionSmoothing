@@ -82,6 +82,7 @@ double Limiter::PresentRate() {
 
 // How many extra presentations the frame gets, and how far apart they sit (see limiter.h)
 unsigned int Limiter::ExtraPresentations(double rate, LARGE_INTEGER& spacing) {
+	InterpolationDiag::BeginFrame();
 	spacing.QuadPart = 0;
 	if (rate <= 0.0 || game_fps <= 0.0)
 		return 0;

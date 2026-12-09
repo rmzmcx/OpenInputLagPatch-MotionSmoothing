@@ -315,6 +315,8 @@ static unsigned int th14_motion_frame = 1;
 static Th14Tracked th14_tracked[th14_tracked_max];
 static size_t th14_tracked_count;
 static float th14_tracked_saved[th14_tracked_max][3];
+static unsigned int th14_options_live;
+static unsigned int th14_shots_projected;
 
 // Diagnostics: the largest movement the player's own position had since the last dump
 static float th14_player_movement;
@@ -453,6 +455,7 @@ static void th14_track(float* shift, const void* watch, bool watch_is_int, unsig
 static void th14_player_measure() {
 	th14_tracked_count = 0;
 	th14_sprites_untracked = 0;
+	th14_options_live = 0;
 	++th14_motion_frame;
 
 	void* player = *th14_player;
@@ -476,13 +479,17 @@ static void th14_player_measure() {
 		const char* slot = (const char*)player + th14_player_options + i * th14_player_option_size;
 		if (*(const int*)(slot + th14_player_option_live) == 0)
 			continue;
+		bool found = false;
 		for (int sprite = 0; sprite < 2; ++sprite) {
 			void* object = th14_object_by_id(*(const unsigned int*)(slot + th14_player_option_sprite + sprite * 4));
 			if (object == nullptr)
 				continue;
 			th14_track((float*)((char*)object + th14_object_position),
 				slot + th14_player_option_position, true, th14_kind_body);
+			found = true;
 		}
+		if (found)
+			++th14_options_live;
 	}
 
 	for (size_t i = 0; i < th14_player_shot_count; ++i) {
@@ -538,6 +545,7 @@ static void th14_player_advance(float t) {
 	const PlayerInterpolation::Step predicted = th14_player_predicted_step();
 	const float extra_x = predicted.x - (th14_tracked_count == 0 ? 0.0f : th14_tracked[0].motion->delta_x);
 	const float extra_y = predicted.y - (th14_tracked_count == 0 ? 0.0f : th14_tracked[0].motion->delta_y);
+	th14_shots_projected = 0;
 	for (size_t i = 0; i < th14_tracked_count; ++i) {
 		const Th14Tracked& tracked = th14_tracked[i];
 		float* position = tracked.shift;
@@ -561,6 +569,8 @@ static void th14_player_advance(float t) {
 			}
 			position[0] += delta_x * t;
 			position[1] += delta_y * t;
+			if (tracked.kind == th14_kind_shot)
+				++th14_shots_projected;
 		}
 	}
 }
@@ -1009,6 +1019,12 @@ static void th14_extra_presentation(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th14_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody && th14_tracked_count != 0 ? 1u : 0u,
+		Config::InterpolatePlayerBody ? th14_options_live : 0u,
+		Config::InterpolatePlayerShots ? th14_shots_projected : 0u,
+		Config::InterpolateBulletsAndLasers ? th14_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th14_lasers_projected : 0u);
 	// The text list goes back to how the game's own run of the walk found it, so this presentation
 	// draws the same text that one drew (see th14_text_record_count above)
 	th14_text_records_restore();

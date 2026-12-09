@@ -108,6 +108,7 @@ constexpr uintptr_t kPlayerFocusDiagonal = 0x738C;
 constexpr uintptr_t kPlayerOption0 = 0x73A0;
 constexpr uintptr_t kPlayerOption1 = 0x73AC;
 constexpr uintptr_t kPlayerState = 0x73B8;
+constexpr uintptr_t kPlayerOptionsVisible = 0x7500;
 constexpr uintptr_t kPlayerShots = 0x428;
 constexpr unsigned int kPlayerShotCount = 80;
 constexpr size_t kPlayerShotSize = 0x160;
@@ -236,6 +237,7 @@ struct LaserMotion {
 };
 
 unsigned int projected_bullet_count;
+unsigned int projected_player_shot_count;
 
 MeasuredStep player_step;
 MeasuredStep option_step[2];
@@ -580,6 +582,7 @@ void advance_player_and_options(float t) {
 }
 
 void advance_player_shots(float t) {
+	projected_player_shot_count = 0;
 	uint8_t* shots = (uint8_t*)(game_base + kPlayerRva + kPlayerShots);
 	for (unsigned int i = 0; i < kPlayerShotCount; ++i) {
 		uint8_t* shot = shots + (size_t)i * kPlayerShotSize;
@@ -589,6 +592,7 @@ void advance_player_shots(float t) {
 		float* draw = (float*)(shot + kPlayerShotDrawPosition);
 		draw[0] += motion.draw.x * t;
 		draw[1] += motion.draw.y * t;
+		++projected_player_shot_count;
 	}
 }
 
@@ -1009,6 +1013,7 @@ void end_replay_slow() {
 }
 
 unsigned int next_extra_presentations(LARGE_INTEGER& spacing) {
+	InterpolationDiag::BeginFrame();
 	spacing.QuadPart = 0;
 	const double rate = interpolation_present_rate();
 	if (!interpolation_eligible() || rate <= Limiter::game_fps) {
@@ -1208,6 +1213,23 @@ void run_extra_presentations() {
 		if (!replay_slow_active &&
 			X64Config::InterpolatePlayerShots)
 			advance_player_shots(t);
+		InterpolationDiag::Report(
+			!replay_slow_active && X64Config::InterpolatePlayerBody ? 1u : 0u,
+			!replay_slow_active && X64Config::InterpolatePlayerBody &&
+				*(const uint8_t*)(game_base + kPlayerRva + kPlayerOptionsVisible) != 0 &&
+				(*(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 0 ||
+				 *(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 3)
+				? 2u
+				: 0u,
+			!replay_slow_active && X64Config::InterpolatePlayerShots
+				? projected_player_shot_count
+				: 0u,
+			!replay_slow_active && X64Config::InterpolateBulletsAndLasers
+				? projected_bullet_count
+				: 0u,
+			!replay_slow_active && X64Config::InterpolateBulletsAndLasers
+				? projected_laser_count
+				: 0u);
 
 		forget_anm_cache();
 		d3d11_clear_current_depth();

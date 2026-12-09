@@ -994,6 +994,12 @@ static void th185_extra_presentation(float t) {
 	th185_player_advance(t);
 	if (Config::InterpolateBulletsAndLasers)
 		th185_lasers_advance(t);
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody && th185_tracked_count != 0 ? 1u : 0u,
+		Config::InterpolatePlayerBody ? th185_options_live : 0u,
+		Config::InterpolatePlayerShots ? th185_shots_live : 0u,
+		Config::InterpolateBulletsAndLasers ? th185_bullets_in_play : 0u,
+		Config::InterpolateBulletsAndLasers ? th185_lasers_projected : 0u);
 	th185_text_records_restore();
 	th185_stage_save();
 	th185_in_extra = true;

@@ -18,6 +18,7 @@ TargetRefreshRate Config::FullscreenRefreshRate = TargetRefreshRate::Max;
 BOOL Config::DebugConsole = FALSE;
 BOOL Config::UseInGameImguiOverlay = TRUE;
 BOOL Config::ShowPatchAppliedMessage = TRUE;
+BOOL Config::ShowInterpolationDiagnostics = FALSE;
 char Config::OverlayKey[64] = "Ctrl+Shift+O";
 char Config::DiagKey[64] = "I";
 int Config::Language = 0;
@@ -132,6 +133,9 @@ void load_config_file(const wchar_t* config_path) {
 		L"Imgui", L"UseInGameImguiOverlay", Config::UseInGameImguiOverlay, config_path);
 	Config::ShowPatchAppliedMessage = GetPrivateProfileIntW(
 		L"Imgui", L"ShowPatchAppliedMessage", Config::ShowPatchAppliedMessage, config_path);
+	Config::ShowInterpolationDiagnostics = GetPrivateProfileIntW(
+		L"Imgui", L"ShowInterpolationDiagnostics",
+		Config::ShowInterpolationDiagnostics, config_path);
 	wchar_t overlay_key[64] = {};
 	GetPrivateProfileStringW(L"Imgui", L"OverlayKey", L"Ctrl+Shift+O",
 		overlay_key, _countof(overlay_key), config_path);
@@ -211,6 +215,7 @@ void reset_config_defaults() {
 	Config::DebugConsole = FALSE;
 	Config::UseInGameImguiOverlay = TRUE;
 	Config::ShowPatchAppliedMessage = TRUE;
+	Config::ShowInterpolationDiagnostics = FALSE;
 	strcpy_s(Config::OverlayKey, "Ctrl+Shift+O");
 	strcpy_s(Config::DiagKey, "I");
 	Config::Language = 0;
@@ -324,6 +329,8 @@ bool Config::Load() {
 		Config::Language = 0;
 	Config::UseInGameImguiOverlay = Config::UseInGameImguiOverlay != FALSE;
 	Config::ShowPatchAppliedMessage = Config::ShowPatchAppliedMessage != FALSE;
+	Config::ShowInterpolationDiagnostics =
+		Config::ShowInterpolationDiagnostics != FALSE;
 	Config::DeveloperTextEditor = Config::DeveloperTextEditor != FALSE;
 	if (Config::OverlayKey[0] == '\0')
 		strcpy_s(Config::OverlayKey, "Ctrl+Shift+O");

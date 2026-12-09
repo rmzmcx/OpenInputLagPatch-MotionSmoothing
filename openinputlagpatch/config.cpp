@@ -19,6 +19,7 @@ BOOL Config::ForceRatio43 = FALSE;
 int Config::ShowOverlay = 1;
 BOOL Config::UseInGameImguiOverlay = TRUE;
 BOOL Config::ShowPatchAppliedMessage = TRUE;
+BOOL Config::ShowInterpolationDiagnostics = FALSE;
 char Config::OverlayKey[64] = "Ctrl+Shift+O";
 char Config::DiagKey[64] = "I";
 int Config::Language = 0;
@@ -71,6 +72,7 @@ static const char default_global_ini[] =
     "[Imgui]\r\n"
     "UseInGameImguiOverlay = 1\r\n"
     "ShowPatchAppliedMessage = 1\r\n"
+    "ShowInterpolationDiagnostics = 0\r\n"
     "OverlayKey = Ctrl+Shift+O\r\n"
     "DiagKey = I\r\n"
     "Language = 0\r\n"
@@ -240,6 +242,7 @@ static void ensure_imgui_section(const wchar_t* path) {
         "[Imgui]\r\n"
         "UseInGameImguiOverlay = 1\r\n"
         "ShowPatchAppliedMessage = 1\r\n"
+        "ShowInterpolationDiagnostics = 0\r\n"
         "OverlayKey = Ctrl+Shift+O\r\n"
         "DiagKey = I\r\n"
         "Language = 0\r\n"
@@ -337,6 +340,9 @@ static void load_config_file(const wchar_t* config_path) {
 		TEXT("Imgui"), TEXT("UseInGameImguiOverlay"), (int)Config::UseInGameImguiOverlay, config_path);
 	Config::ShowPatchAppliedMessage = (BOOL)GetPrivateProfileInt(
 		TEXT("Imgui"), TEXT("ShowPatchAppliedMessage"), (int)Config::ShowPatchAppliedMessage, config_path);
+	Config::ShowInterpolationDiagnostics = (BOOL)GetPrivateProfileInt(
+		TEXT("Imgui"), TEXT("ShowInterpolationDiagnostics"),
+		(int)Config::ShowInterpolationDiagnostics, config_path);
 	Config::Language = (int)GetPrivateProfileInt(
 		TEXT("Imgui"), TEXT("Language"), Config::Language, config_path);
 	Config::DeveloperTextEditor = (BOOL)GetPrivateProfileInt(
@@ -409,6 +415,7 @@ static void reset_config_defaults() {
 	Config::ShowOverlay = 1;
 	Config::UseInGameImguiOverlay = TRUE;
 	Config::ShowPatchAppliedMessage = TRUE;
+	Config::ShowInterpolationDiagnostics = FALSE;
 	strcpy_s(Config::OverlayKey, "Ctrl+Shift+O");
 	strcpy_s(Config::DiagKey, "I");
 	Config::Language = 0;

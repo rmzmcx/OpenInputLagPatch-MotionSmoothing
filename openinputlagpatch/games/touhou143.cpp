@@ -500,6 +500,7 @@ static const unsigned int th143_kind_shot = 1;
 
 static unsigned int th143_body_tracked;
 static unsigned int th143_options_tracked;
+static unsigned int th143_options_live;
 static unsigned int th143_shots_in_play;
 static unsigned int th143_shot_sprites_tracked;
 static unsigned int th143_sprites_untracked;
@@ -595,6 +596,7 @@ static bool th143_track(float* position, unsigned int kind) {
 static void th143_player_measure() {
 	th143_body_tracked = 0;
 	th143_options_tracked = 0;
+	th143_options_live = 0;
 	th143_shots_in_play = 0;
 	th143_shot_sprites_tracked = 0;
 	th143_sprites_untracked = 0;
@@ -625,15 +627,20 @@ static void th143_player_measure() {
 			(const char*)player + th143_player_options + i * th143_player_option_size;
 		if (*(const unsigned int*)slot == 0)
 			continue;
+		bool found = false;
 		for (int sprite_index = 0; sprite_index < 2; ++sprite_index) {
 			const unsigned int id = *(const unsigned int*)(
 				slot + th143_player_option_sprite + sprite_index * sizeof(unsigned int));
 			void* sprite = th143_sprite_by_id(id);
 			if (sprite == nullptr)
 				continue;
-			if (th143_track((float*)((char*)sprite + th143_sprite_position), th143_kind_body))
+			if (th143_track((float*)((char*)sprite + th143_sprite_position), th143_kind_body)) {
 				++th143_options_tracked;
+				found = true;
+			}
 		}
+		if (found)
+			++th143_options_live;
 	}
 
 	for (size_t i = 0; i < th143_player_shot_count; ++i) {
@@ -1079,6 +1086,12 @@ static bool th143_extra_presentation(float t) {
 	th143_player_advance(t);
 	if (Config::InterpolateBulletsAndLasers)
 		th143_lasers_advance(t);
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody ? th143_body_tracked : 0u,
+		Config::InterpolatePlayerBody ? th143_options_live : 0u,
+		Config::InterpolatePlayerShots ? th143_shot_sprites_tracked : 0u,
+		Config::InterpolateBulletsAndLasers ? th143_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th143_lasers_projected : 0u);
 	th143_render_objects();
 	th143_lasers_undo();
 	th143_player_undo();

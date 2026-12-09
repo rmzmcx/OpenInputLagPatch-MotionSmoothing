@@ -866,6 +866,18 @@ static void th12_player_advance(float t) {
 	}
 }
 
+static unsigned int th12_option_count() {
+	unsigned int count = 0;
+	for (unsigned int i = 0; i < th12_player_option_count; ++i) {
+		if (th12_motion_frame != th12_option_motions[i].frame)
+			continue;
+		if (th12_option_sprite_pos[i][0] != nullptr ||
+			th12_option_sprite_pos[i][1] != nullptr)
+			++count;
+	}
+	return count;
+}
+
 // ---------------------------------------------------------------------------
 // Frame interpolation, stage 1: the straight lasers
 // ---------------------------------------------------------------------------
@@ -1088,6 +1100,12 @@ static void th12_extra_presentation(IDirect3DDevice9* device, float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th12_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody ? th12_body_sprites : 0u,
+		Config::InterpolatePlayerBody ? th12_option_count() : 0u,
+		Config::InterpolatePlayerShots ? th12_shot_sprites : 0u,
+		Config::InterpolateBulletsAndLasers ? th12_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th12_lasers_projected : 0u);
 	// The text list goes back to how the game's own run of the walk found it, so this presentation
 	// draws the same text that one drew (see th12_text_record_count above)
 	th12_text_records_restore();

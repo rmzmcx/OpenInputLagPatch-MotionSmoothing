@@ -366,6 +366,7 @@ static unsigned int th11_sprites_untracked;
 static unsigned int th11_body_sprites;
 static unsigned int th11_option_sprites_moved;
 static unsigned int th11_shot_sprites_moved;
+static unsigned int th11_shots_projected;
 static float th11_player_movement;
 
 // Collects what the player owns this frame and works out what it moved by since the frame before.
@@ -470,6 +471,7 @@ static void th11_player_advance(float t) {
 	th11_body_sprites = 0;
 	th11_option_sprites_moved = 0;
 	th11_shot_sprites_moved = 0;
+	th11_shots_projected = 0;
 	th11_shifted_count = 0;
 
 	if (th11_bullets_held())
@@ -512,14 +514,29 @@ static void th11_player_advance(float t) {
 		for (unsigned int i = 0; i < th11_player_shot_count; ++i) {
 			if (th11_motion_frame != th11_shot_motions[i].frame)
 				continue;
+			bool moved = false;
 			for (int sprite = 0; sprite < 2; ++sprite) {
 				if (th11_shot_sprites[i][sprite] == nullptr)
 					continue;
 				th11_shift_sprite(th11_shot_sprites[i][sprite], th11_shot_motions[i], t);
 				++th11_shot_sprites_moved;
+				moved = true;
 			}
+			if (moved)
+				++th11_shots_projected;
 		}
 	}
+}
+
+static unsigned int th11_option_count() {
+	unsigned int count = 0;
+	for (unsigned int i = 0; i < th11_player_option_count; ++i) {
+		if (th11_motion_frame != th11_option_motions[i].frame)
+			continue;
+		if (th11_option_sprites[i][0] != nullptr || th11_option_sprites[i][1] != nullptr)
+			++count;
+	}
+	return count;
 }
 
 // ---------------------------------------------------------------------------
@@ -1039,6 +1056,12 @@ static void th11_extra_presentation(IDirect3DDevice9* device, float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th11_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody ? th11_body_sprites : 0u,
+		Config::InterpolatePlayerBody ? th11_option_count() : 0u,
+		Config::InterpolatePlayerShots ? th11_shots_projected : 0u,
+		Config::InterpolateBulletsAndLasers ? th11_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th11_lasers_projected : 0u);
 	// The stage's draw callbacks advance its transition (see th11_stage_save); put the object back
 	// afterwards so an extra pass cannot move the transition a second or third time
 	th11_stage_save();

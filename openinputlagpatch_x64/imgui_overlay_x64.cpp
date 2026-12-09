@@ -114,6 +114,7 @@ namespace X64Imgui {
 	static const OptionName kOptionName[] = {
 		{ "UseInGameImguiOverlay", "In-game settings", "游戏内设置界面", "ゲーム内設定画面" },
 		{ "ShowPatchAppliedMessage", "Startup notice", "启动提示", "起動時の通知" },
+		{ "ShowInterpolationDiagnostics", "Interpolation diagnostics", "显示补帧诊断数据", "補間診断を表示" },
 
 		{ "Interpolation", "Interpolation", "补帧", "フレーム補間" },
 		{ "PlayerBody", "Player body", "自机本体", "自機本体" },
@@ -152,6 +153,7 @@ namespace X64Imgui {
 	static const OptionHelp kOptionHelp[] = {
 		{ "UseInGameImguiOverlay", "0 turns the in-game settings window off completely.", "关闭后游戏内设置界面完全不可用。", "0 でゲーム内設定画面を完全に無効にします。" },
 		{ "ShowPatchAppliedMessage", "Whether the short notice that the patch is running is shown on startup.", "启动时是否在右下角显示补丁已生效的提示。", "起動時にパッチが動作中であることを右下に表示するかどうか。" },
+		{ "ShowInterpolationDiagnostics", "Shows the current interpolation object counts in the information tab. Only the information page changes.", "在信息页显示当前补帧对象的数量。只影响信息页的显示。", "情報タブに現在の補間対象の数を表示します。表示のみに影響します。" },
 
 		{ "Interpolation", "The extra frames are extrapolated, so no render latency is added.", "补帧使用外推法，不增加渲染延迟。", "補間は外挿で行うため描画遅延は増えません。" },
 		{ "PlayerBody", "Whether the extra frames extrapolate the player's body.", "补帧时是否外推自机本体。", "補間時に自機本体を外挿するかどうか。" },
@@ -229,6 +231,14 @@ namespace X64Imgui {
 		UiText::Register("info.logic", kStrings[0].info_logic, kStrings[1].info_logic, kStrings[2].info_logic);
 		UiText::Register("info.present", kStrings[0].info_present, kStrings[1].info_present, kStrings[2].info_present);
 		UiText::Register("info.shown", kStrings[0].info_shown, kStrings[1].info_shown, kStrings[2].info_shown);
+		UiText::Register("info.objects", "当前补帧对象（最近额外帧）", "Current interpolation objects (last extra frame)", "現在の補間対象（最後の追加フレーム）");
+		UiText::Register("info.extras", "额外帧（平均每逻辑帧）", "Extra frames (average per logic frame)", "追加フレーム（論理フレーム平均）");
+		UiText::Register("info.body", "自机本体", "Player body", "自機本体");
+		UiText::Register("info.options", "子机 / Option", "Options", "オプション");
+		UiText::Register("info.shots", "自机弹", "Player shots", "自機ショット");
+		UiText::Register("info.bullets", "敌弹", "Enemy bullets", "敵弾");
+		UiText::Register("info.lasers", "激光", "Lasers", "レーザー");
+		UiText::Register("info.off", "关闭", "off", "オフ");
 		UiText::Register("button.apply", "应用", "Apply", "適用");
 		UiText::Register("config.source", "当前配置文件", "Active config file", "使用中の設定ファイル");
 		UiText::Register("config.local", "游戏独立配置文件", "Game-specific config", "ゲーム専用設定");
@@ -1091,6 +1101,14 @@ namespace X64Imgui {
 #endif
 	}
 
+	static void DrawObjectStatus(const char* label, bool enabled, InterpolationDiag::Object object) {
+		if (!enabled) {
+			ImGui::TextDisabled("%s: %s", label, T("info.off"));
+			return;
+		}
+		ImGui::Text("%s: %u", label, InterpolationDiag::Count(object));
+	}
+
 	static void DrawInfoTab() {
 		ImGui::Text("%s: %.2f", S().info_logic, Limiter::game_fps);
 		double rate = 0.0;
@@ -1108,6 +1126,24 @@ namespace X64Imgui {
 		}
 		ImGui::Text("%s: %.2f", S().info_present, rate);
 		ImGui::Text("%s: %.1f fps", S().info_shown, overlay_present_rate());
+		if (Config::ShowInterpolationDiagnostics &&
+			(X64Config::Interpolation != 0 || X64Config::InterpolationFPS != 0)) {
+			ImGui::Separator();
+			ImGui::TextUnformatted(T("info.objects"));
+			const double fps = Limiter::game_fps;
+			const double extras = fps > 0.0 ? rate / fps - 1.0 : 0.0;
+			ImGui::Text("%s: %.2f", T("info.extras"), extras > 0.0 ? extras : 0.0);
+			DrawObjectStatus(T("info.body"), X64Config::InterpolatePlayerBody != FALSE,
+				InterpolationDiag::Object::PlayerBody);
+			DrawObjectStatus(T("info.options"), X64Config::InterpolatePlayerBody != FALSE,
+				InterpolationDiag::Object::PlayerOptions);
+			DrawObjectStatus(T("info.shots"), X64Config::InterpolatePlayerShots != FALSE,
+				InterpolationDiag::Object::PlayerShots);
+			DrawObjectStatus(T("info.bullets"), X64Config::InterpolateBulletsAndLasers != FALSE,
+				InterpolationDiag::Object::EnemyBullets);
+			DrawObjectStatus(T("info.lasers"), X64Config::InterpolateBulletsAndLasers != FALSE,
+				InterpolationDiag::Object::EnemyLasers);
+		}
 	}
 
 	static void DrawConfigTabX64() {
@@ -1230,6 +1266,8 @@ namespace X64Imgui {
 			L"Rendering", L"PlayerShots", false);
 		OptionBool("BulletsAndLasers", &X64Config::InterpolateBulletsAndLasers,
 			L"Rendering", L"BulletsAndLasers", false);
+		OptionBool("ShowInterpolationDiagnostics", &Config::ShowInterpolationDiagnostics,
+			L"Imgui", L"ShowInterpolationDiagnostics", false);
 
 		ImGui::TextDisabled("[Option]");
 		OptionBool("ReplaySpeedControl", &Config::ReplaySpeedControl,

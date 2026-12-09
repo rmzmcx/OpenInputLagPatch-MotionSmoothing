@@ -1827,6 +1827,14 @@ static bool th125_extra_presentation(IDirect3DDevice9* device, float t) {
 		th125_bullets_advance(t);
 	th125_player_advance(t);
 	th125_lasers_advance(t);
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody && th125_player_points_projected != 0 ? 1u : 0u,
+		0u,
+		0u,
+		Config::InterpolateBulletsAndLasers ? th125_bullets_projected : 0u,
+		Config::InterpolateBulletsAndLasers
+			? th125_lasers_line_projected + th125_lasers_infinite_projected
+			: 0u);
 	th125_extra_draw_state_save();
 	th125_draw_probe_collect();
 	th125_in_extra = true;

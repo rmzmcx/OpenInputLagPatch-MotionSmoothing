@@ -142,6 +142,7 @@
     <ClInclude Include="common\fps_target.h" />
     <ClInclude Include="common\games.h" />
     <ClInclude Include="common\limiter.h" />
+    <ClInclude Include="common\interpolation_diag.h" />
     <ClInclude Include="common\overlay.h" />
     <ClInclude Include="common\patch_util.h" />
     <ClInclude Include="common\player_interpolation.h" />

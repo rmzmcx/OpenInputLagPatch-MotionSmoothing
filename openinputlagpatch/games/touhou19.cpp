@@ -646,6 +646,7 @@ static float* th19_player_written[2];
 static float th19_player_written_value[2][3];
 static const size_t th19_players_saved_max = 2;
 static unsigned int th19_players_moved;
+static unsigned int th19_players_live;
 static float th19_player_movement; // the largest step seen since the last dump, in pixels
 static float th19_player_step_sum; // the steps added up, over the frames that had one
 static unsigned int th19_player_step_frames;
@@ -671,6 +672,7 @@ static Th19PredictionSample th19_prediction_sample[2];
 // Measures where the player is and how far it moved, once per game frame, where the game has
 // finished its own (in the present before the extra presentations run)
 static void th19_player_measure() {
+	th19_players_live = 0;
 	if (th19_bullets_held())
 		return;
 
@@ -714,6 +716,7 @@ static void th19_player_measure() {
 		}
 		motion.player = player;
 		motion.tracked = true;
+		++th19_players_live;
 	}
 }
 
@@ -937,6 +940,133 @@ static void th19_player_undo() {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Frame interpolation, stage 1: the player's own options
+// ---------------------------------------------------------------------------
+//
+// PlayerInf owns two option arrays: 10 slots at +0x700 and 12 at +0x1290, both 0x128 bytes
+// apart. The cleanup path in sub_549830 releases two sprite ids per slot: live at +0x00 and the
+// ids at +0xDC/+0xE0. The game writes the slot's position into those sprites, so the sprites are
+// what an extra presentation moves.
+static const size_t th19_option_arrays[2] = { 0x700, 0x1290 };
+static const size_t th19_option_counts[2] = { 10, 12 };
+static const size_t th19_option_stride = 0x128;
+static const size_t th19_option_sprites = 0xDC;
+static const size_t th19_option_slot_count = 10 + 12;
+
+struct Th19OptionMotion {
+	void* sprite;
+	unsigned int id;
+	bool tracked;
+	float position[3];
+	float delta[3];
+};
+
+static Th19OptionMotion th19_option_motion[2][th19_option_slot_count][2];
+static float* th19_option_written[2][th19_option_slot_count][2];
+static float th19_option_written_value[2][th19_option_slot_count][2][3];
+static unsigned int th19_options_live;
+
+static size_t th19_option_slot_array(size_t slot) {
+	return slot < th19_option_counts[0] ? 0 : 1;
+}
+
+static size_t th19_option_slot_index(size_t slot) {
+	return slot < th19_option_counts[0] ? slot : slot - th19_option_counts[0];
+}
+
+static void th19_options_measure() {
+	th19_options_live = 0;
+	if (th19_bullets_held())
+		return;
+
+	for (size_t side = 0; side < 2; ++side) {
+		char* player = *(char**)(th19_side_table + th19_side_stride * side + 4);
+		const bool slots_readable = player != nullptr &&
+			th19_readable(player + th19_option_arrays[0],
+				th19_option_arrays[1] + th19_option_counts[1] * th19_option_stride -
+					th19_option_arrays[0]);
+		for (size_t slot = 0; slot < th19_option_slot_count; ++slot) {
+			const size_t array = th19_option_slot_array(slot);
+			const size_t index = th19_option_slot_index(slot);
+			const char* option = !slots_readable
+				? nullptr
+				: player + th19_option_arrays[array] + index * th19_option_stride;
+			const bool live = option != nullptr && *(const int*)option != 0;
+			for (size_t sprite_index = 0; sprite_index < 2; ++sprite_index) {
+				Th19OptionMotion& motion = th19_option_motion[side][slot][sprite_index];
+				const unsigned int id = live
+					? *(const unsigned int*)(option + th19_option_sprites + sprite_index * 4)
+					: 0;
+				void* sprite = live ? th19_sprite_for_id(id) : nullptr;
+				if (sprite == nullptr) {
+					motion.tracked = false;
+					motion.sprite = nullptr;
+					motion.id = 0;
+					continue;
+				}
+
+				const float* position = (const float*)((char*)sprite + th19_sprite_position);
+				for (int axis = 0; axis < 3; ++axis) {
+					float delta = 0.0f;
+					if (motion.tracked && motion.sprite == sprite && motion.id == id)
+						delta = position[axis] - motion.position[axis];
+					if (!(fabsf(delta) <= 48.0f))
+						delta = 0.0f;
+					motion.delta[axis] = delta;
+					motion.position[axis] = position[axis];
+				}
+				motion.sprite = sprite;
+				motion.id = id;
+				motion.tracked = true;
+			}
+			if (live)
+				++th19_options_live;
+		}
+	}
+}
+
+static void th19_options_advance(float t) {
+	if (th19_bullets_held())
+		return;
+
+	for (size_t side = 0; side < 2; ++side)
+		for (size_t slot = 0; slot < th19_option_slot_count; ++slot)
+			for (size_t sprite = 0; sprite < 2; ++sprite)
+				th19_option_written[side][slot][sprite] = nullptr;
+
+	for (size_t side = 0; side < 2; ++side) {
+		for (size_t slot = 0; slot < th19_option_slot_count; ++slot) {
+			for (size_t sprite_index = 0; sprite_index < 2; ++sprite_index) {
+				const Th19OptionMotion& motion = th19_option_motion[side][slot][sprite_index];
+				if (!motion.tracked || motion.sprite == nullptr)
+					continue;
+				float* written = (float*)((char*)motion.sprite + th19_sprite_position);
+				for (int axis = 0; axis < 3; ++axis) {
+					th19_option_written_value[side][slot][sprite_index][axis] = written[axis];
+					written[axis] += motion.delta[axis] * t;
+				}
+				th19_option_written[side][slot][sprite_index] = written;
+			}
+		}
+	}
+}
+
+static void th19_options_undo() {
+	for (size_t side = 0; side < 2; ++side) {
+		for (size_t slot = 0; slot < th19_option_slot_count; ++slot) {
+			for (size_t sprite = 0; sprite < 2; ++sprite) {
+				float* written = th19_option_written[side][slot][sprite];
+				if (written == nullptr)
+					continue;
+				for (int axis = 0; axis < 3; ++axis)
+					written[axis] = th19_option_written_value[side][slot][sprite][axis];
+				th19_option_written[side][slot][sprite] = nullptr;
+			}
+		}
+	}
+}
+
 // Whether the positions the extra presentations moved really were put back. They always should
 // be, but it is an assumption until something counts the times they weren't: an extra
 // presentation that left the player moved would be a step the game's own logic then walks on top
@@ -964,43 +1094,57 @@ static void th19_player_check_restored() {
 // Frame interpolation, stage 1: the player's own shots
 // ---------------------------------------------------------------------------
 //
-// The shots live in a pool the player owns: 16 slots of 0x128 bytes whose position is at
-// slot+0x650. The game's own code says so at 0x54EAF4, where it indexes them - the pool is
-// [player+0x124]'s +4, the slot is idx * 0x128, the position is read at slot+0x650, and the index
-// is masked with 0xF, which is where the 16 comes from. The holder's +4 is the pool itself, at
-// player+0x1CFC (the same back reference shape +0x3C and +0xC4 have), which puts the first slot's
-// position at player+0x234C - exactly where the scan that found them reported the first one, with
-// the same 0x128 between them.
+// The shots are 0x128 byte objects allocated by the shot manager at player+0x22F8. The manager
+// keeps the active ones on a list whose head is at manager+0x12840; a shot's next link is its
+// +0x04. Each shot keeps its position at +0x54, the sprite id at +0x14 and its live state at
+// +0x9C (1 flying, 2 finishing). The constructor sub_54E960 writes those fields, and the update
+// sub_54DF10 copies +0x54 into the sprite's +0x614.
 //
 // There is no velocity to read - a shot moves by whatever the per character code makes it move by
 // - so they are measured the way the player is: the step the game's own frame made is kept, and an
 // extra presentation draws them that step's t further along.
 
-static const size_t th19_shot_pool = 0x1CFC;  // in the player: the first of 16 slots of 0x128
-static const size_t th19_shot_slots = 16;
-static const size_t th19_shot_stride = 0x128;
-static const size_t th19_shot_position = 0x650; // in a slot: its position, 3 floats
+static const size_t th19_shot_manager = 0x22F8; // in the player: the shot manager
+static const size_t th19_shot_list = 0x12840;   // in it: the first active shot object
+static const size_t th19_shot_next = 0x04;      // in a shot: the next active one
+static const size_t th19_shot_position = 0x54;  // in a shot: its position, 3 floats
 static const size_t th19_shot_sprite_id = 0x14; // ...and the id of the sprite that draws it
+static const size_t th19_shot_live = 0x9C;      // 0 free, 1 flying, 2 finishing
+static const size_t th19_shots_max = 256;
 
 struct Th19ShotMotion {
-	char* player;
+	char* object;
+	unsigned int id;
+	bool seen;
 	bool tracked;
 	float position[3];
 	float delta[3];
 };
-static Th19ShotMotion th19_shot_motion[2][th19_shot_slots];
-static float* th19_shot_written[2][th19_shot_slots];
-static float th19_shot_written_value[2][th19_shot_slots][3];
-static float* th19_shot_sprite_written[2][th19_shot_slots];
-static float th19_shot_sprite_written_value[2][th19_shot_slots][3];
+static Th19ShotMotion th19_shot_motion[2][th19_shots_max];
+static size_t th19_shot_motions[2];
+static float* th19_shot_written[2][th19_shots_max];
+static float th19_shot_written_value[2][th19_shots_max][3];
+static float* th19_shot_sprite_written[2][th19_shots_max];
+static float th19_shot_sprite_written_value[2][th19_shots_max][3];
 static unsigned int th19_shots_in_play;
 static unsigned int th19_shots_moved;
 static unsigned int th19_shots_with_sprite;
 static unsigned int th19_shots_without_sprite;
 
-static float* th19_shot_position_at(char* player, size_t slot) {
-	char* position = player + th19_shot_pool + th19_shot_stride * slot + th19_shot_position;
-	return th19_readable(position, 12) ? (float*)position : nullptr;
+static Th19ShotMotion* th19_shot_motion_for(size_t side, char* object, unsigned int id) {
+	Th19ShotMotion* free_motion = nullptr;
+	for (size_t i = 0; i < th19_shot_motions[side]; ++i) {
+		Th19ShotMotion& motion = th19_shot_motion[side][i];
+		if (motion.object == object && motion.id == id)
+			return &motion;
+		if (!motion.seen && free_motion == nullptr)
+			free_motion = &motion;
+	}
+	if (th19_shot_motions[side] >= th19_shots_max)
+		return free_motion;
+	Th19ShotMotion& motion = th19_shot_motion[side][th19_shot_motions[side]++];
+	motion = {};
+	return &motion;
 }
 
 // Measures where each shot is and how far it moved, once per game frame (see th19_player_measure)
@@ -1010,40 +1154,61 @@ static void th19_shots_measure() {
 		return;
 
 	for (size_t side = 0; side < 2; ++side) {
-		char* player = *(char**)(th19_side_table + th19_side_stride * side + 4);
-		for (size_t slot = 0; slot < th19_shot_slots; ++slot) {
-			Th19ShotMotion& motion = th19_shot_motion[side][slot];
-			const float* position = th19_shot_position_at(player, slot);
-			if (position == nullptr) {
-				motion.tracked = false;
-				continue;
-			}
+		for (size_t i = 0; i < th19_shot_motions[side]; ++i)
+			th19_shot_motion[side][i].seen = false;
 
-			float move = 0.0f;
-			for (int axis = 0; axis < 3; ++axis) {
-				float delta = 0.0f;
-				if (motion.tracked && motion.player == player) {
-					delta = position[axis] - motion.position[axis];
-					if (!(fabsf(delta) <= 48.0f))
-						delta = 0.0f;
+		char* player = *(char**)(th19_side_table + th19_side_stride * side + 4);
+		char* manager = player == nullptr ? nullptr : player + th19_shot_manager;
+		char* object = manager == nullptr || !th19_readable(manager + th19_shot_list, 4)
+			? nullptr
+			: *(char**)(manager + th19_shot_list);
+		for (size_t guard = 0; object != nullptr && guard < th19_shots_max * 4; ++guard) {
+			char* next = *(char**)(object + th19_shot_next);
+			const int state = *(const int*)(object + th19_shot_live);
+			if (state != 0) {
+				const unsigned int id = *(const unsigned int*)(object + th19_shot_sprite_id);
+				Th19ShotMotion* motion = th19_shot_motion_for(side, object, id);
+				if (motion != nullptr) {
+					const float* position = (const float*)(object + th19_shot_position);
+					for (int axis = 0; axis < 3; ++axis) {
+						float delta = 0.0f;
+						if (motion->tracked && motion->object == object && motion->id == id) {
+							delta = position[axis] - motion->position[axis];
+							if (!(fabsf(delta) <= 48.0f))
+								delta = 0.0f;
+						}
+						motion->delta[axis] = delta;
+						motion->position[axis] = position[axis];
+					}
+					motion->object = object;
+					motion->id = id;
+					motion->tracked = true;
+					motion->seen = true;
 				}
-				motion.delta[axis] = delta;
-				motion.position[axis] = position[axis];
-				move += delta * delta;
-			}
-			motion.player = player;
-			motion.tracked = true;
-			if (sqrtf(move) > 0.0f)
 				++th19_shots_in_play;
+			}
+			object = next;
 		}
+
+		// Drop objects the game has released, so a later shot reusing the same address starts
+		// without a step from the old one.
+		size_t kept = 0;
+		for (size_t i = 0; i < th19_shot_motions[side]; ++i) {
+			if (!th19_shot_motion[side][i].seen)
+				continue;
+			if (kept != i)
+				th19_shot_motion[side][kept] = th19_shot_motion[side][i];
+			++kept;
+		}
+		th19_shot_motions[side] = kept;
 	}
 }
 
 static void th19_shots_advance(float t) {
 	for (size_t side = 0; side < 2; ++side)
-		for (size_t slot = 0; slot < th19_shot_slots; ++slot) {
-			th19_shot_written[side][slot] = nullptr;
-			th19_shot_sprite_written[side][slot] = nullptr;
+		for (size_t i = 0; i < th19_shots_max; ++i) {
+			th19_shot_written[side][i] = nullptr;
+			th19_shot_sprite_written[side][i] = nullptr;
 		}
 	th19_shots_moved = 0;
 	th19_shots_with_sprite = 0;
@@ -1053,37 +1218,35 @@ static void th19_shots_advance(float t) {
 		return;
 
 	for (size_t side = 0; side < 2; ++side) {
-		for (size_t slot = 0; slot < th19_shot_slots; ++slot) {
-			const Th19ShotMotion& motion = th19_shot_motion[side][slot];
-			if (!motion.tracked || motion.player == nullptr)
+		for (size_t i = 0; i < th19_shot_motions[side]; ++i) {
+			const Th19ShotMotion& motion = th19_shot_motion[side][i];
+			if (!motion.tracked || motion.object == nullptr)
 				continue;
-			float* position = th19_shot_position_at(motion.player, slot);
-			if (position == nullptr)
+			if (*(const int*)(motion.object + th19_shot_live) == 0)
 				continue;
+			float* position = (float*)(motion.object + th19_shot_position);
 			for (int axis = 0; axis < 3; ++axis) {
-				th19_shot_written_value[side][slot][axis] = position[axis];
+				th19_shot_written_value[side][i][axis] = position[axis];
 				position[axis] += motion.delta[axis] * t;
 			}
-			th19_shot_written[side][slot] = position;
+			th19_shot_written[side][i] = position;
 			++th19_shots_moved;
 
 			// The sprite that draws the shot keeps its own copy of the position, and it is the
 			// copy the drawing code reads (the game's own update writes it there, at 0x54EFF1:
 			// movq [sprite+614h], [object+54h]) - so it has to be moved too, the same way the
 			// bullets' and the aura's sprites do
-			// The id is 0x40 before the position: a shot is one element of the pool (the pool's
-			// base, player+0x22F8, is what the shot's own constructor stores at [shot+0x120]),
-			// and an element has the id at +0x14 and the position at +0x54 (the code that reads it
-			// pushes [element+14h] and reads [element+54h], at 0x54ED93 and 0x54EFEC)
-			const unsigned int id = *(const unsigned int*)((char*)position - 0x40);
+			// The id at +0x14 and the position at +0x54 are the fields the shot's own constructor
+			// writes and the update copies into the sprite (0x54ED93 and 0x54EFEC).
+			const unsigned int id = *(const unsigned int*)(motion.object + th19_shot_sprite_id);
 			void* sprite = th19_sprite_for_id(id);
 			if (sprite != nullptr) {
 				float* drawn = (float*)((char*)sprite + th19_sprite_position);
 				for (int axis = 0; axis < 3; ++axis) {
-					th19_shot_sprite_written_value[side][slot][axis] = drawn[axis];
+					th19_shot_sprite_written_value[side][i][axis] = drawn[axis];
 					drawn[axis] = position[axis];
 				}
-				th19_shot_sprite_written[side][slot] = drawn;
+				th19_shot_sprite_written[side][i] = drawn;
 				++th19_shots_with_sprite;
 			} else {
 				++th19_shots_without_sprite;
@@ -1094,18 +1257,18 @@ static void th19_shots_advance(float t) {
 
 static void th19_shots_undo() {
 	for (size_t side = 0; side < 2; ++side) {
-		for (size_t slot = 0; slot < th19_shot_slots; ++slot) {
-			float* position = th19_shot_written[side][slot];
+		for (size_t i = 0; i < th19_shots_max; ++i) {
+			float* position = th19_shot_written[side][i];
 			if (position == nullptr)
 				continue;
 			for (int axis = 0; axis < 3; ++axis)
-				position[axis] = th19_shot_written_value[side][slot][axis];
-			th19_shot_written[side][slot] = nullptr;
-			float* drawn = th19_shot_sprite_written[side][slot];
+				position[axis] = th19_shot_written_value[side][i][axis];
+			th19_shot_written[side][i] = nullptr;
+			float* drawn = th19_shot_sprite_written[side][i];
 			if (drawn != nullptr) {
 				for (int axis = 0; axis < 3; ++axis)
-					drawn[axis] = th19_shot_sprite_written_value[side][slot][axis];
-				th19_shot_sprite_written[side][slot] = nullptr;
+					drawn[axis] = th19_shot_sprite_written_value[side][i][axis];
+				th19_shot_sprite_written[side][i] = nullptr;
 			}
 		}
 	}
@@ -1175,7 +1338,7 @@ static const float th19_laser_growth_max = 256.0f;
 // LaserInfiniteInf (the two other kinds are the endless one, whose update is a stub, and the
 // curve one, which is not a straight beam)
 static bool th19_laser_straight(const void* object) {
-	if (!th19_readable(object, 4))
+	if (object == nullptr)
 		return false;
 	const DWORD vtable = *(const DWORD*)object;
 	return vtable == rebase(0x005A885C) || vtable == rebase(0x005A873C);
@@ -1282,16 +1445,13 @@ static void th19_lasers_measure() {
 		void* node = *(void**)(manager + th19_laser_newest);
 		for (unsigned int guard = 0; node != nullptr && guard < count + 8 && guard < th19_lasers_max;
 			++guard) {
-			if (!th19_readable(node, 8))
-				break;
 			void* object = *(void**)node;
 			void* previous = *(void**)((char*)node + th19_laser_previous);
 
 			// The draw walk leaves out a laser whose state says so, so there is nothing on screen
-			// to project for it; every other field read here is behind a readability check
+			// to project for it
 			if (th19_laser_straight(object) &&
-				*(const int*)((char*)object + th19_laser_state) != 1 &&
-				th19_readable((char*)object + th19_laser_position, 12)) {
+				*(const int*)((char*)object + th19_laser_state) != 1) {
 				++th19_lasers_in_play;
 				th19_laser_track(object);
 			}
@@ -1324,8 +1484,7 @@ static void th19_lasers_advance(float t) {
 	for (size_t i = 0; i < th19_laser_motions; ++i) {
 		Th19LaserMotion& motion = th19_laser_motion[i];
 		motion.written = false;
-		if (motion.object == nullptr || !th19_laser_straight(motion.object) ||
-			!th19_readable((char*)motion.object + th19_laser_position, 12))
+		if (!th19_laser_straight(motion.object))
 			continue;
 
 		float* position = (float*)((char*)motion.object + th19_laser_position);
@@ -1353,8 +1512,7 @@ static void th19_lasers_undo() {
 		if (!motion.written)
 			continue;
 		motion.written = false;
-		if (motion.object == nullptr || !th19_laser_straight(motion.object) ||
-			!th19_readable((char*)motion.object + th19_laser_position, 12))
+		if (!th19_laser_straight(motion.object))
 			continue;
 
 		float* position = (float*)((char*)motion.object + th19_laser_position);
@@ -1757,11 +1915,14 @@ void th19_diag_dump() {
 	// move further per frame than it should
 	fprintf(file, "player: %u restore(s) wrong (should stay 0)\n", th19_player_restore_mismatch);
 	th19_player_restore_mismatch = 0;
-	// The player's own shots (see th19_shots_measure): 16 slots, both sides
+	// The player's own shots (see th19_shots_measure): the active objects on both sides' shot
+	// managers
 	fprintf(file, "shots: %u in play, %u projected (both sides, last presentation)\n",
 		th19_shots_in_play, th19_shots_moved);
 	fprintf(file, "shots: %u of the projected had the sprite that draws them (%u without)\n",
 		th19_shots_with_sprite, th19_shots_without_sprite);
+	fprintf(file, "options: %u live slot(s) (both sides, last game frame)\n",
+		th19_options_live);
 	// The lasers (see th19_lasers_measure). The last line counts the same objects from the other
 	// side - out of each manager's own counter rather than by walking its list - so a walk that
 	// stopped finding lasers would say so right here: the only difference the two can have is a
@@ -1845,6 +2006,7 @@ static void th19_extra_presentation(float t) {
 	}
 	if (Config::InterpolatePlayerBody) {
 		th19_player_advance(t);
+		th19_options_advance(t);
 	}
 	if (Config::InterpolatePlayerShots) {
 		th19_shots_advance(t);
@@ -1852,6 +2014,12 @@ static void th19_extra_presentation(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th19_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody ? th19_players_live : 0u,
+		Config::InterpolatePlayerBody ? th19_options_live : 0u,
+		Config::InterpolatePlayerShots ? th19_shots_in_play : 0u,
+		Config::InterpolateBulletsAndLasers ? th19_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th19_lasers_projected : 0u);
 	// The text list goes back to how the game's own pass of the walk found it, so this
 	// presentation appends its records where that pass put its own and draws the same text it drew
 	// (see th19_text_record_count above)
@@ -1868,6 +2036,7 @@ static void th19_extra_presentation(float t) {
 	th19_stage_restore();
 	th19_lasers_undo();
 	th19_shots_undo();
+	th19_options_undo();
 	th19_player_undo();
 	th19_bullets_undo();
 	th19_draw_sprite_queue(*th19_sprite_manager);
@@ -1929,6 +2098,7 @@ static HRESULT th19_present_hook() {
 	// th19_shots_measure and th19_lasers_measure)
 	th19_player_measure();
 	th19_player_predict();
+	th19_options_measure();
 	th19_shots_measure();
 	th19_lasers_measure();
 
@@ -2017,6 +2187,16 @@ static HRESULT th19_present_hook() {
 	// The extra presentations have put the player's position back by now, and this says whether
 	// they really did (see th19_player_check_restored)
 	th19_player_check_restored();
+
+	// The objects measured above are what the next extra presentation would move. Report them
+	// again after the presentation loop so a frame whose extras were all dropped for lack of time
+	// does not briefly show zero, while a menu with no player still reports zero.
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody ? th19_players_live : 0u,
+		Config::InterpolatePlayerBody ? th19_options_live : 0u,
+		Config::InterpolatePlayerShots ? th19_shots_in_play : 0u,
+		Config::InterpolateBulletsAndLasers && th19_players_live != 0 ? th19_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers && th19_players_live != 0 ? th19_lasers_projected : 0u);
 
 	// Record the frame for the diagnostics
 	{

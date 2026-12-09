@@ -13,10 +13,14 @@
 #include "config.h"
 #include "touhou95.h"
 #include "player_interpolation.h"
+#include "interpolation_diag.h"
 
 using namespace Touhou95;
 
 CReplayManager** CReplayManager::InstancePtr = (CReplayManager**)0x004C4E74;
+static unsigned int th95_projected_bullet_count;
+static unsigned int th95_projected_laser_count;
+static unsigned int th95_projected_player_count;
 
 // The game's draw pass uses globals rather than an argument: the window/render object is the
 // object at 0x4C4670, AnmManager is the pointer at 0x4CA1B8, and the draw chain is the second
@@ -683,6 +687,14 @@ static bool th95_extra_draw_pass(float t) {
         th95_bullets_advance(t);
         th95_lasers_advance(t);
     }
+    InterpolationDiag::Report(
+        interpolatePlayerBody && th95_projected_player_count != 0 ? 1u : 0u,
+        interpolatePlayerBody && th95_projected_player_count > 1
+            ? th95_projected_player_count - 1
+            : 0u,
+        0u,
+        interpolateBulletsAndLasers ? th95_projected_bullet_count : 0u,
+        interpolateBulletsAndLasers ? th95_projected_laser_count : 0u);
 
     th95_in_extra_draw = true;
     th95_run_draw_chain(th95_chain);
@@ -861,8 +873,6 @@ struct Th95ProjectedBullet {
 };
 
 static Th95ProjectedBullet th95_projected_bullets[th95_bullet_slots];
-static unsigned int th95_projected_bullet_count;
-
 static void th95_bullets_advance(float t) {
     unsigned char* manager = *(unsigned char**)0x004BDD98;
     th95_projected_bullet_count = 0;
@@ -1021,8 +1031,6 @@ struct Th95ProjectedLaser {
 };
 
 static Th95ProjectedLaser th95_projected_lasers[th95_laser_count];
-static unsigned int th95_projected_laser_count;
-
 static void th95_lasers_advance(float t) {
     unsigned char* manager = *(unsigned char**)0x004C45E0;
     th95_projected_laser_count = 0;
@@ -1200,8 +1208,6 @@ struct Th95ProjectedPlayerPoint {
 
 static Th95ProjectedPlayerPoint
     th95_projected_player[th95_player_motion_points];
-static unsigned int th95_projected_player_count;
-
 static void th95_player_advance(float t) {
     unsigned char* player = *(unsigned char**)0x004C4E70;
     th95_projected_player_count = 0;

@@ -1177,6 +1177,8 @@ static const unsigned int th6_player_bullets_offset = 0xA28;       // PlayerBull
 static const unsigned int th6_player_bullet_size = 0x158;
 static const unsigned int th6_player_bullet_sprite_pos_offset = 0x90; // the drawn position
 static const unsigned int th6_player_bullet_state_offset = 0x14E;     // 16 bit
+static const unsigned int th6_player_state_offset = 0x9E0;
+static const unsigned int th6_player_orb_state_offset = 0x9E2;
 static const unsigned int th6_player_bullets_max = 80;
 static unsigned char* th6_player = (unsigned char*)0x006CA628;     // g_Player
 static const unsigned int th6_orbs = 2;
@@ -1748,6 +1750,17 @@ static void th6_extra_presentation(float t) {
     if (interpolateBulletsAndLasers) {
         th6_lasers_advance(t);
     }
+    const bool gameplay = CEngine::Instance->state == 2;
+    const int player_state = *(const signed char*)(th6_player + th6_player_state_offset);
+    const bool options_drawn =
+        *(const signed char*)(th6_player + th6_player_orb_state_offset) != 0 &&
+        (player_state == 0 || player_state == 3);
+    InterpolationDiag::Report(
+        gameplay && interpolatePlayerBody ? 1u : 0u,
+        gameplay && interpolatePlayerBody && options_drawn ? 2u : 0u,
+        gameplay && interpolatePlayerShots ? th6_shots_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th6_bullets_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th6_lasers_projected : 0u);
 
     // The game counts its own frame rate off this pass (see the comment above), so its state is put
     // back around it. The main menu fade counter is advanced by the same pass and has to be put

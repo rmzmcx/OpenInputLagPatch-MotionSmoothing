@@ -655,6 +655,12 @@ static void th17_bullets_undo() {
 static void** const th17_player = (void**)0x004B77D0;
 static const size_t th17_player_position = 0x610;       // the player's own position, 3 floats
 static const size_t th17_player_shot_sprite = 0x19094;  // the sprite its own shot is drawn with
+static const size_t th17_player_options_a = 0x660;      // the first option array
+static const size_t th17_player_options_a_count = 4;
+static const size_t th17_player_options_b = 0x9F0;      // the second one
+static const size_t th17_player_options_b_count = 8;
+static const size_t th17_player_option_size = 0xE4;
+static const size_t th17_player_option_sprite = 0xB0;   // 2 object ids
 static const size_t th17_player_shots = 0x1110;         // 256 slots of 0xE0 bytes
 static const size_t th17_player_shot_count = 256;
 static const size_t th17_player_shot_size = 0xE0;
@@ -678,6 +684,7 @@ static const float th17_max_step = 48.0f;
 // One thing to move for an extra presentation: the sprite object whose position is shifted. What
 // the sprite moved by is measured on that same position, so the entry only has to remember it.
 static const size_t th17_tracked_max = 1 + 1
+	+ (th17_player_options_a_count + th17_player_options_b_count) * 2
 	+ 40 * th17_beast_sprite_count
 	+ th17_player_shot_count;
 
@@ -703,6 +710,8 @@ static float th17_player_movement;
 // Diagnostics: how many sprites this frame couldn't be given a movement record (see
 // th17_sprite_motion - it should stay 0)
 static unsigned int th17_sprites_untracked;
+static unsigned int th17_options_live;
+static unsigned int th17_shots_live;
 
 // The sprite object an id refers to: the same lookup the game does (0x476470), written out
 // instead of called (see the comment above).
@@ -815,6 +824,8 @@ static void th17_track(float* position, unsigned int kind) {
 static void th17_player_measure() {
 	th17_tracked_count = 0;
 	th17_sprites_untracked = 0;
+	th17_options_live = 0;
+	th17_shots_live = 0;
 	++th17_motion_frame;
 
 	void* player = *th17_player;
@@ -841,6 +852,30 @@ static void th17_player_measure() {
 			th17_track((float*)((char*)object + th17_object_position), th17_kind_shot);
 	}
 
+	// The options: two arrays of slots of 0xE4 bytes, 4 and 8 of them. A live slot keeps the
+	// two sprite ids it is drawn with at +0xB0/+0xB4, and the update writes its position into
+	// those sprites before moving them.
+	const size_t option_arrays[2][2] = {
+		{ th17_player_options_a, th17_player_options_a_count },
+		{ th17_player_options_b, th17_player_options_b_count },
+	};
+	for (size_t array = 0; array < 2; ++array) {
+		for (size_t i = 0; i < option_arrays[array][1]; ++i) {
+			const char* slot = (const char*)player + option_arrays[array][0] +
+				i * th17_player_option_size;
+			if (*(const int*)slot == 0)
+				continue;
+			for (int sprite = 0; sprite < 2; ++sprite) {
+				void* object = th17_object_by_id(
+					*(const unsigned int*)(slot + th17_player_option_sprite + sprite * 4));
+				if (object == nullptr)
+					continue;
+				th17_track((float*)((char*)object + th17_object_position), th17_kind_body);
+			}
+			++th17_options_live;
+		}
+	}
+
 	// The beast spirits and the sprites the roar draws with them, which sit on the player too
 	void* manager = *th17_beast_manager;
 	if (manager != nullptr) {
@@ -860,6 +895,7 @@ static void th17_player_measure() {
 		const char* slot = (const char*)player + th17_player_shots + i * th17_player_shot_size;
 		if (*(const int*)(slot + th17_player_shot_live) == 0)
 			continue;
+		++th17_shots_live;
 		void* object = th17_object_by_id(*(const unsigned int*)(slot + th17_player_shot_sprite_id));
 		if (object == nullptr)
 			continue;
@@ -1229,6 +1265,12 @@ static void th17_extra_presentation(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th17_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody && th17_tracked_count != 0 ? 1u : 0u,
+		Config::InterpolatePlayerBody ? th17_options_live : 0u,
+		Config::InterpolatePlayerShots ? th17_shots_live : 0u,
+		Config::InterpolateBulletsAndLasers ? th17_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th17_lasers_projected : 0u);
 	// The text list goes back to how the game's own run of the walk found it, so this presentation
 	// draws the same text that one drew (see th17_text_record_count above)
 	th17_text_records_restore();

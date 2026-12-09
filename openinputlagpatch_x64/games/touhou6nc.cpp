@@ -92,6 +92,7 @@ constexpr uintptr_t kPlayerDiagonal = 0x7868;
 constexpr uintptr_t kPlayerFocusDiagonal = 0x786C;
 constexpr uintptr_t kPlayerOptionsOffset = 0x7880;
 constexpr size_t kPlayerOptionSize = 12;
+constexpr uintptr_t kPlayerOptionsVisible = 0x79F8;
 constexpr uintptr_t kPlayerShotsOffset = 0x410;
 constexpr unsigned int kPlayerShotCount = 80;
 constexpr size_t kPlayerShotSize = 0x170;
@@ -1885,6 +1886,7 @@ bool interpolation_eligible() {
 }
 
 unsigned int next_extra_presentations(LARGE_INTEGER& spacing) {
+	InterpolationDiag::BeginFrame();
 	spacing.QuadPart = 0;
 	const double rate = interpolation_present_rate();
 	if (!interpolation_eligible() || rate <= Limiter::game_fps) {
@@ -2516,6 +2518,21 @@ uintptr_t __fastcall frame_compose_hook() {
 			advance_player_shots(t);
 		if (X64Config::InterpolateBulletsAndLasers && !enemy_blocked)
 			advance_lasers(t);
+		InterpolationDiag::Report(
+			X64Config::InterpolatePlayerBody && current_frame_player_projected ? 1u : 0u,
+			X64Config::InterpolatePlayerBody && current_frame_player_projected &&
+				*(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerOptionsVisible) != 0 &&
+				(*(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerStateOffset) == 0 ||
+				 *(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerStateOffset) == 3)
+				? 2u
+				: 0u,
+			X64Config::InterpolatePlayerShots ? current_frame_player_shots_projected : 0u,
+			X64Config::InterpolateBulletsAndLasers && !enemy_blocked
+				? current_frame_bullets_projected
+				: 0u,
+			X64Config::InterpolateBulletsAndLasers && !enemy_blocked
+				? current_frame_lasers_projected
+				: 0u);
 		extra_render_active = true;
 		render_chain();
 		extra_render_active = false;

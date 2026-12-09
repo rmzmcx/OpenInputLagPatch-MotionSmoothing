@@ -1252,6 +1252,8 @@ static const unsigned int th7_player_bullets_offset = 0x2444;            // Play
 static const unsigned int th7_player_bullet_size = 0x364;
 static const unsigned int th7_player_bullet_pos_offset = 0x24C;          // Float3
 static const unsigned int th7_player_bullet_state_offset = 0x34A;        // 16 bit
+static const unsigned int th7_player_state_offset = 0x2408;
+static const unsigned int th7_player_option_state_offset = 0x240A;
 static const unsigned int th7_player_bullets_max = 96;
 static unsigned char* th7_player = (unsigned char*)0x004BDAD8;           // g_Player
 
@@ -1703,6 +1705,17 @@ static void th7_extra_presentation(float t) {
     if (interpolateBulletsAndLasers) {
         th7_lasers_advance(t);
     }
+    const bool gameplay = CEngine::Instance->state == 2;
+    const int player_state = *(const signed char*)(th7_player + th7_player_state_offset);
+    const bool options_drawn =
+        *(const signed char*)(th7_player + th7_player_option_state_offset) != 0 &&
+        (player_state == 0 || player_state == 3 || player_state == 4);
+    InterpolationDiag::Report(
+        gameplay && interpolatePlayerBody ? 1u : 0u,
+        gameplay && interpolatePlayerBody && options_drawn ? 2u : 0u,
+        gameplay && interpolatePlayerShots ? th7_shots_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th7_bullets_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th7_lasers_projected : 0u);
 
     // The game counts its own frame rate off this pass (see the comment above), so its state is put
     // back around it: the extras draw the same frame rate text the game's own pass drew, and the

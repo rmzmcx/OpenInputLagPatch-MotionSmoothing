@@ -827,6 +827,7 @@ static unsigned int th10_body_sprites;
 static unsigned int th10_option_sprites_moved;
 static unsigned int th10_options_held;
 static unsigned int th10_shot_sprites_moved;
+static unsigned int th10_shots_projected;
 static float th10_shot_movement;
 static float th10_player_movement;
 
@@ -1011,6 +1012,7 @@ static void th10_player_advance(float t) {
 	th10_body_sprites = 0;
 	th10_option_sprites_moved = 0;
 	th10_shot_sprites_moved = 0;
+	th10_shots_projected = 0;
 	th10_shifted_count = 0;
 
 	if (th10_held())
@@ -1065,12 +1067,16 @@ static void th10_player_advance(float t) {
 		for (unsigned int i = 0; i < th10_player_shot_count; ++i) {
 			if (th10_motion_frame != th10_shot_motions[i].frame)
 				continue;
+			bool moved = false;
 			for (int sprite = 0; sprite < 2; ++sprite) {
 				if (th10_shot_sprites[i][sprite] == nullptr)
 					continue;
 				th10_shift_sprite(th10_shot_sprites[i][sprite], th10_shot_motions[i], t);
 				++th10_shot_sprites_moved;
+				moved = true;
 			}
+			if (moved)
+				++th10_shots_projected;
 		}
 
 		// The single shot object: the same, for the one sprite it wears
@@ -1078,8 +1084,20 @@ static void th10_player_advance(float t) {
 			th10_shot_object_sprite_object != nullptr) {
 			th10_shift_sprite(th10_shot_object_sprite_object, th10_shot_object_motion, t);
 			++th10_shot_sprites_moved;
+			++th10_shots_projected;
 		}
 	}
+}
+
+static unsigned int th10_option_count() {
+	unsigned int count = 0;
+	for (unsigned int i = 0; i < th10_player_option_count; ++i) {
+		if (th10_motion_frame != th10_option_motions[i].frame)
+			continue;
+		if (th10_option_sprites[i][0] != nullptr || th10_option_sprites[i][1] != nullptr)
+			++count;
+	}
+	return count;
 }
 
 // ---------------------------------------------------------------------------
@@ -1582,6 +1600,12 @@ static void th10_extra_presentation(IDirect3DDevice9* device, float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th10_lasers_advance(t);
 	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody ? th10_body_sprites : 0u,
+		Config::InterpolatePlayerBody ? th10_option_count() : 0u,
+		Config::InterpolatePlayerShots ? th10_shots_projected : 0u,
+		Config::InterpolateBulletsAndLasers ? th10_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th10_lasers_projected : 0u);
 	// Nothing to render into an empty scene, and the walk itself would read the object it is handed
 	void* scene = *th10_scene;
 	if (scene != nullptr) {

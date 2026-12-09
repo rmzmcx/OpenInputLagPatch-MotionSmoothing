@@ -9,6 +9,7 @@
 #include "touhou9.h"
 #include "config.h"
 #include "player_interpolation.h"
+#include "interpolation_diag.h"
 
 using namespace Touhou9;
 
@@ -468,8 +469,10 @@ static const unsigned int th9_bullet_velocity = 0xD58;
 static const unsigned int th9_bullet_slots = 536;
 
 static float th9_bullet_saved[2][th9_bullet_slots][3];
+static unsigned int th9_bullets_projected;
 
 static void th9_advance_bullets(float t) {
+    th9_bullets_projected = 0;
     for (int side = 0; side < 2; side++) {
         unsigned char* manager = th9_bullet_manager(side);
         if (manager == nullptr)
@@ -496,6 +499,7 @@ static void th9_advance_bullets(float t) {
             position[0] += velocity[0] * fraction * t;
             position[1] += velocity[1] * fraction * t;
             position[2] += velocity[2] * fraction * t;
+            ++th9_bullets_projected;
         }
     }
 }
@@ -526,8 +530,10 @@ static const unsigned int th9_laser_slots = 48;
 
 static float th9_laser_saved_start[2][th9_laser_slots];
 static float th9_laser_saved_end[2][th9_laser_slots];
+static unsigned int th9_lasers_projected;
 
 static void th9_advance_lasers(float t) {
+    th9_lasers_projected = 0;
     const float rate = *(float*)0x004B36B8;
     for (int side = 0; side < 2; side++) {
         unsigned char* manager = th9_bullet_manager(side);
@@ -551,6 +557,7 @@ static void th9_advance_lasers(float t) {
                 projected_start = 0.0f;
             *end = projected_end;
             *start = projected_start;
+            ++th9_lasers_projected;
         }
     }
 }
@@ -575,6 +582,26 @@ static void th9_advance_objects(float t) {
         th9_advance_bullets(t);
         th9_advance_lasers(t);
     }
+    unsigned int body = 0;
+    unsigned int options = 0;
+    unsigned int shots = 0;
+    for (int side = 0; side < 2; ++side) {
+        if (th9_motion[side].body_valid)
+            ++body;
+        for (unsigned int i = 0; i < 4; ++i)
+            if (th9_motion[side].option_valid[i])
+                ++options;
+        for (unsigned int i = 0; i < 128; ++i)
+            if (th9_motion[side].shot_valid[i])
+                ++shots;
+    }
+    const bool gameplay = (*(unsigned int*)0x004A7EC4 & 4) != 0 && !th9_paused();
+    InterpolationDiag::Report(
+        gameplay && Config::InterpolatePlayerBody ? body : 0u,
+        gameplay && Config::InterpolatePlayerBody ? options : 0u,
+        gameplay && Config::InterpolatePlayerShots ? shots : 0u,
+        gameplay && Config::InterpolateBulletsAndLasers ? th9_bullets_projected : 0u,
+        gameplay && Config::InterpolateBulletsAndLasers ? th9_lasers_projected : 0u);
 }
 
 static void th9_undo_objects() {

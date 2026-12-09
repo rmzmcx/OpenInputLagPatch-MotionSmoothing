@@ -1,5 +1,7 @@
 #pragma once
 
+#include "interpolation_diag.h"
+
 // Bridge between the frame limiter and whichever renderer draws the text overlay.
 //
 // The overlay is drawn with D3D9 whenever the game (or its D3D8 wrapper) goes through D3D9:
