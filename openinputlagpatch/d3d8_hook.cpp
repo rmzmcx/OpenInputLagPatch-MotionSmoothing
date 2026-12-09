@@ -747,13 +747,16 @@ HRESULT d3d8_present_bypassing_hooks() {
 		return E_FAIL;
 
 	draw_overlay();
-	if (!d3d9_overlay_available())
-		render_force_ratio_4_3(d3d8_device);
 	// The extra presentations go around the Present hook that draws the in-game ImGui overlay, so
 	// they redraw the last frame's draw data themselves. It is the same data RenderDrawData used on
 	// the game's own presentation, which keeps the panels on screen while the frames are re-shown.
 	if (OilpImgui::Enabled() && ImGui::GetDrawData() != nullptr)
 		OilpImgui::Gui::ImplDX8RenderDrawData(ImGui::GetDrawData());
+	// The 4:3 composition has to happen after the overlay: it captures the back buffer into its
+	// texture, so drawing ImGui afterwards would put it on the composited image without the same
+	// scaling and bars as the game's own frame.
+	if (!d3d9_overlay_available())
+		render_force_ratio_4_3(d3d8_device);
 	LARGE_INTEGER present_start;
 	LARGE_INTEGER present_end;
 	QueryPerformanceCounter(&present_start);

@@ -549,8 +549,11 @@ HRESULT __stdcall EndScene_hook(IDirect3DDevice9* self) {
 	if (!suppress_end_scene_overlay && D3D9Overlay::Instance)
 		D3D9Overlay::Instance->Draw();
 	// The in-game ImGui overlay goes before the game's own EndScene is passed on, so thprac's
-	// overlay (which hooks further down the chain) draws above it
-	if (OilpImgui::Enabled()) {
+	// overlay (which hooks further down the chain) draws above it. The 4:3 composition also calls
+	// BeginScene/EndScene for its own pass; its source texture already contains this frame's ImGui
+	// image, so drawing the overlay again inside that pass would render it twice and in the wrong
+	// coordinate space.
+	if (!suppress_end_scene_overlay && OilpImgui::Enabled()) {
 		static bool imgui_ready = false;
 		if (!imgui_ready) {
 			// The window the device was created for, rather than whatever happens to be in the
