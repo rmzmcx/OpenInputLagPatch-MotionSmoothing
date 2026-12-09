@@ -791,12 +791,12 @@ static void __fastcall th20_render_hook(void* scene) {
 // position is all an extra presentation has to do, exactly like th19's bullets - there is no
 // second copy to chase.
 
-// In the side table: how far apart its records are, and the most of them to look at (th19 has two
-// sides; this game has one player, but the engine's table is the same one, so the walk below takes
-// every record it finds a manager in rather than assuming an index)
+// In the side table: how far apart its records are. The table has two records; reading further runs
+// into unrelated globals, and some of their readable fields look enough like a bullet manager for
+// the walk below to follow them into code.
 static char* th20_side_table = (char*)rebase(0x005BA568);
 static const size_t th20_side_stride = 0x30;
-static const size_t th20_side_max = 8;
+static const size_t th20_side_max = 2;
 
 // In a bullet manager: the six layer chains the update walk builds (heads, then tails) and the
 // number of bullets it walked. In a bullet: where it is, where it is going, what it is doing, the
