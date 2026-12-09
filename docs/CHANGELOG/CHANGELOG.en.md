@@ -7,6 +7,37 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-10
+
+### Added
+
+- **x86 interpolation can now be toggled in-game** (`9c6900e`)
+
+  Every x86 game with interpolation now installs its presentation, draw and measurement hooks
+  regardless of the startup `Interpolation` value. With interpolation off, the hooks stay on the
+  original path and `Limiter::PresentRate()` is zero, so no extra presentations are produced; an
+  in-game ImGui change applies on the next frame. The extra-presentation carry is cleared while
+  off, thprac `ToolState` discovery runs only while interpolation is on, and th19/th20 skip object
+  measurement while off but still mark their ANM layer index dirty. th09.5 still installs after
+  the first window update; th19 v1.00a remains unsupported. Confirmed in game.
+
+- **The information tab shows the current game, version and whether it is original** (`93c3543`)
+
+  The top of the information tab now shows entries such as `TH15 v1.00b [Original]` or
+  `TH15 v1.00b [Modified]`. For x86, `[Original]` means the original hash in the detection table;
+  other known variants and filename fallbacks are shown as `[Modified]`. The Chinese, English and
+  Japanese text are synchronized. Confirmed in game.
+
+### Fixed
+
+- **ImGui rendering was corrupted when Force 4:3 and interpolation were both enabled** (`85bf110`)
+
+  D3D9's 4:3 composition calls `BeginScene/EndScene` again, and the old `EndScene_hook` drew ImGui
+  a second time inside that pass, causing duplicate rendering and wrong coordinates; overlays are
+  now skipped while the composition pass owns the device. D3D8's extra-presentation path drew ImGui
+  after the 4:3 composition, so it missed the same scaling and side bars; ImGui is now drawn before
+  the composition. Confirmed in game.
+
 ## 2026-12-09
 
 ### Added

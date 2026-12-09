@@ -5,6 +5,26 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2026-12-10
+
+### Added
+
+- **The information tab shows the current game, version and whether it is original** (`93c3543`)
+
+  The top of the information tab in th06nc and th06c now shows entries such as
+  `TH06NC v1.03a [Original]` or `TH06C [Modified]`. `[Original]` requires an exact SHA-256 match;
+  filename fallbacks are shown as `[Modified]`. The Chinese, English and Japanese text are
+  synchronized. Confirmed in game.
+
+### Fixed
+
+- **The Developer text editor no longer maps its input into the game** (`8820fb1`)
+
+  The x64 runtime previously handled only a DirectInput keyboard device, while th06nc and th06c
+  read their input through their own input update/task paths. While the editor is open, the patch
+  now clears the returned input, saved physical input and game input state for v1.03a, v1.03b and
+  th06c, so typing in the editor cannot trigger game actions. Confirmed in game.
+
 ## 2026-12-09
 
 ### Added
