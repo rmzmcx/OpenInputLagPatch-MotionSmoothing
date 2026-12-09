@@ -18,6 +18,15 @@ from the changelogs for the x86 games.
   and applies the same correction to both options. Fast-forward and replay slowdown still skip
   this path to avoid mismatched positions when logic frames are skipped.
 
+### Unconfirmed
+
+- **Added x64 interpolation diagnostics** (`81b6124`)
+
+  `[Imgui]` now has `ShowInterpolationDiagnostics`, disabled by default. When enabled, the
+  information tab in th06nc and th06c shows the current interpolation object counts and average
+  extra frames per logic frame, split into the player body, options, player shots, enemy bullets
+  and lasers. The diagnostic display has not yet been confirmed in game.
+
 ## 2026-12-07
 
 ### Added

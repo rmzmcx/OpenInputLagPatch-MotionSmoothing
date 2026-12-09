@@ -9,15 +9,30 @@ is also the record of what has actually been verified rather than just what was 
 
 ## 2026-12-09
 
-### Unconfirmed
+### Added
 
 - **Replay player interpolation now reads recorded input** (`01b3445`)
 
   Replays in th06, th07, th08, th09/th09.5, th10-th18, th12.5, th14.3 and th20 now take
   the next input from each game's replay cursor for player-interpolation prediction. If the
   cursor is unavailable or the replay has ended, the path falls back to the current logic
-  input. Normal play still polls live input. This change has not been confirmed in game;
-  move it to Added after verification.
+  input. Normal play still polls live input. This change has been confirmed in game.
+
+### Unconfirmed
+
+- **Added interpolation diagnostics and reduced the th19/th20 interpolation cost** (`81b6124`)
+
+  `[Imgui]` now has `ShowInterpolationDiagnostics`, disabled by default. When enabled, the
+  information tab shows the current interpolation object counts and the average number of extra
+  frames per logic frame, split into the player body, options, player shots, enemy bullets and
+  lasers; this covers the supported th06-th20 works that report diagnostics (including th09.5,
+  th12.5, th14.3 and th18.5). th18 now deduplicates ability-card options by sprite object, and
+  th19 counts player shots from the active shot-manager list.
+
+  The th19 and th20 hot paths no longer call `IsBadReadPtr` for every object. They validate the
+  manager or list entry once and keep the existing traversal guards, reducing address checks
+  during extra presentations. The diagnostic display and this performance change have not yet
+  been confirmed in game.
 
 ## 2026-12-04
 
