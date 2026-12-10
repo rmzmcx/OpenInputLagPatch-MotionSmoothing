@@ -36,9 +36,13 @@ void* allocate_near(void* target_address, size_t size) {
 }
 
 void write_absolute_jump(uint8_t* code, void* destination) {
-    BYTE jump[] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };
-    memcpy(jump + 2, &destination, sizeof(destination));
+    // Use an indirect jump so the jump stub does not clobber RAX. Detour
+    // trampolines can return into a prologue that deliberately keeps RAX
+    // live (th06nc's HUD task stores its incoming RSP in RAX and uses it
+    // after the first stolen bytes).
+    BYTE jump[] = { 0xFF, 0x25, 0, 0, 0, 0 };
     memcpy(code, jump, sizeof(jump));
+    memcpy(code + sizeof(jump), &destination, sizeof(destination));
 }
 
 void* closest_absolute_jump_stub(void* patch_target, void* destination) {
@@ -51,11 +55,11 @@ void* closest_absolute_jump_stub(void* patch_target, void* destination) {
     if (absolute_jump_stub_count >= _countof(absolute_jump_stubs))
         return nullptr;
 
-    void* code = allocate_near(patch_target, 12);
+    void* code = allocate_near(patch_target, 16);
     if (code == nullptr)
         return nullptr;
     write_absolute_jump((uint8_t*)code, destination);
-    FlushInstructionCache(GetCurrentProcess(), code, 12);
+    FlushInstructionCache(GetCurrentProcess(), code, 16);
     absolute_jump_stubs[absolute_jump_stub_count++] = { patch_target, destination, code };
     return code;
 }
@@ -127,13 +131,13 @@ void patch_jmp(void* target, void* func) {
 void* install_x64_detour(void* target, void* hook, size_t stolen_bytes) {
     if (target == nullptr || hook == nullptr || stolen_bytes < 5)
         return nullptr;
-    uint8_t* trampoline = (uint8_t*)allocate_near(target, stolen_bytes + 12);
+    uint8_t* trampoline = (uint8_t*)allocate_near(target, stolen_bytes + 16);
     if (trampoline == nullptr)
         return nullptr;
     memcpy(trampoline, target, stolen_bytes);
     write_absolute_jump(trampoline + stolen_bytes,
         (uint8_t*)target + stolen_bytes);
-    FlushInstructionCache(GetCurrentProcess(), trampoline, stolen_bytes + 12);
+    FlushInstructionCache(GetCurrentProcess(), trampoline, stolen_bytes + 16);
     patch_jmp(target, hook);
     return trampoline;
 }
