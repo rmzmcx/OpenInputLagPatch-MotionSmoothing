@@ -23,18 +23,18 @@ bool active_hash_matched;
 
 const X64GameVersion versions[] = {
 	{
-		X64Game::Th06ncV103a,
+		X64Game::Th06ncV107a,
 		"07850c8c6e469c0e82c13423e6d0d096a88d693455bdacacbb44c0aa3bcce473",
-		L"th06nc v1.03a",
+		L"th06nc v1.07a",
 		"TH06NC",
-		"v1.03a",
+		"v1.07a",
 	},
 	{
-		X64Game::Th06ncV103b,
+		X64Game::Th06ncV107b,
 		"48630a42a2eb6762d0db2a7e0d151203efbe67220fef7d2f9d0d51857928ac82",
-		L"th06nc v1.03b",
+		L"th06nc v1.07b",
 		"TH06NC",
-		"v1.03b",
+		"v1.07b",
 	},
 	{
 		X64Game::Th06c,
@@ -52,13 +52,13 @@ X64GameDetection match_game_name(const wchar_t* path) {
 			name = cursor + 1;
 	}
 	if (_wcsicmp(name, L"th06nc.exe") == 0 ||
-		_wcsicmp(name, L"th06nc v1.03a.exe") == 0 ||
-		_wcsicmp(name, L"th06nc_v1.03a.exe") == 0) {
-		return { X64Game::Th06ncV103a, false };
+		_wcsicmp(name, L"th06nc v1.07a.exe") == 0 ||
+		_wcsicmp(name, L"th06nc_v1.07a.exe") == 0) {
+		return { X64Game::Th06ncV107a, false };
 	}
-	if (_wcsicmp(name, L"th06nc v1.03b.exe") == 0 ||
-		_wcsicmp(name, L"th06nc_v1.03b.exe") == 0) {
-		return { X64Game::Th06ncV103b, false };
+	if (_wcsicmp(name, L"th06nc v1.07b.exe") == 0 ||
+		_wcsicmp(name, L"th06nc_v1.07b.exe") == 0) {
+		return { X64Game::Th06ncV107b, false };
 	}
 	if (_wcsicmp(name, L"th06c.exe") == 0) {
 		return { X64Game::Th06c, false };
@@ -110,8 +110,8 @@ const wchar_t* game_name(X64Game game) {
 
 const wchar_t* game_steam_appid(X64Game game) {
 	switch (game) {
-	case X64Game::Th06ncV103a:
-	case X64Game::Th06ncV103b:
+	case X64Game::Th06ncV107a:
+	case X64Game::Th06ncV107b:
 	case X64Game::Th06c:
 		return L"4659620";
 	default:
@@ -122,10 +122,10 @@ const wchar_t* game_steam_appid(X64Game game) {
 #ifndef OILP_LOADER
 X64GamePatchFunction game_patch_function(X64Game game) {
 	switch (game) {
-	case X64Game::Th06ncV103a:
-		return th06nc_install_patches_103a;
-	case X64Game::Th06ncV103b:
-		return th06nc_install_patches_103b;
+	case X64Game::Th06ncV107a:
+		return th06nc_install_patches_107a;
+	case X64Game::Th06ncV107b:
+		return th06nc_install_patches_107b;
 	case X64Game::Th06c:
 		return th06c_install_patches;
 	default:
@@ -135,8 +135,8 @@ X64GamePatchFunction game_patch_function(X64Game game) {
 
 ReplayCallback game_replay_callback(X64Game game) {
 	switch (game) {
-	case X64Game::Th06ncV103a:
-	case X64Game::Th06ncV103b:
+	case X64Game::Th06ncV107a:
+	case X64Game::Th06ncV107b:
 		return th06nc_replay_callback;
 	case X64Game::Th06c:
 		return th06c_replay_callback;
@@ -147,8 +147,8 @@ ReplayCallback game_replay_callback(X64Game game) {
 
 void x64_apply_replay_fast_rate() {
 	switch (active_game) {
-	case X64Game::Th06ncV103a:
-	case X64Game::Th06ncV103b:
+	case X64Game::Th06ncV107a:
+	case X64Game::Th06ncV107b:
 		th06nc_apply_replay_fast_rate();
 		break;
 	case X64Game::Th06c:

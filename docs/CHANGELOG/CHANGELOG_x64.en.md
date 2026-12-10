@@ -12,7 +12,7 @@ from the changelogs for the x86 games.
 - **The information tab shows the current game, version and whether it is original** (`93c3543`)
 
   The top of the information tab in th06nc and th06c now shows entries such as
-  `TH06NC v1.03a [Original]` or `TH06C [Modified]`. `[Original]` requires an exact SHA-256 match;
+  `TH06NC v1.07a [Original]` or `TH06C [Modified]`. `[Original]` requires an exact SHA-256 match;
   filename fallbacks are shown as `[Modified]`. The Chinese, English and Japanese text are
   synchronized. Confirmed in game.
 
@@ -22,7 +22,7 @@ from the changelogs for the x86 games.
 
   The x64 runtime previously handled only a DirectInput keyboard device, while th06nc and th06c
   read their input through their own input update/task paths. While the editor is open, the patch
-  now clears the returned input, saved physical input and game input state for v1.03a, v1.03b and
+  now clears the returned input, saved physical input and game input state for v1.07a, v1.07b and
   th06c, so typing in the editor cannot trigger game actions. Confirmed in game.
 
 ## 2026-12-09
@@ -83,18 +83,18 @@ from the changelogs for the x86 games.
 
 ### Fixed
 
-- **Fixed th06nc v1.03b replay slowdown, the `/N` readout and ImGui after thprac is applied late** (`f691356`)
+- **Fixed th06nc v1.07b replay slowdown, the `/N` readout and ImGui after thprac is applied late** (`f691356`)
 
-  v1.03b overwrites its input state with replay data, so the old slowdown test could not see the
+  v1.07b overwrites its input state with replay data, so the old slowdown test could not see the
   physical focus key. The patch now saves the physical action mask after the input task and
-  triggers slowdown from the Focus action; v1.03a performs the same Focus mirror after its input
+  triggers slowdown from the Focus action; v1.07a performs the same Focus mirror after its input
   update. The `/N` readout now draws after the HUD task at `0x3E600`. `ToolStateX64` waits until
   thprac actually owns `ON_TICK_CALL` before discovering its UI state, so injecting thprac during
   a replay no longer ends the search early and leaves ImGui missing after returning to the menu.
 
-- **Fixed Flip Discard and AllowTearing on th06nc v1.03b** (`f691356`)
+- **Fixed Flip Discard and AllowTearing on th06nc v1.07b** (`f691356`)
 
-  v1.03b actually uses the Factory2 `CreateSwapChainForHwnd` path, but its description still
+  v1.07b actually uses the Factory2 `CreateSwapChainForHwnd` path, but its description still
   requests `DISCARD`. The patch now hooks `0x254FAF` / `0x2724E0` and forces `FLIP_DISCARD`;
   the legacy `0x2551DD` path remains as a fallback. `AllowTearing` is applied both when creating
   the swap chain and at Present, and testing reports `current FLIP_DISCARD 1` and
@@ -110,21 +110,21 @@ from the changelogs for the x86 games.
 
 ### Added
 
-- **x64 now supports th06nc v1.03b with the same runtime features as v1.03a** (`f691356`)
+- **x64 now supports th06nc v1.07b with the same runtime features as v1.07a** (`f691356`)
 
-  Added the `th06nc v1.03b` SHA-256, filename fallback and a version-specific address table, with
+  Added the `th06nc v1.07b` SHA-256, filename fallback and a version-specific address table, with
   Update, Render, Present, replay speed control, object interpolation, ImGui, diagnostics and
-  crash reporting connected. The v1.03b input task saves the physical action mask, so replay
+  crash reporting connected. The v1.07b input task saves the physical action mask, so replay
   slowdown still follows the game's low-speed movement key. When thprac owns the Update call,
   the patch mirrors the Focus action into the Shift byte thprac reads, leaving slowdown and the
   `/N` readout to thprac.
 
-- **The x64 loader now has localized prompts, Unicode multi-game selection and th06nc v1.03a filename fallback** (`5be9733`)
+- **The x64 loader now has localized prompts, Unicode multi-game selection and th06nc v1.07a filename fallback** (`5be9733`)
 
   Console prompts and the no-game message box support Simplified Chinese, Japanese and English,
   and game lists are written as Unicode. When several games are present, the loader lists them
   by number and waits for a choice. A hash mismatch can fall back to `th06nc.exe`,
-  `th06nc v1.03a.exe` or `th06nc_v1.03a.exe`; `th06nc v1.03b.exe` is not mistaken for 1.03a.
+  `th06nc v1.07a.exe` or `th06nc_v1.07a.exe`; `th06nc v1.07b.exe` is not mistaken for 1.07a.
 
 - **Added a behavior-based fallback for x64 thprac UI state discovery** (`5be9733`)
 
@@ -142,20 +142,20 @@ from the changelogs for the x86 games.
 
 ### Changed
 
-- **th06nc v1.03a now has the same transition extra-frame gate and swap-chain fallback method as v1.03b** (`e9b3a2b`)
+- **th06nc v1.07a now has the same transition extra-frame gate and swap-chain fallback method as v1.07b** (`e9b3a2b`)
 
-  v1.03a now sets `render_chain_transitioned` when a render task returns 3, 4 or 5, skipping
+  v1.07a now sets `render_chain_transitioned` when a render task returns 3, 4 or 5, skipping
   extra interpolation presentations for that frame; normal returns still take the original
   `0x3C056` path. Its Factory and D3D11 device addresses are also defined, so the legacy
-  swap-chain fallback tries Factory2 before falling back, matching v1.03b. Diagnostics now
+  swap-chain fallback tries Factory2 before falling back, matching v1.07b. Diagnostics now
   include the `transition gate` state.
 
-- **Removed x64 ImGui text for unimplemented options and renamed the game label to th06nc v1.03a** (`5be9733`)
+- **Removed x64 ImGui text for unimplemented options and renamed the game label to th06nc v1.07a** (`5be9733`)
 
   Removed labels for `BetterRenderPipeline`, `FixBulletPixelSnapping`, `D3D9Ex`,
   `FullscreenRefreshRate`, `ForceRatio_4_3`, `DebugWait`, `CalcFPS`, `AlwaysBlt`,
   `GameOverride`, `[Window]` and other x86-only options that do not exist in x64. The game enum and
-  diagnostic version now use `th06nc v1.03a`.
+  diagnostic version now use `th06nc v1.07a`.
 
 ## 2026-12-05
 

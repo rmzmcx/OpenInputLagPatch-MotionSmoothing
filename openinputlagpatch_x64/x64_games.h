@@ -5,8 +5,8 @@
 
 enum class X64Game {
 	Unknown,
-	Th06ncV103a,
-	Th06ncV103b,
+	Th06ncV107a,
+	Th06ncV107b,
 	Th06c,
 };
 

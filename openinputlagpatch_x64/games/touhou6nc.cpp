@@ -159,7 +159,7 @@ constexpr ThpracInterpolationVersion kThpracInterpolationVersions[] = {
 
 void configure_th06nc_version(X64Game game) {
 	game_version = game;
-	if (game == X64Game::Th06ncV103b) {
+	if (game == X64Game::Th06ncV107b) {
 		kRenderChainRva = 0;
 		kUpdateChainRva = 0x3D700;
 		kScreenFlipRva = 0x97150;
@@ -1540,8 +1540,8 @@ UpdateChainFunction logic_update_original;
 
 using InputUpdateFunction = uint32_t(__fastcall*)();
 InputUpdateFunction input_update_original;
-using InputUpdateFunction103b = int64_t(__fastcall*)(void*);
-InputUpdateFunction103b input_update_original_103b;
+using InputUpdateFunction107b = int64_t(__fastcall*)(void*);
+InputUpdateFunction107b input_update_original_107b;
 
 uint32_t __fastcall input_update_hook() {
 	live_input_state = input_update_original();
@@ -1557,8 +1557,8 @@ uint32_t __fastcall input_update_hook() {
 	return live_input_state;
 }
 
-int64_t __fastcall input_update_hook_103b(void* input) {
-	const int64_t result = input_update_original_103b(input);
+int64_t __fastcall input_update_hook_107b(void* input) {
+	const int64_t result = input_update_original_107b(input);
 	live_input_state = *(const uint32_t*)game_address(kInputStateRva);
 #ifdef OILP_UI_TEXT_EDITOR
 	if (EditorInput::Blocked()) {
@@ -2261,7 +2261,7 @@ void draw_replay_slow_indicator() {
 	*(uint32_t*)(ascii + kAsciiColorOffset) = saved_color;
 }
 
-void render_chain_1_03b() {
+void render_chain_1_07b() {
 	using RenderSetupFunction = void(__fastcall*)();
 	using SupervisorUpdateFunction = void(__fastcall*)(void*, float, float);
 	using GetDrawRectFunction = void(__fastcall*)(
@@ -2340,14 +2340,14 @@ void render_chain_1_03b() {
 
 void render_chain() {
 	if (kInlineRenderChain)
-		render_chain_1_03b();
+		render_chain_1_07b();
 	else {
 		draw_replay_slow_indicator();
 		((void (*)())game_address(kRenderChainRva))();
 	}
 }
 
-bool install_transition_gate_103a() {
+bool install_transition_gate_107a() {
 	constexpr uintptr_t kBranchRva = 0x3C047;
 	constexpr uintptr_t kContinueRva = 0x3C056;
 	constexpr uintptr_t kTransitionRva = 0x3C05F;
@@ -2619,12 +2619,12 @@ void th06nc_install_patches() {
 		uint8_t* input_update = game_address(kInputUpdateRva);
 		if (memcmp(input_update, expected_prologue,
 				sizeof(expected_prologue)) == 0) {
-			input_update_original_103b =
-				(InputUpdateFunction103b)install_x64_detour(
-					input_update, (void*)&input_update_hook_103b,
+			input_update_original_107b =
+				(InputUpdateFunction107b)install_x64_detour(
+					input_update, (void*)&input_update_hook_107b,
 					sizeof(expected_prologue));
 			input_update_hook_installed =
-				input_update_original_103b != nullptr;
+				input_update_original_107b != nullptr;
 		}
 		if (!input_update_hook_installed) {
 			printf("TH06NC: input update entry at RVA 0x%llX "
@@ -2670,16 +2670,16 @@ void th06nc_install_patches() {
 	}
 
 	if (!thprac_present && install_replay_rate_text_patch()) {
-		static const uint8_t expected_indicator_103a[] = {
+		static const uint8_t expected_indicator_107a[] = {
 			0x40, 0x53, 0x48, 0x81, 0xEC, 0x60, 0x01, 0x00, 0x00,
 		};
-		static const uint8_t expected_indicator_103b[] = {
+		static const uint8_t expected_indicator_107b[] = {
 			0x4C, 0x8B, 0xDC, 0x55, 0x48, 0x81, 0xEC, 0x70,
 			0x01, 0x00, 0x00,
 		};
 		const uint8_t* expected_indicator =
-			kInlineRenderChain ? expected_indicator_103b :
-				expected_indicator_103a;
+			kInlineRenderChain ? expected_indicator_107b :
+				expected_indicator_107a;
 		uint8_t* indicator = game_address(kReplayIndicatorRva);
 		if (memcmp(indicator, expected_indicator,
 				kReplayIndicatorStolenBytes) == 0) {
@@ -2765,7 +2765,7 @@ void th06nc_install_patches() {
 	if (kInlineRenderChain) {
 		transition_gate_installed = true;
 	} else {
-		transition_gate_installed = install_transition_gate_103a();
+		transition_gate_installed = install_transition_gate_107a();
 		if (!transition_gate_installed) {
 			printf("TH06NC: transition gate at RVA 0x3C047 "
 				"does not match\n");
@@ -2834,12 +2834,12 @@ void th06nc_apply_replay_fast_rate() {
 	apply_replay_fast_rate(X64Config::ReplayFastRate);
 }
 
-void th06nc_install_patches_103a() {
-	configure_th06nc_version(X64Game::Th06ncV103a);
+void th06nc_install_patches_107a() {
+	configure_th06nc_version(X64Game::Th06ncV107a);
 	th06nc_install_patches();
 }
 
-void th06nc_install_patches_103b() {
-	configure_th06nc_version(X64Game::Th06ncV103b);
+void th06nc_install_patches_107b() {
+	configure_th06nc_version(X64Game::Th06ncV107b);
 	th06nc_install_patches();
 }
