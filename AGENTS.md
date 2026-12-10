@@ -15,7 +15,7 @@
 - 本地参考仓库（只用来参考 / 查常量，**不要修改**）：
   - `E:\东方MotionSmoothing相关\Github\rueee-thprac`
 - 逆向工程文件夹（只用来参考 / 查常量，**除了 IDA 产物和逆向笔记，不要修改文件**）：`E:\东方MotionSmoothing相关\IDA逆向`
-  - 逆向笔记（以 th15 为例）：`E:\东方MotionSmoothing相关\_analysis\th15\th15_interp_notes.md`，逆向结论往这里追加。如果遇到权限问题可以直接越权写。
+  - 逆向笔记（以 th15 为例）：`E:\东方MotionSmoothing相关\_analysis\th15\th15_interp_notes.md`，逆向结论往这里追加。边逆向边记录，有新结论就往里记，不要一次性全部逆向完才记。如果遇到权限问题可以直接越权写。
   - 使用 `ida-sequential` 技能来操控 IDA，使用 `idapython` 技能通过 `ida-mcp` 进行逆向。
   - IDA 目录：`D:\IDA_Pro_v8.3_Portable\ida.exe`
     - 若需要逆向的程序是 64 位程序，使用 `D:\IDA_Pro_v8.3_Portable\ida64.exe`。
