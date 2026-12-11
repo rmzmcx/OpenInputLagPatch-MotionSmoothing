@@ -59,10 +59,15 @@ constexpr uint32_t kMenuMode = 1;
 constexpr uint32_t kGameplayMode = 2;
 uintptr_t kInputStateRva;
 uintptr_t kReplayControllerRva;
+uintptr_t kReplayVersionRva;
 constexpr size_t kReplayActiveOffset = 8;
 uintptr_t kReplayModeRva;
 uintptr_t kReplaySpeedBlockedRva;
+// v1.08 uses this as a pause/menu state; 1 also occurs during normal
+// replay/gameplay, so only values >= 2 block extra-frame projection.
 uintptr_t kGameUpdatesBlockedRva;
+// Current-group time-stop byte; the old simulation uses 0x59EEB9.
+uintptr_t kTimeStopRva;
 uintptr_t kBulletUpdateBlockedRva;
 uintptr_t kInputUpdateRva;
 uintptr_t kInputUpdateCallRva;
@@ -145,7 +150,7 @@ constexpr uint16_t kBulletStateSpawningSlow = 4;
 constexpr uint16_t kBulletStateDespawning = 5;
 constexpr unsigned int kDiagFrameCapacity = 300;
 constexpr unsigned int kMaxExtraPresentations = 32;
-uintptr_t kLogicStateRegions[6][2];
+uintptr_t kLogicStateRegions[10][2];
 size_t kLogicStateSize;
 
 bool kInlineRenderChain;
@@ -174,7 +179,12 @@ constexpr ThpracInterpolationVersion kThpracInterpolationVersions[] = {
 
 void configure_th06nc_version(X64Game game) {
 	game_version = game;
+	for (auto& region : kLogicStateRegions) {
+		region[0] = 0;
+		region[1] = 0;
+	}
 	kGameUpdatesBlockedRva = 0;
+	kTimeStopRva = 0;
 	if (game == X64Game::Th06ncV108) {
 		kRenderChainRva = 0x26900;
 		kUpdateChainRva = 0x26730;
@@ -211,9 +221,11 @@ void configure_th06nc_version(X64Game game) {
 		kScreenRegionRva = 0x48E240;
 		kInputStateRva = 0xC15B40;
 		kReplayControllerRva = 0xC15B20;
+		kReplayVersionRva = 0xF7800C;
 		kReplayModeRva = 0xC159EC;
 		kReplaySpeedBlockedRva = 0;
 		kGameUpdatesBlockedRva = 0x48E66C;
+		kTimeStopRva = 0x48F349;
 		kBulletUpdateBlockedRva = 0;
 		kInputUpdateRva = 0xA5B0;
 		kInputUpdateCallRva = 0;
@@ -221,6 +233,8 @@ void configure_th06nc_version(X64Game game) {
 		kReplayFastLoopCompareRva = 0x2A102;
 		kReplayFastLoopBranchRva = 0x2A105;
 		kReplayFastCallRva = 0x2A0E9;
+		// Reserved for a future thprac build that registers v1.08.
+		// Do not reuse the v1.07 Shift/trigger globals on this layout.
 		kThpracShiftHeldRva = 0;
 		kThpracFarTriggerHeldRva = 0;
 		kFpsLimiterConstantRva = 0xF78310;
@@ -243,16 +257,31 @@ void configure_th06nc_version(X64Game game) {
 		kPlayerHeightLevelRva = 0x59458C;
 		kLaserSlotsRva = 0x584638;
 		kBulletSlotsRva = 0x48F628;
-		kLogicStateRegions[0][0] = 0x48F628;
-		kLogicStateRegions[0][1] = 0xF5000;
+		// Ranges follow the v1.08 initialization/clearing code:
+		// sub_1400767C0 clears the enemy manager (0x48F620, 0xF5010),
+		// the laser manager (0x584638, 0x10108), and sub_140083D40
+		// clears the player context (0x594840, 0xA2B0). The scene block
+		// ends where the enemy manager starts; the HUD text object's
+		// queue starts at +0x7BC8 and has 256 entries of 0x60 bytes.
+		kLogicStateRegions[0][0] = 0x48F620;
+		kLogicStateRegions[0][1] = 0xF5010;
 		kLogicStateRegions[1][0] = 0x584638;
-		kLogicStateRegions[1][1] = 0xA600;
+		kLogicStateRegions[1][1] = 0x10108;
 		kLogicStateRegions[2][0] = 0x594840;
-		kLogicStateRegions[2][1] = 0xA2B8;
-		for (unsigned int i = 3; i < 6; ++i) {
-			kLogicStateRegions[i][0] = 0;
-			kLogicStateRegions[i][1] = 0;
-		}
+		kLogicStateRegions[2][1] = 0xA2B0;
+		kLogicStateRegions[3][0] = 0x48DFC0;
+		kLogicStateRegions[3][1] = 0x1660;
+		kLogicStateRegions[4][0] = 0x47F5A0;
+		kLogicStateRegions[4][1] = 0xDBC8;
+		// The old simulation owns a parallel player/manager group. Keep
+		// both groups in the snapshot so the active group can be selected
+		// per replay without losing the other group's state.
+		kLogicStateRegions[5][0] = 0x59F190;
+		kLogicStateRegions[5][1] = 0xF5010;
+		kLogicStateRegions[6][0] = 0x6941A8;
+		kLogicStateRegions[6][1] = 0x10108;
+		kLogicStateRegions[7][0] = 0x6A4330;
+		kLogicStateRegions[7][1] = 0xA2B0;
 		kInlineRenderChain = false;
 		kInlineRenderSkipRva = 0;
 		kInlineRenderResumeRva = 0;
@@ -302,6 +331,7 @@ void configure_th06nc_version(X64Game game) {
 		kScreenRegionRva = 0xC6E05C;
 		kInputStateRva = 0xABAE80;
 		kReplayControllerRva = 0xABAE58;
+		kReplayVersionRva = 0;
 		kReplayModeRva = 0x53D3DC;
 		kReplaySpeedBlockedRva = 0x53D400;
 		kBulletUpdateBlockedRva = 0x53D409;
@@ -396,6 +426,7 @@ void configure_th06nc_version(X64Game game) {
 		kScreenRegionRva = 0xC21E3C;
 		kInputStateRva = 0xA6EC60;
 		kReplayControllerRva = 0xA6EC38;
+		kReplayVersionRva = 0;
 		kReplayModeRva = 0x4F278C;
 		kReplaySpeedBlockedRva = 0x4F27B0;
 		kBulletUpdateBlockedRva = 0x4F27B9;
@@ -1408,7 +1439,10 @@ bool player_body_prediction_allowed() {
 	if (*(const uint32_t*)game_address(kGameModeRva) != kGameplayMode)
 		return false;
 	if (kGameUpdatesBlockedRva != 0 &&
-		*(const uint8_t*)game_address(kGameUpdatesBlockedRva) != 0)
+		*(const uint8_t*)game_address(kGameUpdatesBlockedRva) >= 2)
+		return false;
+	if (kTimeStopRva != 0 &&
+		*(const uint8_t*)game_address(kTimeStopRva) != 0)
 		return false;
 	if (kReplaySpeedBlockedRva != 0 &&
 		*(const uint8_t*)game_address(kReplaySpeedBlockedRva) != 0)
@@ -1438,8 +1472,19 @@ bool replay_next_input(uint32_t* input) {
 }
 
 bool game_updates_blocked() {
+	// v1.08 exposes a pause/menu state here. Do not reuse it as the
+	// Replay-slow prerequisite: normal Replay may pass through nonzero
+	// menu/transition values.
+	if (kGameModeRva != 0 &&
+		*(const uint32_t*)game_address(kGameModeRva) != kGameplayMode) {
+		return true;
+	}
 	if (kGameUpdatesBlockedRva != 0 &&
-		*(const uint8_t*)game_address(kGameUpdatesBlockedRva) != 0) {
+		*(const uint8_t*)game_address(kGameUpdatesBlockedRva) >= 2) {
+		return true;
+	}
+	if (kTimeStopRva != 0 &&
+		*(const uint8_t*)game_address(kTimeStopRva) != 0) {
 		return true;
 	}
 	if (kReplaySpeedBlockedRva != 0 &&
@@ -1639,6 +1684,27 @@ bool replay_is_active(const void* controller) {
 	return controller != nullptr &&
 		*(const uint8_t*)((const uint8_t*)controller +
 			kReplayActiveOffset) != 0;
+}
+
+void select_simulation_state() {
+	if (game_version != X64Game::Th06ncV108) {
+		kTimeStopRva = 0;
+		return;
+	}
+	bool old_simulation = false;
+	if (kReplayVersionRva != 0 && kReplayControllerRva != 0) {
+		const void* controller =
+			*(void* const*)game_address(kReplayControllerRva);
+		if (replay_is_active(controller)) {
+			const uint16_t version =
+				*(const uint16_t*)game_address(kReplayVersionRva);
+			old_simulation = version > 0 && version <= 0x10F;
+		}
+	}
+	kBulletSlotsRva = old_simulation ? 0x59F198 : 0x48F628;
+	kLaserSlotsRva = old_simulation ? 0x6941A8 : 0x584638;
+	kPlayerStateRva = old_simulation ? 0x6A4330 : 0x594840;
+	kTimeStopRva = old_simulation ? 0x59EEB9 : 0x48F349;
 }
 
 char* allocate_near_game(size_t size) {
@@ -2386,7 +2452,8 @@ void write_diagnostic() {
 		"shift %d, trigger %d, "
 		"replay controller 0x%p, replay active %d, slow active %d, "
 		"slow updates %lld, BGM debt %.2f frame(s), "
-		"replay blocked %d, game updates blocked 0x%02X, "
+		"replay blocked %d, game updates blocked %d, "
+		"pause/menu state 0x%02X, time-stop %d, "
 		"enemy updates blocked %d\n",
 		game_mode, game_mode_name(game_mode), (unsigned long)input,
 		(unsigned long)live_input_state,
@@ -2399,11 +2466,19 @@ void write_diagnostic() {
 		replay_slow_active ? 1 : 0,
 		(long long)replay_slow_frames, replay_slow_debt,
 		byte_at(kReplaySpeedBlockedRva),
+		game_updates_blocked() ? 1 : 0,
 		byte_at(kGameUpdatesBlockedRva),
+		byte_at(kTimeStopRva),
 		byte_at(kBulletUpdateBlockedRva));
 	fprintf(file, "last slow BGM seek: %lld -> %lld\n",
 		(long long)replay_last_bgm_position,
 		(long long)replay_last_bgm_target);
+	const uint16_t replay_version = kReplayVersionRva != 0
+		? *(const uint16_t*)game_address(kReplayVersionRva) : 0;
+	fprintf(file, "replay version: 0x%04X (%s)\n",
+		replay_version,
+		replay_version > 0 && replay_version <= 0x10F
+			? "old simulation" : "current simulation");
 	fprintf(file, "slow text: native %u, text draws %u, "
 		"queue %u -> %u\n",
 		native_slow_draw_calls, slow_text_draw_calls,
@@ -2765,12 +2840,97 @@ bool install_transition_gate_107a() {
 	return true;
 }
 
+bool install_transition_gate_108() {
+	constexpr uintptr_t kBranchRva = 0x26A87;
+	constexpr uintptr_t kContinueRva = 0x26A96;
+	constexpr uintptr_t kTransitionRva = 0x26AA3;
+	constexpr size_t kStolenBytes = 15;
+	constexpr size_t kCaveSize = 64;
+	uint8_t* branch = game_address(kBranchRva);
+	static const uint8_t expected[] = {
+		0x83, 0xEB, 0x03, 0x74, 0x00,
+		0x83, 0xEB, 0x01, 0x74, 0x00,
+		0x83, 0xFB, 0x01, 0x74, 0x00,
+	};
+	for (size_t i = 0; i < kStolenBytes; ++i) {
+		if (expected[i] != 0 && branch[i] != expected[i])
+			return false;
+	}
+	auto branch_target = [&](size_t offset) {
+		int8_t displacement = 0;
+		memcpy(&displacement, branch + offset + 1,
+			sizeof(displacement));
+		return branch + offset + 2 + displacement;
+	};
+	const uint8_t* transition = game_address(kTransitionRva);
+	if (branch_target(3) != transition ||
+		branch_target(8) != transition ||
+		branch_target(13) != transition) {
+		return false;
+	}
+
+	uint8_t* cave = allocate_near_game_executable(
+		kBranchRva, kCaveSize);
+	if (cave == nullptr)
+		return false;
+
+	uint8_t code[kCaveSize] = {};
+	size_t p = 0;
+	auto emit = [&](uint8_t value) {
+		code[p++] = value;
+	};
+	auto emit_jump = [&](const uint8_t* target) {
+		code[p++] = 0xE9;
+		const int32_t displacement = (int32_t)(
+			(intptr_t)target - (intptr_t)(cave + p + 4));
+		memcpy(code + p, &displacement, sizeof(displacement));
+		p += 4;
+	};
+
+	// Recreate the original 3/4/5 early-exit sequence. The only
+	// difference is that the transition path marks the extra-frame gate
+	// before joining the game's existing cleanup path.
+	emit(0x83); emit(0xEB); emit(0x03); // sub ebx, 3
+	emit(0x74); emit(0x0F);             // jz transition
+	emit(0x83); emit(0xEB); emit(0x01); // sub ebx, 1
+	emit(0x74); emit(0x0A);             // jz transition
+	emit(0x83); emit(0xFB); emit(0x01); // cmp ebx, 1
+	emit(0x74); emit(0x05);             // jz transition
+	emit_jump(game_address(kContinueRva));
+	emit(0x50);                         // push rax
+	emit(0x48); emit(0xB8);             // mov rax, imm64
+	const uintptr_t flag =
+		(uintptr_t)&render_chain_transitioned;
+	memcpy(code + p, &flag, sizeof(flag));
+	p += sizeof(flag);
+	emit(0xC6); emit(0x00); emit(0x01); // mov byte [rax], 1
+	emit(0x58);                         // pop rax
+	emit_jump(game_address(kTransitionRva));
+	if (p > kCaveSize)
+		return false;
+
+	memcpy(cave, code, p);
+	FlushInstructionCache(GetCurrentProcess(), cave, p);
+
+	uint8_t patch[kStolenBytes] = {};
+	patch[0] = 0xE9;
+	const int32_t displacement = (int32_t)(
+		(intptr_t)cave - (intptr_t)(branch + 5));
+	memcpy(patch + 1, &displacement, sizeof(displacement));
+	for (size_t i = 5; i < kStolenBytes; ++i)
+		patch[i] = 0x90;
+	patch_bytes(branch, patch, sizeof(patch));
+	FlushInstructionCache(GetCurrentProcess(), branch, sizeof(patch));
+	return true;
+}
+
 uintptr_t screen_flip() {
 	return ((uintptr_t (*)())game_address(kScreenFlipRva))();
 }
 
 uintptr_t frame_begin() {
 	render_chain_transitioned = false;
+	select_simulation_state();
 	synchronize_thprac_compatibility();
 	update_thprac_slow_tracking();
 	discover_thprac_interpolation_state();
@@ -3171,8 +3331,14 @@ void th06nc_install_patches() {
 		}
 	}
 
-	if (kInlineRenderChain || game_version == X64Game::Th06ncV108) {
+	if (kInlineRenderChain) {
 		transition_gate_installed = true;
+	} else if (game_version == X64Game::Th06ncV108) {
+		transition_gate_installed = install_transition_gate_108();
+		if (!transition_gate_installed) {
+			printf("TH06NC: transition gate at RVA 0x26A87 "
+				"does not match\n");
+		}
 	} else {
 		transition_gate_installed = install_transition_gate_107a();
 		if (!transition_gate_installed) {
