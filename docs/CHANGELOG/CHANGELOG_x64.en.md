@@ -5,9 +5,35 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2026-12-11
+
+### Fixed
+
+- **th06nc v1.08 interpolation gating, old replays, time stop, transitions and state restoration** (`db6e114`)
+
+  `0x48E66C` in v1.08 is a pause/menu state machine rather than a standalone time-stop byte, and
+  a normal replay can pass through the value 1. Object projection is now blocked only when the game
+  mode is not gameplay, the state is `>=2`, or the current or legacy simulation's real time-stop
+  byte is nonzero. A pre-v1.08 replay switches enemy bullets, lasers and player state to the v10F
+  simulation group; the logic-state snapshot covers the current group, legacy group, scene and
+  HUD. The real code-cave gate at the 3/4/5 Render Task exits now skips extra presentations during
+  a transition. Diagnostics add `replay version`, pause/menu state and `time-stop`. Confirmed in
+  game for current and old replays, time stop, pause/menu, transitions, heavy scenes, v1.07a/v1.07b
+  regression and the Release build.
+
 ## 2026-12-10
 
 ### Added
+
+- **x64 now supports th06nc v1.08** (`54f2d62`)
+
+  Added the v1.08 SHA-256, filename fallback, address table and patch entry, connecting Update,
+  Render, Present, replay speed control, object interpolation, ImGui and diagnostics. The x64
+  detours now preserve RAX so the HUD task prologue no longer crashes. v1.08 replay slowdown no
+  longer treats the normal demo/game-state flag as a block, the native replay indicator shows
+  `/N`, and slow playback no longer leaves the fast-forward blinking dots behind. The thprac
+  v1.08 addresses remain reserved as zero; the v1.07 Shift and far-trigger globals are not reused.
+  Confirmed in game.
 
 - **The information tab shows the current game, version and whether it is original** (`93c3543`)
 
@@ -24,6 +50,14 @@ from the changelogs for the x86 games.
   read their input through their own input update/task paths. While the editor is open, the patch
   now clears the returned input, saved physical input and game input state for v1.07a, v1.07b and
   th06c, so typing in the editor cannot trigger game actions. Confirmed in game.
+
+### Changed
+
+- **th06nc version labels synchronized to v1.07a/v1.07b** (`37cc777`)
+
+  The official replay UI labels the older executables as v1.07, while the current update is v1.08.
+  Filename recognition, menu/diagnostic labels and version strings now use `v1.07a` and `v1.07b`;
+  the old `v1.03a` and `v1.03b` names are no longer used.
 
 ## 2026-12-09
 

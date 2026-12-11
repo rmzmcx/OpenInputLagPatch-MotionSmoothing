@@ -7,6 +7,19 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-11
+
+### Fixed
+
+- **th20 no longer crashes repeatedly after a long interpolation session** (`49b9d8c`)
+
+  The th20 bullet and laser interpolation walked eight `0x30`-byte records starting at the Session
+  object at `0x5BA568`, but the Session owns exactly two Context records. The third record is
+  unrelated global data; its first readable fields happened to pass the bullet-manager check, so
+  the layer head became `0xC7000001` and reading its flags caused an access violation. Both walks
+  now stop after the two real Context records. Confirmed in game; the x86 Release and Developer
+  builds also pass.
+
 ## 2026-12-10
 
 ### Added
@@ -57,8 +70,11 @@ is also the record of what has actually been verified rather than just what was 
   information tab shows the current interpolation object counts and the average number of extra
   frames per logic frame, split into the player body, options, player shots, enemy bullets and
   lasers; this covers the supported th06-th20 works that report diagnostics (including th09.5,
-  th12.5, th14.3 and th18.5). th18 now deduplicates ability-card options by sprite object, and
-  th19 counts player shots from the active shot-manager list.
+  th12.5, th14.3 and th18.5). th17 now interpolates and counts both player-option arrays and
+  counts live player shots instead of the old approximation. th18 now handles both option arrays
+  and deduplicates sprites shared by an ability card and an option slot. th19 now handles both
+  option arrays and walks the active shot-manager list instead of assuming a fixed 16-slot pool.
+  th20 now handles both option arrays.
 
   The th19 and th20 hot paths no longer call `IsBadReadPtr` for every object. They validate the
   manager or list entry once and keep the existing traversal guards, reducing address checks
