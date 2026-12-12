@@ -5,6 +5,30 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2026-12-13
+
+### Fixed
+
+- **Correct th06nc v1.08 movement at screen edges and coordinate restoration during time stops** (`bdcdda7`)
+
+  The old bounds read as zero, allowing projection past the play area. Switching between current gameplay and legacy replays now selects the player and its bounds together. Diagnostics and prediction use the same values. Projection stops during time stops, and only coordinates changed for an extra frame are restored.
+
+- **Fix th06c input prediction, target frame rate and timing of extra frames** (`bdcdda7`)
+
+  The previous frame's movement lagged behind starts, stops and reversals. th06c now shares movement calculations with th06nc. During play it samples input again and restores button history. Replays use recorded input for the next logic frame. Time stops suspend player prediction.
+
+  Refresh tracking uses the monitor's actual rate. The time budget starts at the beginning of the logic frame and includes normal rendering. A second deadline check after waiting skips extra frames that would arrive too late.
+
+- **Fix executable detection, hotkey inheritance and replay speed after configuration changes** (`bdcdda7`)
+
+  The loader accepts only 64-bit executables to avoid selecting a 32-bit game with the same name. Hotkey capture and parsing agree on arrows, keypad keys, punctuation and combinations. Missing local hotkeys inherit global values. Switching configurations reapplies the replay speed. Invalid `Sleep` values select the Vpatch limiter.
+
+- **Use the game window's monitor and indicate when fullscreen settings apply** (`bdcdda7`)
+
+  Refresh tracking follows the game window, and exclusive fullscreen uses the corresponding output. The menu marks fullscreen refresh rate changes as requiring a restart. Reloading settings preserves the rate selected at startup.
+
+  Fractional frame pacing is unchanged. Unrecognized th06nc versions still trigger a warning.
+
 ## 2026-12-11
 
 ### Fixed

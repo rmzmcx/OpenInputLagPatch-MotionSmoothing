@@ -7,6 +7,30 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-13
+
+### Fixed
+
+- **Restore transition state safely and correct player interpolation** (`76ee5eb`)
+
+  th125 and th16 through th20, including th185, now use `ExtraRangeState` to save only the fields needed for transitions. Restoration checks field ranges and object identity so a new stage cannot inherit the previous stage's data. th19 and th20 also restore transition fields cleared during drawing.
+
+  th06 skips player projection and coordinate restoration during time stops. th17 excludes animal spirits from player interpolation while still interpolating roar effects, options and player shots.
+
+- **Lock interpolation settings when th19 detects Ju.N.Owen** (`76ee5eb`)
+
+  Checking a single filename missed standalone installations. The patch now checks the game directory, the modules directory and loaded modules for `junowen.dll` and `th19_junowen.dll`. Detection disables interpolation immediately, locks its controls and displays the reason.
+
+- **Fix game detection, hotkeys and loading of older settings** (`76ee5eb`)
+
+  The loader checks executable bitness first so it can recognize a 32-bit translation named `th06c.exe`. Hotkey capture and parsing share key names for arrows, keypad keys, punctuation and combinations. Loading an older file preserves the `[Imgui]` section and its values wherever it appears. Invalid `Sleep` values select the Vpatch limiter.
+
+- **Select the correct refresh rate after monitor and resolution changes** (`76ee5eb`)
+
+  The patch queries the monitor hosting the game window after a move. D3D8 and D3D9 select fullscreen modes for the active adapter and resolution, avoiding stale results from another resolution. Fullscreen refresh rate changes take effect after restarting the game.
+
+  Fractional frame pacing is unchanged. A failed launch can still leave a suspended process.
+
 ## 2026-12-11
 
 ### Fixed
