@@ -12,6 +12,7 @@
 #include "pixel_snapping.h"
 #include "touhou185.h"
 #include "player_interpolation.h"
+#include "extra_state.h"
 
 using namespace Touhou185;
 
@@ -86,50 +87,15 @@ static void th185_text_records_restore() {
 // The stage object's two draw callbacks decrement the stage-clear timer and can create the fade
 // object. Reproducing the render chain would otherwise do that two or three times per game frame.
 // Only the fields those callbacks touch are put back after each extra pass.
-static void** const th185_stage_slots[2] = { (void**)0x004D7AD8, (void**)0x004D7AD4 };
-static const size_t th185_stage_ranges[][2] = {
-	{ 0x32C, 0x08 },
+static const ExtraByteRange th185_stage_ranges[] = {
+	{ 0x032C, 0x08 },
 	{ 0x344C, 0x04 },
-	{ 0x3468, 0x38 },
+	{ 0x3468, 0x24 },
 };
-static const size_t th185_stage_saved_size = 0x44;
-static unsigned char* th185_stage_saved[2];
-static bool th185_stage_saved_valid[2];
-
-static void th185_stage_save() {
-	for (int i = 0; i < 2; ++i) {
-		th185_stage_saved_valid[i] = false;
-		void* stage = *th185_stage_slots[i];
-		if (stage == nullptr)
-			continue;
-		if (th185_stage_saved[i] == nullptr)
-			th185_stage_saved[i] = (unsigned char*)malloc(th185_stage_saved_size);
-		if (th185_stage_saved[i] == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < sizeof(th185_stage_ranges) / sizeof(th185_stage_ranges[0]); ++r) {
-			memcpy(th185_stage_saved[i] + offset, (char*)stage + th185_stage_ranges[r][0],
-				th185_stage_ranges[r][1]);
-			offset += th185_stage_ranges[r][1];
-		}
-		th185_stage_saved_valid[i] = true;
-	}
-}
-
-static void th185_stage_restore() {
-	for (int i = 0; i < 2; ++i) {
-		void* stage = *th185_stage_slots[i];
-		if (!th185_stage_saved_valid[i] || stage == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < sizeof(th185_stage_ranges) / sizeof(th185_stage_ranges[0]); ++r) {
-			memcpy((char*)stage + th185_stage_ranges[r][0], th185_stage_saved[i] + offset,
-				th185_stage_ranges[r][1]);
-			offset += th185_stage_ranges[r][1];
-		}
-		th185_stage_saved_valid[i] = false;
-	}
-}
+static ExtraRangeState th185_stage_states[] = {
+	{ (void**)0x004D7AD8, th185_stage_ranges, _countof(th185_stage_ranges), 0x34A0 },
+	{ (void**)0x004D7AD4, th185_stage_ranges, _countof(th185_stage_ranges), 0x34A0 },
+};
 
 static bool th185_in_extra;
 
@@ -1001,11 +967,11 @@ static void th185_extra_presentation(float t) {
 		Config::InterpolateBulletsAndLasers ? th185_bullets_in_play : 0u,
 		Config::InterpolateBulletsAndLasers ? th185_lasers_projected : 0u);
 	th185_text_records_restore();
-	th185_stage_save();
+	extra_range_states_save(th185_stage_states);
 	th185_in_extra = true;
 	th185_render_objects();
 	th185_in_extra = false;
-	th185_stage_restore();
+	extra_range_states_restore(th185_stage_states);
 	th185_lasers_undo();
 	th185_player_undo();
 	th185_bullets_undo();

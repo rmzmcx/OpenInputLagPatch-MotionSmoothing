@@ -39,6 +39,7 @@ public:
 	static SleepType Sleep;
 	static BOOL D3D9Ex;
 	static TargetRefreshRate FullscreenRefreshRate;
+	static TargetRefreshRate StartupRefreshRate;
 	// Last-resort 4:3 composition for exclusive fullscreen when the driver or display cannot be
 	// made to preserve the aspect ratio any other way. This noticeably reduces image quality.
 	static BOOL ForceRatio43;
@@ -122,6 +123,8 @@ public:
 	// is zero, so the in-game settings can switch it on without restarting the game.
 	static int Interpolation;
 	static UINT InterpolationFPS;
+	static bool JuNOwenInstalled;
+	static void CheckJuNOwen();
 
 	// Whether the ANM draw lists are indexed by layer instead of being rebuilt or scanned on every
 	// draw. On th16 this also repairs the two linked-list crashes: the layer lists keep deleted VMs

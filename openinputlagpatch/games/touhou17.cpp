@@ -349,51 +349,16 @@ static void th17_install_anm_layer_index() {
 //
 // Only the transition fields are put back, not the whole object: restoring the object's pointers
 // puts back handles to objects the draw pass may have replaced, which crashes when the next stage
-// loads. The two ranges are the flag/timer block at +0x6780 and the fade colour/alpha byte at
-// +0x33B0.
-static const size_t th17_stage_ranges[][2] = { { 0x6780, 0x38 }, { 0x33B0, 0x10 } };
-static const size_t th17_stage_range_count =
-	sizeof(th17_stage_ranges) / sizeof(th17_stage_ranges[0]);
-static const size_t th17_stage_saved_size = 0x48;
-static void** const th17_stage_slots[2] = { (void**)0x004B767C, (void**)0x004B7680 };
-static unsigned char* th17_stage_saved[2];
-static bool th17_stage_saved_valid[2];
+// loads.
+static const ExtraByteRange th17_stage_ranges[] = {
+	{ 0x33B4, 0x04 },
+	{ 0x6780, 0x24 },
+};
+static ExtraRangeState th17_stage_states[] = {
+	{ (void**)0x004B767C, th17_stage_ranges, _countof(th17_stage_ranges), 0x67B8 },
+	{ (void**)0x004B7680, th17_stage_ranges, _countof(th17_stage_ranges), 0x67B8 },
+};
 static bool th17_in_extra;
-
-static void th17_stage_save() {
-	for (int i = 0; i < 2; ++i) {
-		th17_stage_saved_valid[i] = false;
-		void* stage = *th17_stage_slots[i];
-		if (stage == nullptr)
-			continue;
-		if (th17_stage_saved[i] == nullptr)
-			th17_stage_saved[i] = (unsigned char*)malloc(th17_stage_saved_size);
-		if (th17_stage_saved[i] == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < th17_stage_range_count; ++r) {
-			memcpy(th17_stage_saved[i] + offset, (char*)stage + th17_stage_ranges[r][0],
-				th17_stage_ranges[r][1]);
-			offset += th17_stage_ranges[r][1];
-		}
-		th17_stage_saved_valid[i] = true;
-	}
-}
-
-static void th17_stage_restore() {
-	for (int i = 0; i < 2; ++i) {
-		void* stage = *th17_stage_slots[i];
-		if (!th17_stage_saved_valid[i] || stage == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < th17_stage_range_count; ++r) {
-			memcpy((char*)stage + th17_stage_ranges[r][0], th17_stage_saved[i] + offset,
-				th17_stage_ranges[r][1]);
-			offset += th17_stage_ranges[r][1];
-		}
-		th17_stage_saved_valid[i] = false;
-	}
-}
 
 static void* (__cdecl* th17_operator_new)(size_t size) = (void*(__cdecl*)(size_t))0x0047B250;
 
@@ -611,7 +576,7 @@ static void th17_bullets_undo() {
 }
 
 // ---------------------------------------------------------------------------
-// Frame interpolation, stage 1: the player, its beast spirits and its shots
+// Frame interpolation, stage 1: the player, its options, roar effects and shots
 // ---------------------------------------------------------------------------
 //
 // The player of the stage that is running is at 0x4B77D0 (FUN_00446D90 builds it and puts itself
@@ -646,7 +611,7 @@ static void th17_bullets_undo() {
 // hands back a pointer that is not a sprite at all (the same mistake th15 made once).
 //
 // The player moves by what the input says rather than by a velocity that could be read back, and
-// the beast spirits and shots move by what comes out of that plus their own motion, so what each
+// the options, roar effects and shots move by what comes out of that plus their own motion, so what each
 // sprite moves by in a frame is measured instead of read: every game frame the positions are
 // compared with the ones of the frame before, and the extra presentations move the sprites by that
 // difference times the fraction of a frame they stand for. Something that didn't move - a held
@@ -669,9 +634,8 @@ static const size_t th17_player_shot_sprite_id = 0x08;  // the sprite's object i
 static void** const th17_beast_manager = (void**)0x004B7684;
 static const size_t th17_beast_list = 0x18;             // in it: the first beast spirit
 static const size_t th17_beast_next = 0x04;             // in one: the next one
-static const size_t th17_beast_sprite_count = 6;        // the sprites it is drawn with
-static const size_t th17_beast_sprites[th17_beast_sprite_count] = {
-	0x10, // the spirit itself
+// Skip the independent spirit at +0x10. Only the roar effects follow the player.
+static const size_t th17_roar_sprites[] = {
 	0x28, 0x2C, // the two the roar's aura is drawn with
 	0x30, 0x38, // the two it puts on the player
 	0x44, // the one the roar hands the player
@@ -685,7 +649,7 @@ static const float th17_max_step = 48.0f;
 // the sprite moved by is measured on that same position, so the entry only has to remember it.
 static const size_t th17_tracked_max = 1 + 1
 	+ (th17_player_options_a_count + th17_player_options_b_count) * 2
-	+ 40 * th17_beast_sprite_count
+	+ 40 * _countof(th17_roar_sprites)
 	+ th17_player_shot_count;
 
 struct Th17SpriteMotion {
@@ -876,13 +840,13 @@ static void th17_player_measure() {
 		}
 	}
 
-	// The beast spirits and the sprites the roar draws with them, which sit on the player too
+	// The roar effects attached to the player
 	void* manager = *th17_beast_manager;
 	if (manager != nullptr) {
 		void* beast = *(void**)((char*)manager + th17_beast_list);
 		for (size_t guard = 0; beast != nullptr && guard < 64; ++guard) {
-			for (size_t i = 0; i < th17_beast_sprite_count; ++i) {
-				void* object = th17_object_by_id(*(unsigned int*)((char*)beast + th17_beast_sprites[i]));
+			for (size_t i = 0; i < _countof(th17_roar_sprites); ++i) {
+				void* object = th17_object_by_id(*(unsigned int*)((char*)beast + th17_roar_sprites[i]));
 				if (object != nullptr)
 					th17_track((float*)((char*)object + th17_object_position), th17_kind_body);
 			}
@@ -950,7 +914,7 @@ static PlayerInterpolation::Step th17_player_predicted_step() {
 	return step;
 }
 
-// Moves the player, its beast spirits and its shots t frames ahead of the state the game is in, and
+// Moves the player, its options, roar effects and shots t frames ahead of the state the game is in, and
 // remembers what it changed
 static void th17_player_advance(float t) {
 	const PlayerInterpolation::Step predicted = th17_player_predicted_step();
@@ -1187,7 +1151,7 @@ void th17_diag_dump() {
 	fprintf(file, "frames recorded: %u\n", count);
 	fprintf(file, "bullets: %u in play, %u projected forward (last game frame)\n",
 		th17_bullets_in_play, th17_bullets_moved);
-	fprintf(file, "player: %u sprite(s) moved (the player, its beast spirits and its shots)\n",
+	fprintf(file, "player: %u sprite(s) moved (the player, its options, roar effects and shots)\n",
 		(unsigned int)th17_tracked_count);
 	fprintf(file, "player: %u sprite(s) this frame had no movement record (should stay 0)\n",
 		th17_sprites_untracked);
@@ -1276,14 +1240,14 @@ static void th17_extra_presentation(float t) {
 	th17_text_records_restore();
 	// The stage's draw callback advances its transition (see th17_stage_save); put the object back
 	// afterwards so an extra pass cannot move the transition a second or third time
-	th17_stage_save();
+	extra_range_states_save(th17_stage_states);
 	th17_in_extra = true;
 	// Put the shake back for this pass (see the comment above)
 	extra_float_state_begin(&th17_shake);
 	th17_render_objects();
 	extra_float_state_end(&th17_shake);
 	th17_in_extra = false;
-	th17_stage_restore();
+	extra_range_states_restore(th17_stage_states);
 	th17_lasers_undo();
 	th17_player_undo();
 	th17_bullets_undo();
@@ -1317,7 +1281,7 @@ static HRESULT th17_present_hook() {
 	QueryPerformanceCounter(&base);
 
 	// The game's own update has run and it is about to put that frame on screen: this is the one
-	// point per frame where the movement of the player, its beast spirits and its shots can be
+	// point per frame where the movement of the player, its options, roar effects and shots can be
 	// measured
 	th17_player_measure();
 

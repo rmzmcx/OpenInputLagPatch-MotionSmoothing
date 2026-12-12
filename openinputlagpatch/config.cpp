@@ -1,8 +1,8 @@
 #include <Windows.h>
 #include <shlwapi.h>
 #include <stdlib.h>
+#include <initializer_list>
 #include <string.h>
-#include <string>
 #include "config.h"
 #include "default_ini.h"
 
@@ -15,6 +15,7 @@ UINT Config::BltPrepareTime = 2;
 SleepType Config::Sleep = SleepType::Vpatch;
 BOOL Config::D3D9Ex = TRUE;
 TargetRefreshRate Config::FullscreenRefreshRate = TargetRefreshRate::Max;
+TargetRefreshRate Config::StartupRefreshRate = TargetRefreshRate::Max;
 BOOL Config::ForceRatio43 = FALSE;
 int Config::ShowOverlay = 1;
 BOOL Config::UseInGameImguiOverlay = TRUE;
@@ -37,6 +38,7 @@ BOOL Config::FixPracModeReplayCrash = TRUE;
 BOOL Config::FixInputGlitching = TRUE;
 BOOL Config::FixBulletPixelSnapping = TRUE;
 BOOL Config::CalcFPS = TRUE;
+bool Config::JuNOwenInstalled = false;
 int Config::Interpolation = 1;
 UINT Config::InterpolationFPS = 0;
 BOOL Config::BetterRenderPipeline = TRUE;
@@ -206,75 +208,6 @@ bool Config::ResetGlobalConfig() {
     if (!GlobalConfigPath(path, _countof(path)))
         return false;
     return write_default_global_config(path, CREATE_ALWAYS);
-}
-
-// A file written before the overlay existed, or one an earlier build appended the section to the
-// end of, gets the [Imgui] section in front of every other one, written the same way as the rest
-// of the file.
-static void ensure_imgui_section(const wchar_t* path) {
-    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-        return;
-    DWORD size = GetFileSize(file, nullptr);
-    if (size == INVALID_FILE_SIZE || size > 1024 * 1024) {
-        CloseHandle(file);
-        return;
-    }
-    char* content = (char*)malloc(size + 1);
-    if (content == nullptr) {
-        CloseHandle(file);
-        return;
-    }
-    DWORD read = 0;
-    const bool read_ok = ReadFile(file, content, size, &read, nullptr) != FALSE;
-    CloseHandle(file);
-    if (!read_ok) {
-        free(content);
-        return;
-    }
-    content[read] = '\0';
-
-    static const char imgui_section[] =
-        "; In-game overlay: 0 turns it off completely, 1 shows the settings window (Ctrl+Shift+O).\r\n"
-        "; The overlay switch takes effect after a restart.\r\n"
-        "; OverlayKey/DiagKey are hotkeys written as text; Language is 0 (Simplified Chinese), 1 (English), 2 (Japanese).\r\n"
-        "[Imgui]\r\n"
-        "UseInGameImguiOverlay = 1\r\n"
-        "ShowPatchAppliedMessage = 1\r\n"
-        "ShowInterpolationDiagnostics = 0\r\n"
-        "OverlayKey = Ctrl+Shift+O\r\n"
-        "DiagKey = I\r\n"
-        "Language = 0\r\n"
-        "\r\n";
-
-    std::string text(content, read);
-    free(content);
-
-    size_t imgui_pos = text.find("[Imgui]");
-    const size_t first_section = text.find('[');
-    if (imgui_pos != std::string::npos && imgui_pos == first_section)
-        return;   // Already the first section
-
-    if (imgui_pos != std::string::npos) {
-        // Drop the one at the wrong place (the end of the file, usually)
-        size_t imgui_end = text.find('[', imgui_pos + 1);
-        if (imgui_end == std::string::npos)
-            imgui_end = text.size();
-        text.erase(imgui_pos, imgui_end - imgui_pos);
-    }
-
-    size_t insert_at = text.find('[');
-    if (insert_at == std::string::npos)
-        insert_at = text.size();
-    text.insert(insert_at, imgui_section);
-
-    HANDLE out = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (out == INVALID_HANDLE_VALUE)
-        return;
-    DWORD written = 0;
-    WriteFile(out, text.c_str(), (DWORD)text.size(), &written, nullptr);
-    CloseHandle(out);
 }
 
 // Helper macro for loading a specific setting value
@@ -467,7 +400,6 @@ bool Config::Load() {
 	const bool global_loaded =
 		ensure_global_config(global_config, _countof(global_config));
 	if (global_loaded) {
-		ensure_imgui_section(global_config);
 		load_config_file(global_config);
 	}
 	const bool game_loaded =
@@ -475,16 +407,17 @@ bool Config::Load() {
 	if (game_loaded)
 		load_config_file(game_config);
 
-	// Ju.N.Owen (th19's netplay tool) is loaded from modules\th19_junowen.dll by its d3d9.dll. Netplay
-	// keeps both sides in step frame by frame, and the extra presentations only add work to every
-	// frame, so the interpolation is forced off whenever it's installed.
-	wchar_t junowen_path[1024] = {};
-	wcscpy_s(junowen_path, game_dir);
-	PathAppendW(junowen_path, L"modules\\th19_junowen.dll");
-	if ((Config::Interpolation || Config::InterpolationFPS) && PathFileExistsW(junowen_path)) {
-		Config::Interpolation = 0;
-		Config::InterpolationFPS = 0;
+	// Support both the module loader and the standalone distribution.
+	JuNOwenInstalled = false;
+	for (const wchar_t* name : { L"modules\\th19_junowen.dll", L"modules\\junowen.dll",
+			L"junowen.dll", L"th19_junowen.dll" }) {
+		wchar_t path[1024];
+		if (PathCombineW(path, game_dir, name) && PathFileExistsW(path)) {
+			JuNOwenInstalled = true;
+			break;
+		}
 	}
+	CheckJuNOwen();
 
 	// Validate options
 	if (Config::GameFPS < 60)
@@ -499,10 +432,12 @@ bool Config::Load() {
 		Config::BltPrepareTime = 2;
 	else if (Config::BltPrepareTime > 16)
 		Config::BltPrepareTime = 16;
-	if ((int)Config::Sleep > (int)SleepType::Vpatch)
+	if (Config::Sleep != SleepType::Spin && Config::Sleep != SleepType::Vpatch)
 		Config::Sleep = SleepType::Vpatch;
 	if ((int)Config::FullscreenRefreshRate > (int)TargetRefreshRate::MultipleOfSixty)
 		Config::FullscreenRefreshRate = TargetRefreshRate::MultipleOfSixty;
+	static const TargetRefreshRate startup_rate = Config::FullscreenRefreshRate;
+	StartupRefreshRate = startup_rate;
 	if ((int)Config::GameOverride < (int)TouhouGame::Unknown || (int)Config::GameOverride >= (int)TouhouGame::MaxValue)
 		Config::GameOverride = TouhouGame::Unknown;
 	if (Config::ShowOverlay < 0)
@@ -513,6 +448,16 @@ bool Config::Load() {
 		Config::Language = 0;
 
 	return true;
+}
+
+void Config::CheckJuNOwen() {
+	// The standalone launcher can attach after the game has started.
+	if (!JuNOwenInstalled)
+		JuNOwenInstalled = GetModuleHandleW(L"junowen.dll") || GetModuleHandleW(L"th19_junowen.dll");
+	if (JuNOwenInstalled) {
+		Interpolation = 0;
+		InterpolationFPS = 0;
+	}
 }
 
 bool Config::Reload() {

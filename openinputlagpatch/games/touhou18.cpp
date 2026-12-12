@@ -317,50 +317,16 @@ static void th18_install_anm_layer_index() {
 //
 // Only the transition fields are put back, not the whole object: restoring the object's pointers
 // put back handles to objects the draw pass may have replaced, which crashed when the next stage
-// loaded. The two ranges are the flag/timer block at +0x3460 and the fade colour/alpha byte at
-// +0x3440.
-static const size_t th18_stage_ranges[][2] = { { 0x3460, 0x40 }, { 0x3440, 0x10 } };
-static const size_t th18_stage_range_count = sizeof(th18_stage_ranges) / sizeof(th18_stage_ranges[0]);
-static const size_t th18_stage_saved_size = 0x50;
-static void** const th18_stage_slots[2] = { (void**)0x004CF2B0, (void**)0x004CF2B4 };
-static unsigned char* th18_stage_saved[2];
-static bool th18_stage_saved_valid[2];
+// loaded.
+static const ExtraByteRange th18_stage_ranges[] = {
+	{ 0x344C, 0x04 },
+	{ 0x3468, 0x24 },
+};
+static ExtraRangeState th18_stage_states[] = {
+	{ (void**)0x004CF2B0, th18_stage_ranges, _countof(th18_stage_ranges), 0x34A0 },
+	{ (void**)0x004CF2B4, th18_stage_ranges, _countof(th18_stage_ranges), 0x34A0 },
+};
 static bool th18_in_extra;
-
-static void th18_stage_save() {
-	for (int i = 0; i < 2; ++i) {
-		th18_stage_saved_valid[i] = false;
-		void* stage = *th18_stage_slots[i];
-		if (stage == nullptr)
-			continue;
-		if (th18_stage_saved[i] == nullptr)
-			th18_stage_saved[i] = (unsigned char*)malloc(th18_stage_saved_size);
-		if (th18_stage_saved[i] == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < th18_stage_range_count; ++r) {
-			memcpy(th18_stage_saved[i] + offset, (char*)stage + th18_stage_ranges[r][0],
-				th18_stage_ranges[r][1]);
-			offset += th18_stage_ranges[r][1];
-		}
-		th18_stage_saved_valid[i] = true;
-	}
-}
-
-static void th18_stage_restore() {
-	for (int i = 0; i < 2; ++i) {
-		void* stage = *th18_stage_slots[i];
-		if (!th18_stage_saved_valid[i] || stage == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < th18_stage_range_count; ++r) {
-			memcpy((char*)stage + th18_stage_ranges[r][0], th18_stage_saved[i] + offset,
-				th18_stage_ranges[r][1]);
-			offset += th18_stage_ranges[r][1];
-		}
-		th18_stage_saved_valid[i] = false;
-	}
-}
 
 // The fade creation block does not check its allocation for null (it dereferences the result
 // immediately), so it cannot be skipped by making the allocation fail. Instead the branch that
@@ -1299,14 +1265,14 @@ static void th18_extra_presentation(float t) {
 	th18_text_records_restore();
 	// The stage's draw callback advances its transition (see th18_stage_save); put the object back
 	// afterwards so an extra pass cannot move the transition a second or third time
-	th18_stage_save();
+	extra_range_states_save(th18_stage_states);
 	th18_in_extra = true;
 	// Put the shake back for this pass (see the comment above)
 	extra_float_state_begin(&th18_shake);
 	th18_render_objects();
 	extra_float_state_end(&th18_shake);
 	th18_in_extra = false;
-	th18_stage_restore();
+	extra_range_states_restore(th18_stage_states);
 	th18_lasers_undo();
 	th18_player_undo();
 	th18_bullets_undo();

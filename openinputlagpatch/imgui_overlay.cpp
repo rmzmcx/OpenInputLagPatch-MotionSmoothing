@@ -292,6 +292,9 @@ namespace OilpImgui {
 		UiText::Register("config.reset_global", "重置全局配置文件", "Reset global config", "グローバル設定をリセット");
 		UiText::Register("config.create_local", "创建游戏独立配置文件", "Create game-specific config", "ゲーム専用設定を作成");
 		UiText::Register("config.delete_local", "删除游戏独立配置文件", "Delete game-specific config", "ゲーム専用設定を削除");
+	UiText::Register("config.junowen", "检测到Ju.N.Owen，补帧功能已强制关闭",
+		"Ju.N.Owen detected. Frame interpolation is disabled.",
+		"Ju.N.Owen を検出したため、フレーム補間を無効にしました。");
 
 		for (const OptionName& name : kOptionName) {
 			char id[192] = {};
@@ -737,34 +740,108 @@ namespace OilpImgui {
 		WriteIniValue(section, key, wide);
 	}
 
-	// "Ctrl+Shift+O" -> the modifiers and the key it ends with
+	static const char* KeyName(int vk) {
+		static char name[16] = {};
+		if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
+			name[0] = (char)vk;
+			name[1] = '\0';
+			return name;
+		}
+		if (vk >= VK_F1 && vk <= VK_F24) {
+			sprintf_s(name, "F%d", vk - VK_F1 + 1);
+			return name;
+		}
+		if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) {
+			sprintf_s(name, "Num%d", vk - VK_NUMPAD0);
+			return name;
+		}
+		switch (vk) {
+		case VK_BACK: return "Backspace";
+		case VK_PAUSE: return "Pause";
+		case VK_CAPITAL: return "CapsLock";
+		case VK_SCROLL: return "ScrollLock";
+		case VK_NUMLOCK: return "NumLock";
+		case VK_MULTIPLY: return "NumMultiply";
+		case VK_ADD: return "NumAdd";
+		case VK_SUBTRACT: return "NumSubtract";
+		case VK_DECIMAL: return "NumDecimal";
+		case VK_DIVIDE: return "NumDivide";
+		case VK_OEM_PLUS: return "=";
+		case VK_OEM_MINUS: return "-";
+		case VK_OEM_COMMA: return ",";
+		case VK_OEM_PERIOD: return ".";
+		case VK_OEM_1: return ";";
+		case VK_OEM_2: return "/";
+		case VK_OEM_3: return "`";
+		case VK_OEM_4: return "[";
+		case VK_OEM_5: return "\\";
+		case VK_OEM_6: return "]";
+		case VK_OEM_7: return "'";
+		case VK_SPACE: return "Space";
+		case VK_TAB: return "Tab";
+		case VK_RETURN: return "Enter";
+		case VK_ESCAPE: return "Esc";
+		case VK_INSERT: return "Insert";
+		case VK_DELETE: return "Delete";
+		case VK_HOME: return "Home";
+		case VK_END: return "End";
+		case VK_PRIOR: return "PageUp";
+		case VK_NEXT: return "PageDown";
+		case VK_LEFT: return "Left";
+		case VK_RIGHT: return "Right";
+		case VK_UP: return "Up";
+		case VK_DOWN: return "Down";
+		default:
+			return nullptr;
+		}
+	}
+
 	struct Hotkey {
-		bool ctrl; bool shift; bool alt; int vk;
+		bool ctrl, shift, alt;
+		int vk;
 	};
+
 	static Hotkey ParseHotkey(const char* text) {
-		Hotkey key = { true, true, false, 'O' };
-		if (text == nullptr || text[0] == '\0')
-			return key;
-		key.ctrl = strstr(text, "Ctrl") != nullptr || strstr(text, "ctrl") != nullptr;
-		key.shift = strstr(text, "Shift") != nullptr || strstr(text, "shift") != nullptr;
-		key.alt = strstr(text, "Alt") != nullptr || strstr(text, "alt") != nullptr;
-		size_t length = strlen(text);
-		if (length > 0) {
-			char last = text[length - 1];
-			if (last >= 'a' && last <= 'z')
-				last = (char)(last - 'a' + 'A');
-			if ((last >= 'A' && last <= 'Z') || (last >= '0' && last <= '9'))
-				key.vk = last;
+		Hotkey key = {};
+		while (const char* plus = strchr(text, '+')) {
+			const size_t length = plus - text;
+			if (length == 4 && !_strnicmp(text, "Ctrl", length))
+				key.ctrl = true;
+			else if (length == 5 && !_strnicmp(text, "Shift", length))
+				key.shift = true;
+			else if (length == 3 && !_strnicmp(text, "Alt", length))
+				key.alt = true;
+			else
+				return {};
+			text = plus + 1;
+		}
+		for (int vk = 1; vk < 256; ++vk) {
+			const char* name = KeyName(vk);
+			if (name && !_stricmp(text, name)) {
+				key.vk = vk;
+				break;
+			}
 		}
 		return key;
 	}
 
-	bool HotkeyDown(const char* text) {
-		const Hotkey key = ParseHotkey(text);
-		return (!key.ctrl || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0)
+	static int captured_vk;
+
+	static bool HotkeyPressed(const char* text, Hotkey& key, char (&cached)[64]) {
+		if (strcmp(cached, text) != 0) {
+			strcpy_s(cached, text);
+			key = ParseHotkey(text);
+		}
+		return key.vk && key.vk != captured_vk && (GetAsyncKeyState(key.vk) & 0x8000) != 0
+			&& (!key.ctrl || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0)
 			&& (!key.shift || (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)
-			&& (!key.alt || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0)
-			&& (GetAsyncKeyState(key.vk) & 0x8000) != 0;
+			&& (!key.alt || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+	}
+
+	bool HotkeyDown(const char* text) {
+		static Hotkey key = {};
+		static char cached[64] = {};
+		return HotkeyPressed(text, key, cached);
 	}
 
 	// The (?) marker and the restart note, shared by the option helpers
@@ -982,58 +1059,32 @@ namespace OilpImgui {
 	// the real key goes down, which is the only time they are all held together.
 	static int capturing = 0;   // 0 none, 1 the overlay key, 2 the diagnostic key
 
-	static const char* KeyName(int vk) {
-		static char name[16] = {};
-		if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) {
-			name[0] = (char)vk;
-			name[1] = '\0';
-			return name;
-		}
-		if (vk >= VK_F1 && vk <= VK_F12) {
-			sprintf_s(name, "F%d", vk - VK_F1 + 1);
-			return name;
-		}
-		switch (vk) {
-		case VK_SPACE: return "Space";
-		case VK_TAB: return "Tab";
-		case VK_RETURN: return "Enter";
-		case VK_ESCAPE: return "Esc";
-		case VK_INSERT: return "Insert";
-		case VK_DELETE: return "Delete";
-		case VK_HOME: return "Home";
-		case VK_END: return "End";
-		case VK_PRIOR: return "PageUp";
-		case VK_NEXT: return "PageDown";
-		case VK_LEFT: return "Left";
-		case VK_RIGHT: return "Right";
-		case VK_UP: return "Up";
-		case VK_DOWN: return "Down";
-		default:
-			return nullptr;
-		}
+	static bool was_down[256];
+
+	static void ToggleCapture(int field) {
+		capturing = capturing == field ? 0 : field;
+		if (!capturing)
+			return;
+		for (int vk = 1; vk < 256; ++vk)
+			was_down[vk] = (GetAsyncKeyState(vk) & 0x8000) != 0;
 	}
 
 	static void PollCapture() {
-		if (capturing == 0)
+		// Do not fire the new binding until the captured key has been released.
+		if (captured_vk && !(GetAsyncKeyState(captured_vk) & 0x8000))
+			captured_vk = 0;
+		if (!capturing)
 			return;
-		static bool was_down[256] = {};
 		int pressed = 0;
 		for (int vk = 1; vk < 256; ++vk) {
 			const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
-			if (down && !was_down[vk])
+			if (down && !was_down[vk] && KeyName(vk))
 				pressed = vk;
 			was_down[vk] = down;
 		}
-		if (pressed == 0)
-			return;
-		// A bare modifier is not a key on its own, wait for the real one
-		if (pressed == VK_CONTROL || pressed == VK_SHIFT || pressed == VK_MENU ||
-			pressed == VK_LCONTROL || pressed == VK_RCONTROL || pressed == VK_LSHIFT ||
-			pressed == VK_RSHIFT || pressed == VK_LMENU || pressed == VK_RMENU)
+		if (!pressed)
 			return;
 		const char* name = KeyName(pressed);
-		if (name == nullptr)
-			return;
 
 		char text[64] = {};
 		if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0)
@@ -1051,6 +1102,7 @@ namespace OilpImgui {
 			strcpy_s(Config::DiagKey, text);
 			SaveString(L"Imgui", L"DiagKey", text);
 		}
+		captured_vk = pressed;
 		capturing = 0;
 	}
 
@@ -1072,7 +1124,7 @@ namespace OilpImgui {
 			ImGui::TableNextColumn();
 			ImGui::PushID("overlay_key");
 			if (ImGui::Button(Config::OverlayKey, ImVec2(240.0f, 0.0f)))
-				capturing = capturing == 1 ? 0 : 1;
+				ToggleCapture(1);
 			ImGui::PopID();
 			ImGui::SameLine();
 			ImGui::TextDisabled("(?)");
@@ -1090,7 +1142,7 @@ namespace OilpImgui {
 			ImGui::TableNextColumn();
 			ImGui::PushID("diag_key");
 			if (ImGui::Button(Config::DiagKey, ImVec2(240.0f, 0.0f)))
-				capturing = capturing == 2 ? 0 : 2;
+				ToggleCapture(2);
 			ImGui::PopID();
 			if (capturing == 2) {
 				ImGui::SameLine();
@@ -1201,6 +1253,9 @@ namespace OilpImgui {
 		ImGui::TextDisabled("[Rendering]");
 		OptionBool("BetterRenderPipeline", &Config::BetterRenderPipeline, L"Rendering", L"BetterRenderPipeline", true);
 		OptionBool("FixBulletPixelSnapping", &Config::FixBulletPixelSnapping, L"Rendering", L"FixBulletPixelSnapping", true);
+		if (Config::JuNOwenInstalled)
+			ImGui::TextWrapped("%s", T("config.junowen"));
+		ImGui::BeginDisabled(Config::JuNOwenInstalled);
 		{
 			int form = 3;
 			if (Config::InterpolationFPS > 0)
@@ -1287,6 +1342,7 @@ namespace OilpImgui {
 		OptionBool("BulletsAndLasers", &Config::InterpolateBulletsAndLasers, L"Rendering", L"BulletsAndLasers", false);
 		OptionBool("ShowInterpolationDiagnostics", &Config::ShowInterpolationDiagnostics,
 			L"Imgui", L"ShowInterpolationDiagnostics", false);
+		ImGui::EndDisabled(Config::JuNOwenInstalled);
 
 		ImGui::TextDisabled("[Option]");
 		SyncRateDrafts();
@@ -1419,17 +1475,10 @@ namespace OilpImgui {
 	void PollHotkey() {
 		if (!installed)
 			return;
-		static Hotkey key = ParseHotkey(Config::OverlayKey);
+		static Hotkey key = {};
 		static char cached[64] = {};
-		if (strcmp(cached, Config::OverlayKey) != 0) {
-			strcpy_s(cached, Config::OverlayKey);
-			key = ParseHotkey(Config::OverlayKey);
-		}
-		const bool down = (!key.ctrl || (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0)
-			&& (!key.shift || (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)
-			&& (!key.alt || (GetAsyncKeyState(VK_MENU) & 0x8000) != 0)
-			&& (GetAsyncKeyState(key.vk) & 0x8000) != 0;
-		if (down && !hotkey_down) {
+		const bool down = HotkeyPressed(Config::OverlayKey, key, cached);
+		if (!capturing && down && !hotkey_down) {
 			open = !open;
 		}
 		hotkey_down = down;

@@ -386,60 +386,41 @@ namespace {
 	// does it for the D3D9 games. D3D8 games only ever talk to D3D8, so without this the
 	// FullscreenRefreshRate option did nothing for them - the game asks for the current
 	// (desktop) rate and the display keeps using it no matter what the option says.
-	// TODO: This might not be so great on multi-monitor setups
-	UINT max_refresh_rate = 0;
-	UINT get_target_refresh_rate(D3DPRESENT_PARAMETERS* present_params) {
-		switch (Config::FullscreenRefreshRate) {
-			case TargetRefreshRate::Max:
-				return D3DPRESENT_RATE_DEFAULT;
-			case TargetRefreshRate::Sixty:
-				return 60;
-			case TargetRefreshRate::MultipleOfSixty: {
-				if (max_refresh_rate == 0) {
-					// Reset can ask to keep the current size by passing 0, in which case the
-					// resolution to match comes from the display mode the device is in
-					UINT width = present_params->BackBufferWidth;
-					UINT height = present_params->BackBufferHeight;
-					if (width == 0 || height == 0) {
-						D3DDISPLAYMODE current_mode = {};
-						if (SUCCEEDED(d3d8_interface->GetAdapterDisplayMode(D3DADAPTER_DEFAULT, &current_mode))) {
-							width = current_mode.Width;
-							height = current_mode.Height;
-						}
-					}
-
-					// Enumerate all supported resolutions and refresh rates
-					auto count = d3d8_interface->GetAdapterModeCount(D3DADAPTER_DEFAULT);
-					printf("Supported display modes:\n");
-					for (UINT i = 0; i < count; i++) {
-						D3DDISPLAYMODE mode = {};
-						if (FAILED(d3d8_interface->EnumAdapterModes(D3DADAPTER_DEFAULT, i, &mode)))
-							continue;
-						printf("%d x %d @ %dhz\n", mode.Width, mode.Height, mode.RefreshRate);
-
-						// Pick the highest multiple of 60 refresh rate at the selected resolution
-						if (mode.Width == width && mode.Height == height &&
-							(mode.RefreshRate == 59 || mode.RefreshRate % 60 == 0)) {
-							auto rate = mode.RefreshRate == 59 ? 60 : mode.RefreshRate;
-							if (rate > max_refresh_rate)
-								max_refresh_rate = rate;
-						}
-					}
-					if (max_refresh_rate == 0) {
-						// Nothing suitable at this resolution - let the runtime pick instead of
-						// killing the game like the D3D9 version does
-						printf("No multiple of 60hz available at that resolution, letting the runtime pick\n");
-						return D3DPRESENT_RATE_DEFAULT;
-					}
-					printf("Picked %dhz\n", max_refresh_rate);
-				}
-				return max_refresh_rate;
+	UINT get_target_refresh_rate(D3DPRESENT_PARAMETERS* params, UINT adapter) {
+		switch (Config::StartupRefreshRate) {
+		case TargetRefreshRate::Max:
+			return D3DPRESENT_RATE_DEFAULT;
+		case TargetRefreshRate::Sixty:
+			return 60;
+		case TargetRefreshRate::MultipleOfSixty: {
+			UINT width = params->BackBufferWidth;
+			UINT height = params->BackBufferHeight;
+			if (!width || !height) {
+				D3DDISPLAYMODE current = {};
+				if (FAILED(d3d8_interface->GetAdapterDisplayMode(adapter, &current)))
+					return D3DPRESENT_RATE_DEFAULT;
+				width = current.Width;
+				height = current.Height;
 			}
+			UINT best = D3DPRESENT_RATE_DEFAULT;
+			const UINT count = d3d8_interface->GetAdapterModeCount(adapter);
+			for (UINT i = 0; i < count; ++i) {
+				D3DDISPLAYMODE mode = {};
+				if (FAILED(d3d8_interface->EnumAdapterModes(adapter, i, &mode)))
+					continue;
+				if (mode.Width != width || mode.Height != height)
+					continue;
+				const UINT rate = mode.RefreshRate == 59 ? 60 : mode.RefreshRate;
+				if (rate % 60 == 0 && rate > best)
+					best = rate;
+			}
+			return best;
+		}
 		}
 		return D3DPRESENT_RATE_DEFAULT;
 	}
 
-	void apply_presentation_overrides(D3DPRESENT_PARAMETERS* params) {
+	void apply_presentation_overrides(D3DPRESENT_PARAMETERS* params, UINT adapter) {
 		// The window mode comes from the game's own setting, which WindowMode::OnD3DCreate
 		// rewrites before the window exists, so these parameters already match it.
 
@@ -449,7 +430,7 @@ namespace {
 		// desktop's vsync in D3D8, that can't be turned off here).
 		if (!params->Windowed) {
 			if (d3d8_interface != nullptr)
-				params->FullScreen_RefreshRateInHz = get_target_refresh_rate(params);
+				params->FullScreen_RefreshRateInHz = get_target_refresh_rate(params, adapter);
 			params->FullScreen_PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
 		}
 
@@ -567,7 +548,9 @@ namespace {
 	HRESULT __stdcall Reset_hook(IDirect3DDevice8* device, D3DPRESENT_PARAMETERS* present_params) {
 		printf("D3D8 Reset intercepted!\n");
 		void* caller = _ReturnAddress();
-		apply_presentation_overrides(present_params);
+		D3DDEVICE_CREATION_PARAMETERS creation_params = {};
+		device->GetCreationParameters(&creation_params);
+		apply_presentation_overrides(present_params, creation_params.AdapterOrdinal);
 		present_info.width = present_params->BackBufferWidth;
 		present_info.height = present_params->BackBufferHeight;
 		present_info.back_buffer_count = present_params->BackBufferCount;
@@ -594,8 +577,8 @@ namespace {
 		auto ret = Reset_orig(device, present_params);
 
 		if (SUCCEEDED(ret)) {
-			D3DDEVICE_CREATION_PARAMETERS creation_params = {};
-			device->GetCreationParameters(&creation_params);
+			Limiter::SetDisplayWindow(present_params->hDeviceWindow ?
+				present_params->hDeviceWindow : creation_params.hFocusWindow);
 			WindowMode::Apply(
 				present_params->hDeviceWindow ? present_params->hDeviceWindow : creation_params.hFocusWindow,
 				present_params->Windowed
@@ -621,7 +604,7 @@ namespace {
 		fflush(stdout);
 		release_force_ratio_resources();
 		capture_native_output_size(hFocusWindow ? hFocusWindow : pp->hDeviceWindow);
-		apply_presentation_overrides(pp);
+		apply_presentation_overrides(pp, Adapter);
 		printf("D3D8 CreateDevice parameters after overrides: size=%ux%u backbuffers=%u "
 		       "swap=%u interval=0x%08x windowed=%d\n",
 		       pp->BackBufferWidth, pp->BackBufferHeight, pp->BackBufferCount,
@@ -642,6 +625,7 @@ namespace {
 		fflush(stdout);
 
 		if (SUCCEEDED(ret) && ppReturnedDeviceInterface != nullptr && *ppReturnedDeviceInterface != nullptr) {
+			Limiter::SetDisplayWindow(pp->hDeviceWindow ? pp->hDeviceWindow : hFocusWindow);
 			present_diag_set_window(hFocusWindow ? hFocusWindow : pp->hDeviceWindow);
 			D3D8Hook::Install(*ppReturnedDeviceInterface);
 			WindowMode::Apply(hFocusWindow ? hFocusWindow : pp->hDeviceWindow, pp->Windowed);

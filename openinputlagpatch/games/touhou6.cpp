@@ -1367,11 +1367,6 @@ static void th6_player_advance(float t) {
         th6_saved_orb_pos[orb][1] = orb_pos[1];
     }
 
-    // The game's whole update returns while time is stopped, so the player and its orbs must stay
-    // at the positions the game's own pass used. Do not read the current keys or interpolate them.
-    if (*th6_time_stopped)
-        return;
-
     const PlayerInterpolation::Step predicted = th6_player_predicted_step();
     const float extra_x = (predicted.x - th6_player_step.step_x) * t;
     const float extra_y = (predicted.y - th6_player_step.step_y) * t;
@@ -1738,7 +1733,7 @@ static void th6_extra_presentation(float t) {
     // Where the objects are a fraction of a frame on from here; put back right after the pass drew
     // them (see the stage 1 comments above)
     const bool interpolateBulletsAndLasers = Config::InterpolateBulletsAndLasers != FALSE;
-    const bool interpolatePlayerBody = Config::InterpolatePlayerBody != FALSE;
+    const bool interpolatePlayerBody = Config::InterpolatePlayerBody && !*th6_time_stopped;
     const bool interpolatePlayerShots = Config::InterpolatePlayerShots != FALSE;
     if (interpolateBulletsAndLasers) {
         th6_bullets_advance(t);

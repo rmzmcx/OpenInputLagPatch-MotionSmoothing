@@ -22,15 +22,15 @@ ReplayCallback Limiter::replay_callback = nullptr;
 LARGE_INTEGER Limiter::frame_start;
 LARGE_INTEGER Limiter::frame_end;
 LARGE_INTEGER Limiter::frame_work;
-unsigned int Limiter::display_refresh = 0;
-bool Limiter::refresh_queried = false;
+static HWND display_window;
+static bool refresh_queried;
 bool Limiter::replay_skipping = false;
 double Limiter::game_fps = 60.0;
 UINT (*Limiter::external_game_fps)() = nullptr;
 
 // Whether the frame interpolation may add presentations this frame (see limiter.h)
 bool Limiter::InterpolationAllowed() {
-	return !replay_skipping;
+	return !replay_skipping && !Config::JuNOwenInstalled;
 }
 
 static unsigned int interpolation_extras_asked;
@@ -56,23 +56,15 @@ double Limiter::PresentRate() {
 	if (Config::InterpolationFPS)
 		return (double)Config::InterpolationFPS;
 
-	// "1" asks for the display's own refresh rate: as many presentations a second as the display can
-	// show, whatever the game's frame rate is (60fps logic on a 144hz display is presented 144 times
-	// a second, which is 2 and 3 presentations a frame, carried over from frame to frame by
-	// ExtraPresentations below). The display's rate is the one the limiter read for itself; before it
-	// has, there is nothing to work from and the multiple below decides instead.
-	if (Config::Interpolation == 1 && display_refresh > 0)
-		return (double)display_refresh;
+	if (Config::Interpolation == 1)
+		return (double)DisplayRefresh();
 
-	// "-1" picks the largest multiple of the game's frame rate the display can show, and a value of 2
-	// or more is that multiple (0, the off setting, leaves nothing to present)
 	int multiplier = Config::Interpolation;
-	if (multiplier < 0 || multiplier == 1) {
-		UINT display = display_refresh;
-		UINT logic = (UINT)(game_fps + 0.5);
-		if (display == 0 || logic == 0)
+	if (multiplier < 0) {
+		const UINT logic = (UINT)(game_fps + 0.5);
+		if (!logic)
 			return 0.0;
-		multiplier = (int)(display / logic);
+		multiplier = (int)(DisplayRefresh() / logic);
 	}
 	if (multiplier < 2)
 		return 0.0;
@@ -199,18 +191,6 @@ bool Limiter::UpdateTargetFPS() {
 
 	wait_amount.QuadPart = (LONGLONG)((double)perf_freq.QuadPart / (double)target);
 	blt_prepare_time.QuadPart = min(wait_amount.QuadPart / 2, perf_freq.QuadPart / 1000 * (LONGLONG)Config::BltPrepareTime);
-
-	// When the target framerate goes above the display refresh rate (replay skip, thprac
-	// speedup), presenting every frame would throttle the logic down to the refresh rate -
-	// which is exactly what happens under dgVoodoo2, where the present blocks on the
-	// D3D11 flip queue and nothing else can pace the game.
-	if (!refresh_queried) {
-		refresh_queried = true;
-		DEVMODEA mode = {};
-		mode.dmSize = sizeof(mode);
-		if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &mode))
-			display_refresh = mode.dmDisplayFrequency;
-	}
 
 	return target != base_target;
 }
@@ -360,9 +340,32 @@ void Limiter::MarkFrameWorkEnd() {
 	QueryPerformanceCounter(&frame_work_end);
 }
 
-// What the display is running at (see limiter.h)
+void Limiter::SetDisplayWindow(HWND window) {
+	if (display_window != window) {
+		display_window = window;
+		refresh_queried = false;
+	}
+}
+
 unsigned int Limiter::DisplayRefresh() {
-	return display_refresh;
+	static DWORD last_query;
+	static unsigned int refresh;
+	const DWORD now = GetTickCount();
+	if (refresh_queried && now - last_query < 1000)
+		return refresh;
+
+	HWND window = IsWindow(display_window) ? display_window : GetActiveWindow();
+	const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+	MONITORINFOEXW info = {};
+	info.cbSize = sizeof(info);
+	DEVMODEW mode = {};
+	mode.dmSize = sizeof(mode);
+	refresh = GetMonitorInfoW(monitor, &info) &&
+		EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
+		mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 0;
+	last_query = now;
+	refresh_queried = true;
+	return refresh;
 }
 
 // Where the current frame started (see limiter.h)

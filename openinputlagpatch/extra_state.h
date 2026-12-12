@@ -99,7 +99,7 @@ inline void extra_range_state_save(ExtraRangeState* state) {
     state->valid = true;
 }
 
-inline void extra_range_state_restore(ExtraRangeState* state) {
+inline void extra_range_state_restore(ExtraRangeState* state, unsigned int* changed_max = nullptr) {
     void* object = *state->slot;
     if (!state->valid || object == nullptr || object != state->saved_object ||
         !extra_ranges_fit(state)) {
@@ -107,11 +107,32 @@ inline void extra_range_state_restore(ExtraRangeState* state) {
         return;
     }
 
+    unsigned int changed = 0;
     size_t saved_offset = 0;
     for (size_t i = 0; i < state->range_count; ++i) {
-        memcpy((unsigned char*)object + state->ranges[i].offset, state->saved + saved_offset,
-            state->ranges[i].size);
-        saved_offset += state->ranges[i].size;
+        const ExtraByteRange& range = state->ranges[i];
+        unsigned char* current = (unsigned char*)object + range.offset;
+        const unsigned char* saved = state->saved + saved_offset;
+        if (changed_max) {
+            for (size_t j = 0; j < range.size; ++j)
+                changed += current[j] != saved[j];
+        }
+        memcpy(current, saved, range.size);
+        saved_offset += range.size;
     }
+    if (changed_max && changed > *changed_max)
+        *changed_max = changed;
     state->valid = false;
+}
+
+template <size_t N>
+inline void extra_range_states_save(ExtraRangeState (&states)[N]) {
+    for (auto& state : states)
+        extra_range_state_save(&state);
+}
+
+template <size_t N>
+inline void extra_range_states_restore(ExtraRangeState (&states)[N]) {
+    for (auto& state : states)
+        extra_range_state_restore(&state);
 }

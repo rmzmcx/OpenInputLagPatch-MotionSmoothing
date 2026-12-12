@@ -662,48 +662,15 @@ static bool th20_shake_fields_readable() {
 // 0x472FE8 is skipped while an extra is drawing. Only those fields are copied, not the whole
 // object: the draw pass may replace pointers the object holds, and putting those back left the
 // next stage loading with stale handles.
-static const size_t th20_stage_ranges[][2] = { { 0x3318, 0x08 }, { 0x3340, 0x20 } };
-static const size_t th20_stage_range_count = sizeof(th20_stage_ranges) / sizeof(th20_stage_ranges[0]);
-static const size_t th20_stage_saved_size = 0x28;
-static void** const th20_stage_slots[2] = { (void**)rebase(0x005C069C), (void**)rebase(0x005C06A0) };
-static unsigned char* th20_stage_saved[2];
-static bool th20_stage_saved_valid[2];
+static const ExtraByteRange th20_stage_ranges[] = {
+	{ 0x331C, 0x04 },
+	{ 0x3338, 0x20 },
+};
+static ExtraRangeState th20_stage_states[] = {
+	{ (void**)rebase(0x005C069C), th20_stage_ranges, _countof(th20_stage_ranges), 0x336C },
+	{ (void**)rebase(0x005C06A0), th20_stage_ranges, _countof(th20_stage_ranges), 0x336C },
+};
 static bool th20_in_extra;
-
-static void th20_stage_save() {
-	for (int i = 0; i < 2; ++i) {
-		th20_stage_saved_valid[i] = false;
-		void* stage = *th20_stage_slots[i];
-		if (stage == nullptr)
-			continue;
-		if (th20_stage_saved[i] == nullptr)
-			th20_stage_saved[i] = (unsigned char*)malloc(th20_stage_saved_size);
-		if (th20_stage_saved[i] == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < th20_stage_range_count; ++r) {
-			memcpy(th20_stage_saved[i] + offset, (char*)stage + th20_stage_ranges[r][0],
-				th20_stage_ranges[r][1]);
-			offset += th20_stage_ranges[r][1];
-		}
-		th20_stage_saved_valid[i] = true;
-	}
-}
-
-static void th20_stage_restore() {
-	for (int i = 0; i < 2; ++i) {
-		void* stage = *th20_stage_slots[i];
-		if (!th20_stage_saved_valid[i] || stage == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < th20_stage_range_count; ++r) {
-			memcpy((char*)stage + th20_stage_ranges[r][0], th20_stage_saved[i] + offset,
-				th20_stage_ranges[r][1]);
-			offset += th20_stage_ranges[r][1];
-		}
-		th20_stage_saved_valid[i] = false;
-	}
-}
 
 static void (__cdecl* th20_fade_create)(int mode, int duration, int a3, int a4, int a5, int a6) =
 	(void(__cdecl*)(int, int, int, int, int, int))rebase(0x004250C0);
@@ -1974,7 +1941,7 @@ static void th20_extra_presentation(float t) {
 	th20_text_records_restore();
 	// The stage's draw callbacks advance its transition (see th20_stage_save); put the object back
 	// afterwards so an extra pass cannot move the transition a second or third time
-	th20_stage_save();
+	extra_range_states_save(th20_stage_states);
 	th20_in_extra = true;
 	// Put the shake back around this pass, so it draws the same offset the game's own pass did (see
 	// the screen shake comment above)
@@ -1989,7 +1956,7 @@ static void th20_extra_presentation(float t) {
 		extra_float_state_end(&th20_shake_back);
 	}
 	th20_in_extra = false;
-	th20_stage_restore();
+	extra_range_states_restore(th20_stage_states);
 	th20_lasers_undo();
 	th20_shots_undo();
 	th20_options_undo();

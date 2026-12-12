@@ -378,48 +378,38 @@ HRESULT __stdcall CreateVertexBuffer_hook(IDirect3DDevice9* self, UINT Length, D
 }
 
 // Gets the target fullscreen refresh rate
-// TODO: This might not be so great on multi-monitor setups
-UINT max_refresh_rate = 0;
-UINT get_target_refresh_rate(D3DPRESENT_PARAMETERS* present_params) {
-	switch (Config::FullscreenRefreshRate) {
-		case TargetRefreshRate::Max:
-			return D3DPRESENT_RATE_DEFAULT;
-		case TargetRefreshRate::Sixty:
-			return 60;
-		case TargetRefreshRate::MultipleOfSixty: {
-			if (max_refresh_rate == 0) {
-				// Enumerate all supported resolutions and refresh rates
-				// TODO: Probably shouldn't always use D3DADAPTER_DEFAULT, but the games probably do that too
-				auto count = d3d9->GetAdapterModeCount(D3DADAPTER_DEFAULT, D3DFMT_X8R8G8B8);
-				D3DDISPLAYMODE* modes = new D3DDISPLAYMODE[count];
-				printf("Supported display modes:\n");
-				for (UINT i = 0; i < count; i++) {
-					d3d9->EnumAdapterModes(D3DADAPTER_DEFAULT, D3DFMT_X8R8G8B8, i, &modes[i]);
-					printf("%d x %d @ %dhz\n", modes[i].Width, modes[i].Height, modes[i].RefreshRate);
-				}
-
-				// Pick the highest multiple of 60 refresh rate at the selected resolution
-				for (UINT i = 0; i < count; i++) {
-					if (modes[i].Width == present_params->BackBufferWidth && modes[i].Height == present_params->BackBufferHeight && (modes[i].RefreshRate == 59 || modes[i].RefreshRate % 60 == 0)) {
-						auto rate = modes[i].RefreshRate == 59 ? 60 : modes[i].RefreshRate;
-						if (rate > max_refresh_rate)
-							max_refresh_rate = rate;
-					}
-				}
-				if (max_refresh_rate == 0) {
-					// Nothing suitable at this resolution - let the runtime pick instead of
-					// killing the game (this is what the D3D8 path does as well)
-					printf("No multiple of 60hz available at that resolution, letting the runtime pick\n");
-					return D3DPRESENT_RATE_DEFAULT;
-				}
-
-				printf("Picked %dhz\n", max_refresh_rate);
-				delete[] modes;
-			}
-			return max_refresh_rate;
+UINT get_target_refresh_rate(D3DPRESENT_PARAMETERS* params, UINT adapter) {
+	switch (Config::StartupRefreshRate) {
+	case TargetRefreshRate::Max:
+		return D3DPRESENT_RATE_DEFAULT;
+	case TargetRefreshRate::Sixty:
+		return 60;
+	case TargetRefreshRate::MultipleOfSixty: {
+		UINT width = params->BackBufferWidth;
+		UINT height = params->BackBufferHeight;
+		if (!width || !height) {
+			D3DDISPLAYMODE current = {};
+			if (FAILED(d3d9->GetAdapterDisplayMode(adapter, &current)))
+				return D3DPRESENT_RATE_DEFAULT;
+			width = current.Width;
+			height = current.Height;
 		}
-		default:
-			panic_msgbox(UiMessage_InvalidRefreshRate, Config::FullscreenRefreshRate);
+		UINT best = D3DPRESENT_RATE_DEFAULT;
+		const UINT count = d3d9->GetAdapterModeCount(adapter, D3DFMT_X8R8G8B8);
+		for (UINT i = 0; i < count; ++i) {
+			D3DDISPLAYMODE mode = {};
+			if (FAILED(d3d9->EnumAdapterModes(adapter, D3DFMT_X8R8G8B8, i, &mode)))
+				continue;
+			if (mode.Width != width || mode.Height != height)
+				continue;
+			const UINT rate = mode.RefreshRate == 59 ? 60 : mode.RefreshRate;
+			if (rate % 60 == 0 && rate > best)
+				best = rate;
+		}
+		return best;
+	}
+	default:
+		panic_msgbox(UiMessage_InvalidRefreshRate, Config::StartupRefreshRate);
 	}
 }
 
@@ -444,14 +434,14 @@ static bool game_has_fast_input_method_in_custom() {
 }
 
 // Modifies presentation parameters to work properly with Direct3D9Ex
-void modify_presentation_parameters(D3DPRESENT_PARAMETERS* params) {
+void modify_presentation_parameters(D3DPRESENT_PARAMETERS* params, UINT adapter) {
 	// The window mode is handled where the game reads its own setting (WindowMode::OnD3DCreate),
 	// so these parameters already describe the window that exists. Rewriting Windowed here moved
 	// the back buffer away from that window, and D3D9 fullscreen requires the size to be a mode
 	// the adapter lists - virtual displays list very few of them.
 	if (!game_has_fast_input_method_in_custom())
 		params->PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
-	params->FullScreen_RefreshRateInHz = params->Windowed ? D3DPRESENT_RATE_DEFAULT : get_target_refresh_rate(params);
+	params->FullScreen_RefreshRateInHz = params->Windowed ? D3DPRESENT_RATE_DEFAULT : get_target_refresh_rate(params, adapter);
 	params->SwapEffect = D3DSWAPEFFECT_DISCARD;
 	params->BackBufferCount = 0;
 }
@@ -461,7 +451,7 @@ void get_fullscreen_display_mode(D3DPRESENT_PARAMETERS* present_params, D3DDISPL
 	mode->Size = sizeof(D3DDISPLAYMODEEX);
 	mode->Width = present_params->BackBufferWidth;
 	mode->Height = present_params->BackBufferHeight;
-	mode->RefreshRate = get_target_refresh_rate(present_params);
+	mode->RefreshRate = present_params->FullScreen_RefreshRateInHz;
 	mode->Format = present_params->BackBufferFormat;
 	mode->ScanLineOrdering = D3DSCANLINEORDERING_PROGRESSIVE;
 }
@@ -470,7 +460,9 @@ void get_fullscreen_display_mode(D3DPRESENT_PARAMETERS* present_params, D3DDISPL
 auto Reset_orig = (HRESULT(__stdcall*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*))nullptr;
 HRESULT __stdcall Reset_hook(IDirect3DDevice9* self, D3DPRESENT_PARAMETERS* pPresentationParameters) {
 	printf("Reset intercepted!\n");
-	modify_presentation_parameters(pPresentationParameters);
+	D3DDEVICE_CREATION_PARAMETERS creation_params = {};
+	self->GetCreationParameters(&creation_params);
+	modify_presentation_parameters(pPresentationParameters, creation_params.AdapterOrdinal);
 	capture_present_info(pPresentationParameters);
 	release_force_ratio_resources();
 	// The font texture and the vertex buffers belong to the device that is being reset; the next
@@ -528,8 +520,8 @@ HRESULT __stdcall Reset_hook(IDirect3DDevice9* self, D3DPRESENT_PARAMETERS* pPre
 	// Window mode: the game may have switched between fullscreen and window mode, so the
 	// window has to be fixed up again
 	if (SUCCEEDED(ret)) {
-		D3DDEVICE_CREATION_PARAMETERS creation_params = {};
-		self->GetCreationParameters(&creation_params);
+		Limiter::SetDisplayWindow(pPresentationParameters->hDeviceWindow ?
+			pPresentationParameters->hDeviceWindow : creation_params.hFocusWindow);
 		WindowMode::Apply(
 			pPresentationParameters->hDeviceWindow ? pPresentationParameters->hDeviceWindow : creation_params.hFocusWindow,
 			pPresentationParameters->Windowed
@@ -594,7 +586,7 @@ HRESULT __stdcall CreateDevice_hook(IDirect3D9* self, UINT Adapter, D3DDEVTYPE D
 	// Disable vsync on the parameters
 	// Kept in case the patched parameters are refused; see the retry below
 	D3DPRESENT_PARAMETERS game_parameters = *pPresentationParameters;
-	modify_presentation_parameters(pPresentationParameters);
+	modify_presentation_parameters(pPresentationParameters, Adapter);
 	capture_present_info(pPresentationParameters);
 	
 	// Create the device
@@ -661,6 +653,7 @@ HRESULT __stdcall CreateDevice_hook(IDirect3D9* self, UINT Adapter, D3DDEVTYPE D
 	}
 
 	*ppReturnedDeviceInterface = device;
+	Limiter::SetDisplayWindow(pPresentationParameters->hDeviceWindow ? pPresentationParameters->hDeviceWindow : hFocusWindow);
 	present_diag_set_window(hFocusWindow ? hFocusWindow : pPresentationParameters->hDeviceWindow);
 
 	// Set the CPU thread to high priority

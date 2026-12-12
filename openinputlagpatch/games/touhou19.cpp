@@ -1611,48 +1611,15 @@ static void th19_text_records_restore() {
 // 0x4EC75B is skipped while an extra is drawing. Only those fields are copied, not the whole
 // object: the draw pass may replace pointers the object holds, and putting those back can leave
 // the next stage loading with stale handles.
-static const size_t th19_stage_ranges[][2] = { { 0x35E0, 0x08 }, { 0x3608, 0x20 } };
-static const size_t th19_stage_range_count = sizeof(th19_stage_ranges) / sizeof(th19_stage_ranges[0]);
-static const size_t th19_stage_saved_size = 0x28;
-static void** const th19_stage_slots[2] = { (void**)rebase(0x005D1A38), (void**)rebase(0x005D1A3C) };
-static unsigned char* th19_stage_saved[2];
-static bool th19_stage_saved_valid[2];
+static const ExtraByteRange th19_stage_ranges[] = {
+	{ 0x35E4, 0x04 },
+	{ 0x3600, 0x24 },
+};
+static ExtraRangeState th19_stage_states[] = {
+	{ (void**)rebase(0x005D1A38), th19_stage_ranges, _countof(th19_stage_ranges), 0x3638 },
+	{ (void**)rebase(0x005D1A3C), th19_stage_ranges, _countof(th19_stage_ranges), 0x3638 },
+};
 static bool th19_in_extra;
-
-static void th19_stage_save() {
-	for (int i = 0; i < 2; ++i) {
-		th19_stage_saved_valid[i] = false;
-		void* stage = *th19_stage_slots[i];
-		if (stage == nullptr)
-			continue;
-		if (th19_stage_saved[i] == nullptr)
-			th19_stage_saved[i] = (unsigned char*)malloc(th19_stage_saved_size);
-		if (th19_stage_saved[i] == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < th19_stage_range_count; ++r) {
-			memcpy(th19_stage_saved[i] + offset, (char*)stage + th19_stage_ranges[r][0],
-				th19_stage_ranges[r][1]);
-			offset += th19_stage_ranges[r][1];
-		}
-		th19_stage_saved_valid[i] = true;
-	}
-}
-
-static void th19_stage_restore() {
-	for (int i = 0; i < 2; ++i) {
-		void* stage = *th19_stage_slots[i];
-		if (!th19_stage_saved_valid[i] || stage == nullptr)
-			continue;
-		size_t offset = 0;
-		for (size_t r = 0; r < th19_stage_range_count; ++r) {
-			memcpy((char*)stage + th19_stage_ranges[r][0], th19_stage_saved[i] + offset,
-				th19_stage_ranges[r][1]);
-			offset += th19_stage_ranges[r][1];
-		}
-		th19_stage_saved_valid[i] = false;
-	}
-}
 
 // FUN_004B9F00 is a seven argument fastcall (ECX/EDX for the first two, the rest on the stack,
 // caller cleans). The call from FUN_004EC550 at 0x4EC75B is the stage clear fade; an extra
@@ -2026,14 +1993,14 @@ static void th19_extra_presentation(float t) {
 	th19_text_records_restore();
 	// The stage's draw callbacks advance its transition (see th19_stage_save); put the object back
 	// afterwards so an extra pass cannot move the transition a second or third time
-	th19_stage_save();
+	extra_range_states_save(th19_stage_states);
 	th19_in_extra = true;
 	extra_float_state_begin(&th19_shake);
 	th19_render_objects();
 	extra_float_state_end(&th19_shake);
 	th19_player_check_draw_cache();
 	th19_in_extra = false;
-	th19_stage_restore();
+	extra_range_states_restore(th19_stage_states);
 	th19_lasers_undo();
 	th19_shots_undo();
 	th19_options_undo();
@@ -2059,6 +2026,8 @@ static HRESULT th19_present_hook() {
 	IDirect3DDevice9* device = th19_device();
 	if (device == nullptr)
 		return E_FAIL;
+	if (!Config::JuNOwenInstalled)
+		Config::CheckJuNOwen();
 	const bool interpolating = Config::Interpolation != 0 || Config::InterpolationFPS != 0;
 
 	static bool freq_queried = false;

@@ -95,6 +95,10 @@ std::wstring widen_ascii(const char* text) {
 }
 
 TouhouGame detect_game(wchar_t* game_path) {
+	DWORD type;
+	if (!GetBinaryTypeW(game_path, &type) || type != SCS_32BIT_BINARY)
+		return TouhouGame::Unknown;
+
 	// Hash the game
 	char hash_str[SHA256_BLOCK_SIZE * 2 + 1] = {};
 	if (!sha256_file(game_path, hash_str)) {

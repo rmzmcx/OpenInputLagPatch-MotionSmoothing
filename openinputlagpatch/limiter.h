@@ -53,6 +53,7 @@ public:
 
 	// How long one of the limiter's frames is, and what the display is running at
 	static LARGE_INTEGER FrameWait();
+	static void SetDisplayWindow(HWND window);
 	static unsigned int DisplayRefresh();
 
 	// Where the current frame started, i.e. where the limiter's wait for it ended. The frame
@@ -133,6 +134,4 @@ private:
 	static LARGE_INTEGER frame_end;
 	static LARGE_INTEGER frame_work;
 	static bool replay_skipping;
-	static unsigned int display_refresh;
-	static bool refresh_queried;
 };

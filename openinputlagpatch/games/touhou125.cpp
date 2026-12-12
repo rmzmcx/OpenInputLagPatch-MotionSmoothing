@@ -13,6 +13,7 @@
 #include "pixel_snapping.h"
 #include "touhou125.h"
 #include "player_interpolation.h"
+#include "extra_state.h"
 
 using namespace Touhou125;
 
@@ -1633,113 +1634,35 @@ static bool th125_draw_thprac_overlay(IDirect3DDevice9* device) {
 static void** const th125_background_object = (void**)0x004B6778;
 static void** const th125_stage_object = (void**)0x004B6784;
 
-struct Th125ExtraRange {
-	size_t offset;
-	size_t size;
-};
-
-static const Th125ExtraRange th125_background_ranges[] = {
+static const ExtraByteRange th125_background_ranges[] = {
 	{ 0x54C,  0x08 }, // camera pointer and index
 	{ 0x27B0, 0x0C }, // frame token, colour and pending update flag
 	{ 0x3608, 0x24 }, // draw counters, transition flags and countdown
 	{ 0x374C, 0x08 }, // background viewport placement
 };
-static const Th125ExtraRange th125_stage_draw_ranges[] = {
+static const ExtraByteRange th125_stage_draw_ranges[] = {
 	{ 0x6F4, 0x0C }, // cursor placement written by sub_40DE00
 };
 
-static const size_t th125_background_saved_size = 0x40;
-static const size_t th125_stage_draw_saved_size = 0x0C;
-static unsigned char th125_background_saved[th125_background_saved_size];
-static unsigned char th125_stage_draw_saved[th125_stage_draw_saved_size];
-static void* th125_background_saved_object;
-static void* th125_stage_draw_saved_object;
-static bool th125_background_saved_valid;
-static bool th125_stage_draw_saved_valid;
+static ExtraRangeState th125_background_state = {
+	th125_background_object, th125_background_ranges, _countof(th125_background_ranges), 0x377C
+};
+static ExtraRangeState th125_stage_draw_state = {
+	th125_stage_object, th125_stage_draw_ranges, _countof(th125_stage_draw_ranges), 0x798
+};
 static unsigned int th125_background_changed_max;
 static unsigned int th125_stage_draw_changed_max;
 
-static void th125_save_ranges(unsigned char* destination, const void* object,
-	const Th125ExtraRange* ranges, size_t count) {
-	size_t offset = 0;
-	for (size_t i = 0; i < count; ++i) {
-		memcpy(destination + offset, (const char*)object + ranges[i].offset, ranges[i].size);
-		offset += ranges[i].size;
-	}
-}
-
-static unsigned int th125_count_range_changes(const unsigned char* saved, const void* object,
-	const Th125ExtraRange* ranges, size_t count) {
-	unsigned int changed = 0;
-	size_t offset = 0;
-	for (size_t i = 0; i < count; ++i) {
-		const unsigned char* current = (const unsigned char*)object + ranges[i].offset;
-		for (size_t byte = 0; byte < ranges[i].size; ++byte) {
-			if (current[byte] != saved[offset + byte])
-				++changed;
-		}
-		offset += ranges[i].size;
-	}
-	return changed;
-}
-
-static void th125_restore_ranges(const unsigned char* saved, void* object,
-	const Th125ExtraRange* ranges, size_t count) {
-	size_t offset = 0;
-	for (size_t i = 0; i < count; ++i) {
-		memcpy((char*)object + ranges[i].offset, saved + offset, ranges[i].size);
-		offset += ranges[i].size;
-	}
-}
-
 static void th125_extra_draw_state_save() {
-	th125_background_saved_valid = false;
-	void* background = *th125_background_object;
-	if (background != nullptr) {
-		th125_background_saved_object = background;
-		th125_save_ranges(th125_background_saved, background,
-			th125_background_ranges,
-			sizeof(th125_background_ranges) / sizeof(th125_background_ranges[0]));
-		th125_background_saved_valid = true;
-	}
-
-	th125_stage_draw_saved_valid = false;
+	extra_range_state_save(&th125_background_state);
 	void* stage = *th125_stage_object;
-	if (stage != nullptr && *(DWORD*)((char*)stage + 0x30) == 1) {
-		th125_stage_draw_saved_object = stage;
-		th125_save_ranges(th125_stage_draw_saved, stage,
-			th125_stage_draw_ranges,
-			sizeof(th125_stage_draw_ranges) / sizeof(th125_stage_draw_ranges[0]));
-		th125_stage_draw_saved_valid = true;
-	}
+	if (stage && *(DWORD*)((char*)stage + 0x30) == 1)
+		extra_range_state_save(&th125_stage_draw_state);
 }
 
 static void th125_extra_draw_state_restore() {
-	void* background = *th125_background_object;
-	if (th125_background_saved_valid && background == th125_background_saved_object) {
-		const unsigned int changed = th125_count_range_changes(th125_background_saved, background,
-			th125_background_ranges,
-			sizeof(th125_background_ranges) / sizeof(th125_background_ranges[0]));
-		if (changed > th125_background_changed_max)
-			th125_background_changed_max = changed;
-		th125_restore_ranges(th125_background_saved, background,
-			th125_background_ranges,
-			sizeof(th125_background_ranges) / sizeof(th125_background_ranges[0]));
-	}
-	th125_background_saved_valid = false;
-
-	void* stage = *th125_stage_object;
-	if (th125_stage_draw_saved_valid && stage == th125_stage_draw_saved_object) {
-		const unsigned int changed = th125_count_range_changes(th125_stage_draw_saved, stage,
-			th125_stage_draw_ranges,
-			sizeof(th125_stage_draw_ranges) / sizeof(th125_stage_draw_ranges[0]));
-		if (changed > th125_stage_draw_changed_max)
-			th125_stage_draw_changed_max = changed;
-		th125_restore_ranges(th125_stage_draw_saved, stage,
-			th125_stage_draw_ranges,
-			sizeof(th125_stage_draw_ranges) / sizeof(th125_stage_draw_ranges[0]));
-	}
-	th125_stage_draw_saved_valid = false;
+	extra_range_state_restore(&th125_background_state, &th125_background_changed_max);
+	extra_range_state_restore(&th125_stage_draw_state, &th125_stage_draw_changed_max);
 }
 
 // sub_404170 initializes bg+0x3618 after creating the stage-intro fade. While
