@@ -43,6 +43,31 @@ int __fastcall th15_window_update_hook(void* self) {
 // The default render runs once and records its ordered target, composition, static and dynamic
 // operations. Extra presentations restore those targets and replay only the recorded operations.
 //
+// Original game scene, in execution order (addresses are call sites):
+//   0x4724A6  BeginScene
+//   0x4724B4  reset the sprite queue (0x47E3A0)
+//   0x4724B9  prepare the render context (0x44D630, context 0x4E77D0)
+//   0x4724CD  walk the render callbacks (0x401620)
+//   0x4724D8  draw the queue (0x47E3F0, manager at [0x503C18])
+//   0x4724E9  SetTexture(0, NULL)
+//   0x4724F7  EndScene
+//   0x4726EA  Present
+// The two menu scenes have their own render/Present pairs at 0x4728DD/0x472946 and
+// 0x472A7C/0x472B5C. Capture starts at the render call in each scene, before Present.
+//
+// Keep the full callback walk on the original pass. Drawing can change game state:
+//   * Text appended by 0x40C410 survives until the next update. Repeating the walk can
+//     darken menu text by drawing duplicates. [0x4E9A58] holds the text manager, with
+//     0x138-byte records at +0xC20 and the count at +0x19220.
+//   * Stage callback 0x40E800 can decrement the clear timer (+0x6760 at 0x40EF24)
+//     and allocate a fade at 0x40EA1A. Replaying the cached result avoids advancing
+//     the timer or registering a second fade. A full redraw fallback would need the
+//     stage rollback and fade guard used by the original full redraw path.
+//     The two stage slots [0x4E9A5C] and [0x4E9A60] point to 0x6788-byte objects.
+//     The full redraw saved +0x339C (8 bytes), +0x02E8 (8) and +0x6750 (0x1C),
+//     stopping before the timer's speed pointer at +0x676C. The allocation guard
+//     used the game's failure path at 0x40EB02 to skip registering an extra fade.
+//
 // Frame interpolation, stage 1: project the bullets forward
 // ---------------------------------------------------------------------------
 //
@@ -727,8 +752,9 @@ static auto th15_prepare_render = (void(__fastcall*)(void*))0x0044D630; // ECX =
 static auto th15_render_objects = (void(*)())0x00401620;                // renders every object
 static auto th15_draw_sprite_queue = (void(__fastcall*)(void*))0x0047E3F0; // ECX = the queue's owner
 
-// Where the user's tool builds and draws its frame. 缓存外推帧不会重新遍历对象，
-// 因此只恢复工具已经建好的绘制状态，并直接调用 0x40170A 处的原返回钩子。
+// thprac builds its UI on return from scene update (0x4015FA) and draws it on return
+// from the object walk (0x40170A). Cache replay skips that walk. Reuse the UI frame
+// observed by WatchFrameReady and invoke only its draw entry after composition.
 static unsigned char* const th15_tool_frame_address = (unsigned char*)0x004015FA;
 static unsigned char* const th15_tool_draw_address = (unsigned char*)0x0040170A;
 
@@ -1046,6 +1072,8 @@ static bool th15_apply_device_state(IDirect3DDevice9* device,
 		SUCCEEDED(device->SetTransform(D3DTS_PROJECTION, &state.projection));
 }
 
+// The original camera setup (0x44DEF0, object 0x4E7C68) also sets the sprite
+// queue origin. Restoring the D3D view and projection alone misses that offset.
 static void th15_save_anm_state(Th15SavedAnmState& state) {
 	state = {};
 	state.manager = *(void**)th15_sprite_manager;
@@ -1078,6 +1106,10 @@ static void th15_restore_anm_state(const Th15SavedAnmState& state) {
 	}
 }
 
+// The original draw consumes and clears the two shake offsets at 0x4E7E90.
+// Diagnostics showed that reusing the cleared values left only the original picture
+// displaced. Each dynamic group records its own offsets. Restore the caller's offsets
+// after replay so the last group's shake cannot leak into the next frame.
 static void th15_save_shake(float shake[2]) {
 	shake[0] = *(float*)0x004E7E90;
 	shake[1] = *(float*)0x004E7E94;
@@ -1297,6 +1329,8 @@ static void th15_clear_frame_runtime() {
 	th15_dynamic_vms.clear();
 }
 
+// Reset must release default-pool surfaces and any references to them held by saved
+// state. A change of back-buffer dimensions also invalidates the cached layer sizes.
 static void th15_release_render_resources() {
 	th15_capture_active = false;
 	th15_extra_replaying = false;
@@ -1615,6 +1649,9 @@ static UINT th15_vertex_count(D3DPRIMITIVETYPE type, UINT primitives) {
 	}
 }
 
+// A menu can replace the scene camera or shrink the viewport before Present. Save
+// the transforms and clipping at the draw that used them. DrawPrimitiveUP also needs
+// a copy of its transient vertices, while DrawPrimitive uses the bound vertex buffer.
 static void th15_record_replay_batch(IDirect3DDevice9* device,
 	const Th15Primitive& primitive, const void* vertices) {
 	if (!primitive.vertex_buffer && vertices == nullptr)
@@ -1806,6 +1843,9 @@ static int th15_call_player_callback(void* callback, void* player) {
 	return result;
 }
 
+// The target switches at priorities 14/24/41/54 precede composition at 15/25/42/55.
+// Flush queued sprites before crossing a boundary or they land on the next target.
+// Priority 82 closes capture after the original callback has drawn.
 static bool th15_render_target_switch(unsigned int priority) {
 	return priority == 14 || priority == 24 || priority == 41 || priority == 54;
 }
@@ -1893,6 +1933,8 @@ static void th15_mark_anm_vm(void* manager, void* vm) {
 
 static int __fastcall th15_anm_vm_bridge(void* manager, void*, void* vm) {
 	th15_mark_anm_vm(manager, vm);
+	// Keep the transition mask and its pattern together in one static layer. Flush
+	// on both sides of the VM draw so adjacent sprites stay outside the mask.
 	if (th15_capture_active && th15_first_dynamic && !th15_extra_replaying &&
 		!th15_overlay_mask_capture && th15_composition_depth == 0 &&
 		th15_current_draw_group == Th15DrawGroupStatic &&
@@ -2072,6 +2114,8 @@ static HRESULT th15_handle_primitive(IDirect3DDevice9* device,
 	Th15BlendSnapshot blend = {};
 	th15_save_blend(device, blend);
 	const Th15BlendMode mode = th15_classify_blend(blend);
+	// These effects depend on the destination or on a distinct blend equation.
+	// Keep their blend state with the layer for composition at its original depth.
 	const bool independent = mode == Th15BlendSubtract ||
 		mode == Th15BlendDestAlpha || mode == Th15BlendMax ||
 		mode == Th15BlendOther;
@@ -2171,6 +2215,9 @@ static void th15_finish_default_frame() {
 	if (!th15_capture_active)
 		return;
 	th15_finish_current_content();
+	// Without dynamic draws the final image alone is sufficient. Once a dynamic
+	// object has been drawn, reusing that image would also keep its old position.
+	// A failed capture or an unfinished composition invalidates the entire frame.
 	bool ready = !th15_frame_failed && th15_composition_depth == 0;
 	if (!th15_first_dynamic)
 		ready = ready && th15_capture_full_frame();
@@ -2213,6 +2260,9 @@ static void th15_replay_dynamic_op(const Th15DynamicOp& op) {
 	}
 }
 
+// Static content can cover a moving object or feed a later composition pass.
+// Preserve the original interleaving, including the target contents that preceded
+// each group. Drawing all moving objects last would put them above foreground UI.
 static bool th15_replay_ordered(IDirect3DDevice9* device) {
 	for (size_t i = 0; i < th15_render_ops.size(); ++i) {
 		const Th15RenderOp& op = th15_render_ops[i];
@@ -2264,6 +2314,9 @@ static bool th15_replay_ordered(IDirect3DDevice9* device) {
 
 static void th15_render_hook() {
 	th15_begin_capture_frame();
+	// Sample the player, options and shots after the update and before recording
+	// their draws. Extra presentations must never feed projected positions back
+	// into the next motion sample.
 	th15_player_measure();
 	// The tool's frame is built by now (it runs from the scene update's return, before this) but
 	// not drawn yet (that happens on the return of the render below): the point to watch it from
@@ -2383,6 +2436,8 @@ static bool th15_extra_presentation(float t) {
 			Config::InterpolateBulletsAndLasers ? th15_bullets_moved : 0u,
 			Config::InterpolateBulletsAndLasers ? th15_lasers_projected : 0u);
 		ok = th15_replay_ordered(device) && !th15_extra_draw_failed;
+		// A failed batch can leave every projected group live. Undo them before
+		// testing success, including on the path that skips Present.
 		th15_lasers_undo();
 		th15_player_undo();
 		th15_bullets_undo();
@@ -2417,6 +2472,8 @@ static bool th15_extra_presentation(float t) {
 
 	if (!ok)
 		return false;
+	// The original Present goes through the tool hooks once per game frame. The
+	// overlay has already been redrawn above, so bypass those hooks on extras.
 	d3d9_present_bypassing_hooks();
 	overlay_mark_presentation();
 	return true;
@@ -2657,6 +2714,8 @@ static void th15_install_render_reuse_hooks() {
 		const BYTE (&expected)[6];
 		void* hook;
 	};
+	// Keep both immediate and vertex-buffer draw sites. The health ring, item
+	// collection line and boss effects need both paths covered on extra frames.
 	static const AnmPrimitiveSite anm_primitive_sites[] = {
 		{ 0x0047E499, up_draw_91, (void*)th15_draw_primitive_up_hook },
 		{ 0x00481312, up_draw_92, (void*)th15_draw_primitive_up_hook },
@@ -2683,6 +2742,8 @@ static void th15_install_render_reuse_hooks() {
 		}
 	}
 
+	// A missing site can leave holes in a seemingly valid layer. Only enable
+	// capture when all required sites matched. The original draw can still run.
 	th15_hooks_ready = patched == expected_hooks;
 	printf("Frame interpolation: %u of %u render-cache hook(s) installed\n",
 		patched, expected_hooks);
