@@ -30,6 +30,12 @@ BOOL Config::DeveloperTextEditor = FALSE;
 #endif
 
 UINT X64Config::ReplayFastRate = 8;
+
+// Both native replay loops run one normal update and seven extra updates.
+UINT X64Config::EffectiveReplayFastRate() {
+	return Config::ReplaySpeedControl ? ReplayFastRate : 8;
+}
+
 UINT X64Config::ReplaySlowDiv = 2;
 BOOL X64Config::ForceFlipDiscard = TRUE;
 BOOL X64Config::AllowTearing = TRUE;

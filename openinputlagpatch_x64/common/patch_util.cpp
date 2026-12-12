@@ -66,20 +66,21 @@ void* closest_absolute_jump_stub(void* patch_target, void* destination) {
 }
 #endif
 
-void patch_bytes(void* dst, void* src, size_t len) {
+bool patch_bytes(void* dst, void* src, size_t len) {
     DWORD prot;
     // Don't write anything if the memory couldn't be made writable (an unknown build of a
     // game, for example): writing anyway would take the whole game down
     if (!VirtualProtect(dst, len, PAGE_READWRITE, &prot)) {
         printf("Failed to make %p writable for patching, skipping!\n", dst);
-        return;
+        return false;
     }
     memcpy(dst, src, len);
     FlushInstructionCache(GetCurrentProcess(), dst, len);
     VirtualProtect(dst, len, prot, &prot);
+    return true;
 }
 
-void patch_call(void* target, void* func) {
+bool patch_call(void* target, void* func) {
     BYTE patch[5];
     patch[0] = 0xE8;
 #ifdef _WIN64
@@ -93,17 +94,17 @@ void patch_call(void* target, void* func) {
             delta < (std::numeric_limits<int32_t>::min)() ||
             delta > (std::numeric_limits<int32_t>::max)()) {
             printf("patch_call target %p cannot reach %p with rel32\n", target, func);
-            return;
+            return false;
         }
     }
     *(int32_t*)(patch + 1) = (int32_t)delta;
 #else
     *(DWORD*)(patch + 1) = (DWORD)func - (DWORD)target - 5;
 #endif
-    patch_bytes(target, patch, sizeof(patch));
+    return patch_bytes(target, patch, sizeof(patch));
 }
 
-void patch_jmp(void* target, void* func) {
+bool patch_jmp(void* target, void* func) {
     BYTE patch[5];
     patch[0] = 0xE9;
 #ifdef _WIN64
@@ -117,14 +118,14 @@ void patch_jmp(void* target, void* func) {
             delta < (std::numeric_limits<int32_t>::min)() ||
             delta > (std::numeric_limits<int32_t>::max)()) {
             printf("patch_jmp target %p cannot reach %p with rel32\n", target, func);
-            return;
+            return false;
         }
     }
     *(int32_t*)(patch + 1) = (int32_t)delta;
 #else
     *(DWORD*)(patch + 1) = (DWORD)func - (DWORD)target - 5;
 #endif
-    patch_bytes(target, patch, sizeof(patch));
+    return patch_bytes(target, patch, sizeof(patch));
 }
 
 #ifdef _WIN64

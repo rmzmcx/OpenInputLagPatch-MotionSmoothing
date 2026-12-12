@@ -161,7 +161,7 @@ namespace X64Imgui {
 		{ "BulletsAndLasers", "Whether the extra frames extrapolate enemy bullets and straight lasers.", "补帧时是否外推敌弹与直线激光。", "補間時に敵弾と直線レーザーを外挿するかどうか。" },
 
 		{ "GameFPS", "Changes the game's logic frame rate, which changes its speed. 60 is the lowest.", "调整游戏的逻辑帧率，改变游戏速度，不能低于 60。", "ゲームの論理フレームレートを変更し、ゲーム速度が変わります。60 未満にはできません。" },
-		{ "ReplaySpeedControl", "Whether a hotkey can fast-forward or slow down a replay.", "是否允许用快捷键让 replay 可以快进或慢放。", "ホットキーでリプレイを早送り、またはスロー再生できるようにします。" },
+		{ "ReplaySpeedControl", "Enable custom replay speeds. Off restores native fast-forward and disables slowdown.", "开启自定义回放变速。关闭时恢复原版快进倍率并禁用补丁慢放。", "リプレイ速度を調整します。オフにすると早送りは元の倍率に戻り、パッチのスロー再生は無効になります。" },
 		{ "ReplayFastRate", "How many logic updates are run per replay frame while the shoot key is held. 2 to 64.", "按住射击键时，每个 replay 帧执行多少次逻辑更新。范围 2 到 64。", "射撃キーを押している間、リプレイの 1 フレームにつき何回論理更新するか。2 から 64。" },
 		{ "ReplaySlowDiv", "Runs one logic update every N replay frames while the focus action is held. 2 to 32.", "按住低速移动键时，每 N 个 replay 帧才执行一次逻辑更新。范围 2 到 32。", "低速移動キーを押している間、リプレイの N フレームにつき 1 回論理更新します。2 から 32。" },
 		{ "BltPrepareTime", "How much of the frame is left for the present. Tuned with the render time readout (ShowOverlay = 2).", "为呈现预留的时间，配合渲染耗时显示（ShowOverlay = 2）调整。", "描画に残す時間。描画時間表示（ShowOverlay = 2）を見ながら調整します。" },
@@ -820,17 +820,19 @@ namespace X64Imgui {
 		ImGui::TextDisabled("(%s)", S().restart);
 	}
 
-	static void OptionBool(const char* label, BOOL* value, const wchar_t* section,
+	static bool OptionBool(const char* label, BOOL* value, const wchar_t* section,
 		const wchar_t* key, bool restart) {
 		bool checked = *value != FALSE;
 		char id[192] = {};
 		sprintf_s(id, "%s###%s", OptionDisplayName(label), label);
-		if (ImGui::Checkbox(id, &checked)) {
+		const bool changed = ImGui::Checkbox(id, &checked);
+		if (changed) {
 			*value = checked ? TRUE : FALSE;
 			SaveSetting(section, key, checked ? 1 : 0);
 		}
 		RestartMarker(restart);
 		HelpMarker(label);
+		return changed;
 	}
 
 	static void OptionInt(const char* label, int* value, const wchar_t* section,
@@ -1324,8 +1326,9 @@ namespace X64Imgui {
 			L"Imgui", L"ShowInterpolationDiagnostics", false);
 
 		ImGui::TextDisabled("[Option]");
-		OptionBool("ReplaySpeedControl", &Config::ReplaySpeedControl,
-			L"Option", L"ReplaySpeedControl", false);
+		if (OptionBool("ReplaySpeedControl", &Config::ReplaySpeedControl,
+			L"Option", L"ReplaySpeedControl", false))
+			x64_apply_replay_fast_rate();
 		SyncRateDrafts();
 		const float rate_label_width = RateLabelWidth();
 		if (ImGui::BeginTable("##rate_settings", 2,

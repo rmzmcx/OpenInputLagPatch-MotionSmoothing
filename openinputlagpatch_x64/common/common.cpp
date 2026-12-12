@@ -74,7 +74,6 @@ const UiMessageText ui_message_texts[] = {
 		L"已识别当前游戏，但找不到对应的补丁函数。",
 		L"ゲームを判別しましたが、対応するパッチ関数が見つかりません。"
 	},
-	{ L"Invalid target refresh rate %d", L"目标刷新率无效：%d", L"対象リフレッシュレートが無効です：%d" },
 	{ L"Failed to create waitable timer. GLE: 0x%x", L"创建可等待计时器失败。GetLastError：0x%x", L"待機可能タイマーの作成に失敗しました。GetLastError：0x%x" },
 	{ L"Tried to tick the limiter before initialization.", L"限帧器尚未初始化。", L"リミッターの初期化前に処理しようとしました。" },
 	{ L"Temporary font texture CreateTexture failed! Error: 0x%x", L"创建临时字体纹理失败！错误码：0x%x", L"一時フォントテクスチャの作成に失敗しました！エラーコード：0x%x" },

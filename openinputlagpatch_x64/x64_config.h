@@ -4,6 +4,7 @@
 
 namespace X64Config {
 extern UINT ReplayFastRate;
+	UINT EffectiveReplayFastRate();
 extern UINT ReplaySlowDiv;
 extern BOOL ForceFlipDiscard;
 extern BOOL AllowTearing;

@@ -1663,7 +1663,7 @@ bool install_replay_rate_text_patch() {
 	replay_rate_text = allocate_near_game(0x1000);
 	if (replay_rate_text == nullptr)
 		return false;
-	sprintf_s(replay_rate_text, 16, "x%u", X64Config::ReplayFastRate);
+	sprintf_s(replay_rate_text, 16, "x%u", X64Config::EffectiveReplayFastRate());
 	const int32_t displacement = (int32_t)(
 		(intptr_t)replay_rate_text -
 		(intptr_t)(site + 7));
@@ -1768,14 +1768,10 @@ int64_t __fastcall input_task_hook(void* task) {
 	return result;
 }
 
-void apply_replay_fast_rate(UINT rate) {
+void apply_replay_fast_rate() {
 	const uint8_t* compare = game_address(kReplayFastLoopCompareRva);
 	uint8_t* branch = game_address(kReplayFastLoopBranchRva);
-	if (rate < 2)
-		rate = 2;
-	else if (rate > 64)
-		rate = 64;
-	X64Config::ReplayFastRate = rate;
+	const UINT rate = X64Config::EffectiveReplayFastRate();
 	if (replay_rate_text_patch_installed && replay_rate_text != nullptr)
 		sprintf_s(replay_rate_text, 16, "x%u", rate);
 	if (!replay_fast_rate_hook_installed)
@@ -1801,7 +1797,7 @@ bool install_replay_fast_rate_patch() {
 	memcpy(replay_fast_branch_original, branch,
 		kReplayFastBranchSize);
 	replay_fast_rate_hook_installed = true;
-	apply_replay_fast_rate(X64Config::ReplayFastRate);
+	apply_replay_fast_rate();
 	return true;
 }
 
@@ -1862,12 +1858,12 @@ int64_t __fastcall replay_indicator_hook(
 		patch_bytes(dots, (void*)expected_dots,
 			sizeof(expected_dots));
 		sprintf_s(replay_rate_text, 16, "x%u",
-			X64Config::ReplayFastRate);
+			X64Config::EffectiveReplayFastRate());
 		return result;
 	}
 	if (replay_rate_text_patch_installed && replay_rate_text != nullptr) {
 		sprintf_s(replay_rate_text, 16, "x%u",
-			X64Config::ReplayFastRate);
+			X64Config::EffectiveReplayFastRate());
 	}
 	const int64_t result =
 		replay_indicator_original(controller, render, extra);
@@ -2718,8 +2714,7 @@ bool install_transition_gate_107a() {
 	const int32_t displacement = (int32_t)(
 		(intptr_t)cave - (intptr_t)(branch + 5));
 	memcpy(patch + 1, &displacement, sizeof(displacement));
-	patch_bytes(branch, patch, sizeof(patch));
-	return true;
+	return patch_bytes(branch, patch, sizeof(patch));
 }
 
 bool install_transition_gate_108() {
@@ -2801,9 +2796,7 @@ bool install_transition_gate_108() {
 	memcpy(patch + 1, &displacement, sizeof(displacement));
 	for (size_t i = 5; i < kStolenBytes; ++i)
 		patch[i] = 0x90;
-	patch_bytes(branch, patch, sizeof(patch));
-	FlushInstructionCache(GetCurrentProcess(), branch, sizeof(patch));
-	return true;
+	return patch_bytes(branch, patch, sizeof(patch));
 }
 
 uintptr_t screen_flip() {
@@ -2918,23 +2911,19 @@ uintptr_t __fastcall frame_compose_hook() {
 	game_work.QuadPart = frame_start.QuadPart != 0
 		? base.QuadPart - frame_start.QuadPart
 		: 0;
-	LARGE_INTEGER deadline;
-	deadline.QuadPart = frame_start.QuadPart + frame_wait.QuadPart;
-	const bool has_deadline =
-		frame_start.QuadPart != 0 && game_work.QuadPart > 0;
+	const LONGLONG latest_start = frame_start.QuadPart && game_work.QuadPart > 0
+		? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
 
 	for (uint32_t k = 1; k <= extras; ++k) {
 		LARGE_INTEGER target;
 		target.QuadPart = base.QuadPart +
 			spacing.QuadPart * (LONGLONG)k;
-		if (has_deadline &&
-			target.QuadPart + game_work.QuadPart > deadline.QuadPart) {
-			continue;
-		}
-
-		Limiter::WaitUntil(target);
+		if (!Limiter::WaitForExtra(target, latest_start))
+			break;
 		const float t = (float)k / (float)(extras + 1);
-		const bool updates_blocked = game_updates_blocked();
+		// Slow playback repeats the same logic state, including on skipped ticks.
+		const bool updates_blocked = replay_slow_active || current_frame_updates != 1 ||
+			game_updates_blocked();
 		current_frame_player_projected = false;
 		if (X64Config::InterpolateBulletsAndLasers && !updates_blocked)
 			advance_bullets(t);
@@ -2952,7 +2941,7 @@ uintptr_t __fastcall frame_compose_hook() {
 				 *(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerStateOffset) == 3)
 				? 2u
 				: 0u,
-			X64Config::InterpolatePlayerShots ? current_frame_player_shots_projected : 0u,
+			X64Config::InterpolatePlayerShots && !updates_blocked ? current_frame_player_shots_projected : 0u,
 			X64Config::InterpolateBulletsAndLasers && !updates_blocked
 				? current_frame_bullets_projected
 				: 0u,
@@ -3191,27 +3180,32 @@ void th06nc_install_patches() {
 		return;
 	}
 
-	if (kInlineRenderChain) {
-		uint8_t* render_call = game_address(kFrameRenderCallRva);
-		uint8_t* render_skip = game_address(kInlineRenderSkipRva);
-		if (call_targets(render_call, game_base + 0x19D0) &&
-			render_skip[0] == 0xF3 && render_skip[1] == 0x0F &&
-			render_skip[2] == 0x10 && render_skip[3] == 0x15) {
-			patch_call(render_call, (void*)&frame_begin);
-			patch_jmp(render_skip,
-				game_address(kInlineRenderResumeRva));
-		} else {
-			printf("TH06NC: inline render chain at RVA %p "
-				"does not match\n", (void*)kFrameRenderCallRva);
-		}
-	} else {
-		uint8_t* render_call = game_address(kFrameRenderCallRva);
-		if (call_targets(render_call, game_base + kRenderChainRva)) {
-			patch_call(render_call, (void*)&frame_begin);
-		} else {
-			printf("TH06NC: render-chain call at RVA %p does not match\n",
-				(void*)kFrameRenderCallRva);
-		}
+	// The limiter runs in frame_begin. Check both ends before changing either,
+	// and restore the original draw path if the handoff cannot be completed.
+	uint8_t* render_call = game_address(kFrameRenderCallRva);
+	uint8_t* render_skip = kInlineRenderChain ? game_address(kInlineRenderSkipRva) : nullptr;
+	uint8_t* limiter = game_address(kGameFrameLimiterRva);
+	if (!call_targets(render_call, game_base + (kInlineRenderChain ? 0x19D0 : kRenderChainRva)) ||
+		(render_skip && memcmp(render_skip, "\xF3\x0F\x10\x15", 4) != 0) ||
+		limiter[0] != 0xFF || limiter[1] != 0x15) {
+		printf("TH06NC: render or limiter mismatch, keeping native pacing\n");
+		return;
+	}
+	uint8_t old_call[5], old_skip[5];
+	memcpy(old_call, render_call, sizeof(old_call));
+	if (render_skip)
+		memcpy(old_skip, render_skip, sizeof(old_skip));
+	if (!patch_call(render_call, (void*)&frame_begin))
+		return;
+	if (render_skip && !patch_jmp(render_skip, game_address(kInlineRenderResumeRva))) {
+		patch_bytes(render_call, old_call, sizeof(old_call));
+		return;
+	}
+	if (!patch_jmp(limiter, game_address(kAfterGameFrameLimiterRva))) {
+		if (render_skip)
+			patch_bytes(render_skip, old_skip, sizeof(old_skip));
+		patch_bytes(render_call, old_call, sizeof(old_call));
+		return;
 	}
 
 	if (kInlineRenderChain) {
@@ -3234,8 +3228,7 @@ void th06nc_install_patches() {
 	// Never replace a hook thprac has already installed there.
 	uint8_t* update_call = game_address(kGameUpdateCallRva);
 	if (call_targets(update_call, game_base + kUpdateChainRva)) {
-		patch_call(update_call, (void*)&update_chain_hook);
-		update_chain_hook_installed = true;
+		update_chain_hook_installed = patch_call(update_call, (void*)&update_chain_hook);
 	} else if (thprac_present) {
 		printf("TH06NC: update-chain call is owned by thprac\n");
 	} else {
@@ -3245,8 +3238,7 @@ void th06nc_install_patches() {
 	if (kReplayFastCallRva != 0 && update_chain_hook_installed) {
 		uint8_t* fast_call = game_address(kReplayFastCallRva);
 		if (call_targets(fast_call, game_base + kUpdateChainRva)) {
-			patch_call(fast_call, (void*)&replay_fast_update_hook);
-			replay_fast_call_hook_installed = true;
+			replay_fast_call_hook_installed = patch_call(fast_call, (void*)&replay_fast_update_hook);
 		} else {
 			printf("TH06NC: replay fast update call at RVA %p "
 				"does not match\n", (void*)kReplayFastCallRva);
@@ -3257,44 +3249,21 @@ void th06nc_install_patches() {
 			"does not match\n", (unsigned long long)kUpdateChainRva);
 	}
 
+	// Only compose extra frames when transitions and all normal presents are tracked.
 	uint8_t* finish_call = game_address(kFrameFinishCallRva);
-	if (call_targets(finish_call, game_base + kScreenFlipRva)) {
-		patch_call(finish_call, (void*)&frame_finish);
-	} else {
-		printf("TH06NC: ScreenFlip call at RVA %p does not match\n",
-			(void*)kFrameFinishCallRva);
-	}
-	if (kFrameFinishAltCallRva != 0) {
-		uint8_t* alt_finish_call =
-			game_address(kFrameFinishAltCallRva);
-		if (call_targets(alt_finish_call, game_base + kScreenFlipRva)) {
-			patch_call(alt_finish_call, (void*)&frame_finish);
-		} else {
-			printf("TH06NC: alternate ScreenFlip call at RVA %p "
-				"does not match\n", (void*)kFrameFinishAltCallRva);
-		}
-	}
-
+	uint8_t* alt_finish_call = kFrameFinishAltCallRva ? game_address(kFrameFinishAltCallRva) : nullptr;
 	uint8_t* compose_call = game_address(kFrameComposeCallRva);
-	if (call_targets(compose_call, game_base + kFrameComposeRva)) {
-		frame_compose_original =
-			(FrameComposeFunction)game_address(kFrameComposeRva);
-		patch_call(compose_call, (void*)&frame_compose_hook);
-		frame_compose_hook_installed = true;
-	} else {
-		printf("TH06NC: frame compose call at RVA %p does not match\n",
-			(void*)kFrameComposeCallRva);
+	if (transition_gate_installed &&
+		call_targets(finish_call, game_base + kScreenFlipRva) &&
+		(!alt_finish_call || call_targets(alt_finish_call, game_base + kScreenFlipRva)) &&
+		call_targets(compose_call, game_base + kFrameComposeRva) &&
+		patch_call(finish_call, (void*)&frame_finish) &&
+		(!alt_finish_call || patch_call(alt_finish_call, (void*)&frame_finish))) {
+		frame_compose_original = (FrameComposeFunction)game_address(kFrameComposeRva);
+		frame_compose_hook_installed = patch_call(compose_call, (void*)&frame_compose_hook);
 	}
-
-	uint8_t* limiter = game_address(kGameFrameLimiterRva);
-	if (limiter[0] == 0xFF && limiter[1] == 0x15) {
-		patch_jmp(limiter, game_address(kAfterGameFrameLimiterRva));
-		const uint8_t nop = 0x90;
-		patch_bytes(limiter + 5, (void*)&nop, sizeof(nop));
-	} else {
-		printf("TH06NC: built-in frame limiter at RVA %p does not match\n",
-			(void*)kGameFrameLimiterRva);
-	}
+	if (!frame_compose_hook_installed)
+		printf("TH06NC: presentation chain incomplete, extra frames disabled\n");
 
 	printf("TH06NC: %ls runtime entry installed, interpolation %d/%u, "
 		"bullets and lasers %d\n", game_name(game_version),
@@ -3309,7 +3278,7 @@ FPSTarget th06nc_replay_callback() {
 }
 
 void th06nc_apply_replay_fast_rate() {
-	apply_replay_fast_rate(X64Config::ReplayFastRate);
+	apply_replay_fast_rate();
 }
 
 void th06nc_install_patches_107a() {
