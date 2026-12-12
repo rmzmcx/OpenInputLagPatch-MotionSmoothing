@@ -2,6 +2,41 @@
 
 [简体中文](Non-AI-CHANGELOG.zh-CN.md) | English | [日本語](Non-AI-CHANGELOG.ja.md)
 
+## v1.16
+### x86 version
+- ImGui UI/configuration changes:
+  - The global configuration file can now be reset with one click from the settings UI, making it easy to restore the defaults or update to new contents
+  - Unnecessary characters are no longer loaded, preventing rendering problems and unnecessary performance overhead from loading too much unused data
+  - The `Information` tab in ImGui now shows the game, version number, and whether it is the original version
+  - Added the ini setting `[Imgui] ShowInterpolationDiagnostics`, corresponding to `Interpolation diagnostics` in the ImGui UI; the interpolation results can be viewed in real time in the `Information` tab
+- Frame interpolation changes:
+  - Interpolation can now be toggled on and off normally in game regardless of whether it was enabled at startup, without restarting the game
+  - Fixed Replay player interpolation not taking effect; the player is now interpolated by reading the Replay input
+  - th08 no longer tries to extrapolate during the spell-card deathbomb time stop or Sakuya's time stop, preventing visual jitter
+  - Adjusted and improved player option interpolation for th17-th20
+  - Optimized the interpolation checks in th19 and th20 (fewer per-object address checks on the hot path)
+  - Fixed a crash that occurred after the game had been running for a short while with th20 interpolation enabled
+  - Fixed interpolation remaining disabled for a long time after raising and then restoring the game logic frame rate
+  - Fixed the patch's built-in ImGui being incorrectly interpolated when forced 4:3 and interpolation were both enabled
+- `FixBulletPixelSnapping` (bullet pixel alignment) changes:
+  - Fixed it affecting some non-bullet content
+  - Changed the th06 algorithm so bullets (especially ring bullets) no longer become abnormally dark
+- The x86 version no longer mistakes `th06nc` for original th06
+### x64 version
+- This version adds full support for the first time. Most of the x86 patch base framework (DLL, oilp_loader, ini configuration, ImGui, etc.) is supported
+- Currently supported games:
+  - th06nc v1.07a
+  - th06nc v1.07b
+  - th06nc v1.08
+  - th06c
+- Features available in all currently supported games:
+  - Forces the `Flip Discard` presentation model, reducing input latency in borderless fullscreen mode
+  - `Allow Tearing` can be enabled when the `Flip Discard` presentation model is used, supporting an interpolation target above the display refresh rate
+  - Full frame interpolation, matching the x86 version
+  - Game logic frame rate modification
+  - Replay speed control (including slowdown playback, native BGM seeking during slowdown, and adjustable fast-forward and slowdown multipliers)
+  - Partial support for [TWC thprac](https://github.com/touhouworldcup/thprac) (currently only th06nc v1.07a and v1.07b), synchronizing GameFPS, Replay speed settings, and ImGui rendering during interpolation
+  - Changing the display refresh rate in exclusive fullscreen mode; defaults to following the display refresh rate
 ## v1.15
 - Added frame interpolation support for Phantasmagoria of Flower View
   - The screen-shake issue with interpolation in Phantasmagoria of Flower View has also been handled, but it has not been tested and may have bugs
