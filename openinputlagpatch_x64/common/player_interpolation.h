@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <cstring>
+#include <math.h>
 
 // Shared arithmetic for predicting the player's next move. The games do not share input bit
 // assignments or speed fields, so each game still has to say which fields and bits it uses.
@@ -141,6 +142,38 @@ namespace PlayerInterpolation {
 			step->y = min_y - y;
 		else if (step->y > 0.0f && y + step->y > max_y)
 			step->y = max_y - y;
+	}
+
+	// Both x64 games store a cursor to records of {frame, input, previous}.
+	inline bool ReplayNextInput(const unsigned char* manager, unsigned int* input) {
+		if (!manager)
+			return false;
+		const auto* record = *(const unsigned int* const*)manager;
+		if (!record)
+			return false;
+		const unsigned int frame = *(const unsigned int*)(manager + 0x30);
+		while (frame >= record[3])
+			record += 3;
+		*input = record[1] & 0x3FF;
+		return true;
+	}
+
+	// The two games share the movement layout within each of these groups.
+	inline Step PredictStep(unsigned int input, const float* position, const float* speeds,
+		const float* multiplier, const float* bounds) {
+		const Controls controls = StandardControls(input, 0x04);
+		Step step = FromSpeeds(controls.direction, controls.focus,
+			speeds[0], speeds[1], speeds[2], speeds[3]);
+		step.x *= multiplier[0];
+		step.y *= multiplier[1];
+		const float right = bounds[0] + bounds[2];
+		const float bottom = bounds[1] + bounds[3];
+		if (isfinite(bounds[0]) && isfinite(bounds[1]) && isfinite(right) && isfinite(bottom)
+			&& bounds[0] < right && bounds[1] < bottom)
+			ClampStep(position[0], position[1], bounds[0], right, bounds[1], bottom, &step);
+		else
+			ClampStep(position[0], position[1], 0.0f, 640.0f, 0.0f, 480.0f, &step);
+		return step;
 	}
 
 	// Some games expose their complete keyboard/controller poller but no side-effect-free getter.

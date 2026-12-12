@@ -3,6 +3,7 @@
 #include <string.h>
 #include "config.h"
 #include "d3d11_hook.h"
+#include "limiter.h"
 #include "imgui_overlay_x64.h"
 #include "overlay.h"
 #include "patch_util.h"
@@ -101,8 +102,10 @@ HRESULT present_swapchain(IDXGISwapChain* swapchain, UINT flags) {
 	update_swapchain_capabilities(swapchain);
 	DXGI_SWAP_CHAIN_DESC desc = {};
 	if (SUCCEEDED(swapchain->GetDesc(&desc))) {
-		if (desc.OutputWindow != nullptr)
+		if (desc.OutputWindow != nullptr) {
+			Limiter::SetDisplayWindow(desc.OutputWindow);
 			x64_overlay_attach(desc.OutputWindow);
+		}
 		RECT client = {};
 		if (desc.OutputWindow != nullptr &&
 			GetClientRect(desc.OutputWindow, &client)) {
@@ -410,12 +413,16 @@ bool d3d11_install_screen_change_hook(uintptr_t address) {
 	return screen_change_mode_original != nullptr;
 }
 
-UINT d3d11_fullscreen_refresh_override(UINT width, UINT height) {
-	switch (Config::FullscreenRefreshRate) {
+UINT d3d11_fullscreen_refresh_override(HWND window, UINT width, UINT height) {
+	MONITORINFOEXA info = {};
+	info.cbSize = sizeof(info);
+	if (!GetMonitorInfoA(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info))
+		return 0;
+	switch (Config::StartupRefreshRate) {
 		case TargetRefreshRate::Max: {
 			DEVMODEA current = {};
 			current.dmSize = sizeof(current);
-			if (!EnumDisplaySettingsA(nullptr, ENUM_CURRENT_SETTINGS,
+			if (!EnumDisplaySettingsA(info.szDevice, ENUM_CURRENT_SETTINGS,
 					&current) || current.dmDisplayFrequency <= 1)
 				return 0;
 			const UINT wanted = current.dmDisplayFrequency == 59
@@ -423,7 +430,7 @@ UINT d3d11_fullscreen_refresh_override(UINT width, UINT height) {
 			DEVMODEA mode = {};
 			mode.dmSize = sizeof(mode);
 			for (DWORD index = 0;
-				EnumDisplaySettingsA(nullptr, index, &mode); ++index) {
+				EnumDisplaySettingsA(info.szDevice, index, &mode); ++index) {
 				if (mode.dmPelsWidth != width ||
 					mode.dmPelsHeight != height ||
 					mode.dmBitsPerPel != 32)
@@ -442,7 +449,7 @@ UINT d3d11_fullscreen_refresh_override(UINT width, UINT height) {
 			DEVMODEA mode = {};
 			mode.dmSize = sizeof(mode);
 			for (DWORD index = 0;
-				EnumDisplaySettingsA(nullptr, index, &mode); ++index) {
+				EnumDisplaySettingsA(info.szDevice, index, &mode); ++index) {
 				if (mode.dmPelsWidth != width ||
 					mode.dmPelsHeight != height ||
 					mode.dmBitsPerPel != 32)

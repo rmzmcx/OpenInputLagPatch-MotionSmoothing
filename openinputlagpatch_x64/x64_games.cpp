@@ -79,6 +79,10 @@ X64GameDetection match_game_name(const wchar_t* path) {
 }
 
 X64GameDetection detect_game_file(const wchar_t* path) {
+	DWORD type;
+	if (!GetBinaryTypeW(path, &type) || type != SCS_64BIT_BINARY)
+		return { X64Game::Unknown, false };
+
 	char hash[SHA256_BLOCK_SIZE * 2 + 1] = {};
 	if (!sha256_file((wchar_t*)path, hash))
 		return match_game_name(path);

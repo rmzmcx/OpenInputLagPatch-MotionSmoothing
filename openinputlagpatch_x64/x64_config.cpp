@@ -15,6 +15,7 @@ UINT Config::BltPrepareTime = 2;
 SleepType Config::Sleep = SleepType::Vpatch;
 int Config::ShowOverlay = 1;
 TargetRefreshRate Config::FullscreenRefreshRate = TargetRefreshRate::Max;
+TargetRefreshRate Config::StartupRefreshRate = TargetRefreshRate::Max;
 BOOL Config::DebugConsole = FALSE;
 BOOL Config::UseInGameImguiOverlay = TRUE;
 BOOL Config::ShowPatchAppliedMessage = TRUE;
@@ -136,16 +137,13 @@ void load_config_file(const wchar_t* config_path) {
 	Config::ShowInterpolationDiagnostics = GetPrivateProfileIntW(
 		L"Imgui", L"ShowInterpolationDiagnostics",
 		Config::ShowInterpolationDiagnostics, config_path);
-	wchar_t overlay_key[64] = {};
-	GetPrivateProfileStringW(L"Imgui", L"OverlayKey", L"Ctrl+Shift+O",
-		overlay_key, _countof(overlay_key), config_path);
-	WideCharToMultiByte(CP_UTF8, 0, overlay_key, -1, Config::OverlayKey,
-		sizeof(Config::OverlayKey), nullptr, nullptr);
-	wchar_t diag_key[64] = {};
-	GetPrivateProfileStringW(L"Imgui", L"DiagKey", L"I",
-		diag_key, _countof(diag_key), config_path);
-	WideCharToMultiByte(CP_UTF8, 0, diag_key, -1, Config::DiagKey,
-		sizeof(Config::DiagKey), nullptr, nullptr);
+	auto read_hotkey = [config_path](const wchar_t* key, char* target, int capacity) {
+		wchar_t value[64] = {};
+		if (GetPrivateProfileStringW(L"Imgui", key, L"", value, _countof(value), config_path))
+			WideCharToMultiByte(CP_UTF8, 0, value, -1, target, capacity, nullptr, nullptr);
+	};
+	read_hotkey(L"OverlayKey", Config::OverlayKey, sizeof(Config::OverlayKey));
+	read_hotkey(L"DiagKey", Config::DiagKey, sizeof(Config::DiagKey));
 	Config::Language = GetPrivateProfileIntW(
 		L"Imgui", L"Language", Config::Language, config_path);
 	Config::DeveloperTextEditor = GetPrivateProfileIntW(
@@ -302,6 +300,8 @@ bool Config::Load() {
 	if (PathFileExistsW(game_config))
 		load_config_file(game_config);
 
+	if (Config::Sleep != SleepType::Spin && Config::Sleep != SleepType::Vpatch)
+		Config::Sleep = SleepType::Vpatch;
 	if (Config::GameFPS < 60)
 		Config::GameFPS = 60;
 	if (X64Config::ReplayFastRate < 2)
@@ -325,6 +325,8 @@ bool Config::Load() {
 	else if ((int)Config::FullscreenRefreshRate >
 		(int)TargetRefreshRate::MultipleOfSixty)
 		Config::FullscreenRefreshRate = TargetRefreshRate::MultipleOfSixty;
+	static const TargetRefreshRate startup_rate = Config::FullscreenRefreshRate;
+	StartupRefreshRate = startup_rate;
 	if (Config::Language < 0 || Config::Language > 2)
 		Config::Language = 0;
 	Config::UseInGameImguiOverlay = Config::UseInGameImguiOverlay != FALSE;

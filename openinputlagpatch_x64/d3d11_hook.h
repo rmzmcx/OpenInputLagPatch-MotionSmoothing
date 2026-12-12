@@ -12,7 +12,7 @@ bool d3d11_validate_swapchain(IDXGISwapChain* swapchain);
 void d3d11_forget_swapchain();
 void d3d11_prepare_swapchain_recreate();
 bool d3d11_install_screen_change_hook(uintptr_t address);
-UINT d3d11_fullscreen_refresh_override(UINT width, UINT height);
+UINT d3d11_fullscreen_refresh_override(HWND window, UINT width, UINT height);
 bool d3d11_modules_loaded();
 void d3d11_clear_current_depth();
 void d3d11_begin_shutdown();

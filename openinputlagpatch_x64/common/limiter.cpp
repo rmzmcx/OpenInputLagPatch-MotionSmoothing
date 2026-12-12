@@ -7,9 +7,7 @@
 #include "common.h"
 #include "limiter.h"
 #include "overlay.h"
-#ifndef OILP_X64
-#include "d3d9_hook.h"
-#endif
+#include "x64_config.h"
 
 bool Limiter::initialized = false;
 LARGE_INTEGER Limiter::start_time;
@@ -22,8 +20,8 @@ ReplayCallback Limiter::replay_callback = nullptr;
 LARGE_INTEGER Limiter::frame_start;
 LARGE_INTEGER Limiter::frame_end;
 LARGE_INTEGER Limiter::frame_work;
-unsigned int Limiter::display_refresh = 0;
-bool Limiter::refresh_queried = false;
+static HWND display_window;
+static bool refresh_queried;
 bool Limiter::replay_skipping = false;
 double Limiter::game_fps = 60.0;
 UINT (*Limiter::external_game_fps)() = nullptr;
@@ -49,97 +47,20 @@ unsigned int Limiter::InterpolationExtrasDropped() {
 	return interpolation_extras_dropped;
 }
 
-#ifndef OILP_X64
-// The rate the frame interpolation should be presenting at (see limiter.h). This is what the games
-// that had interpolation before this worked out for themselves; the ones that come after call it.
 double Limiter::PresentRate() {
-	if (Config::InterpolationFPS)
-		return (double)Config::InterpolationFPS;
-
-	// "1" asks for the display's own refresh rate: as many presentations a second as the display can
-	// show, whatever the game's frame rate is (60fps logic on a 144hz display is presented 144 times
-	// a second, which is 2 and 3 presentations a frame, carried over from frame to frame by
-	// ExtraPresentations below). The display's rate is the one the limiter read for itself; before it
-	// has, there is nothing to work from and the multiple below decides instead.
-	if (Config::Interpolation == 1 && display_refresh > 0)
-		return (double)display_refresh;
-
-	// "-1" picks the largest multiple of the game's frame rate the display can show, and a value of 2
-	// or more is that multiple (0, the off setting, leaves nothing to present)
-	int multiplier = Config::Interpolation;
-	if (multiplier < 0 || multiplier == 1) {
-		UINT display = display_refresh;
-		UINT logic = (UINT)(game_fps + 0.5);
-		if (display == 0 || logic == 0)
+	if (X64Config::InterpolationFPS)
+		return (double)X64Config::InterpolationFPS;
+	int multiplier = X64Config::Interpolation;
+	if (multiplier == 1)
+		return (double)DisplayRefresh();
+	if (multiplier < 0) {
+		const UINT logic = (UINT)(game_fps + 0.5);
+		if (!logic)
 			return 0.0;
-		multiplier = (int)(display / logic);
+		multiplier = (int)(DisplayRefresh() / logic);
 	}
-	if (multiplier < 2)
-		return 0.0;
-
-	return game_fps * (double)multiplier;
+	return multiplier >= 2 ? game_fps * multiplier : 0.0;
 }
-
-// How many extra presentations the frame gets, and how far apart they sit (see limiter.h)
-unsigned int Limiter::ExtraPresentations(double rate, LARGE_INTEGER& spacing) {
-	spacing.QuadPart = 0;
-	if (rate <= 0.0 || game_fps <= 0.0)
-		return 0;
-
-	// The game's own presentation is one of the frame's presentations, and the fraction is carried
-	// over to the next frame so a rate that isn't a multiple of the game's frame rate still
-	// averages out. One game runs per process, so the carry can live here rather than in each game.
-	static double presentations_owed = 0.0;
-	static double last_rate = 0.0;
-	static double last_game_fps = 0.0;
-
-	// The carry is a phase, not a debt: it only records the fraction of an extra presentation that
-	// is still due at the end of a frame. A logic frame always presents once, so the carry can
-	// never be negative. Start over when either rate changes, so credit from an old pacing state
-	// cannot delay the new one.
-	if (rate != last_rate || game_fps != last_game_fps) {
-		presentations_owed = 0.0;
-		last_rate = rate;
-		last_game_fps = game_fps;
-	}
-
-	// At or below one presentation per logic frame there is no extra presentation to carry. The
-	// game's own present is already the minimum; dropping the fraction here keeps a fast logic
-	// rate from building negative credit that would have to be paid back after it returns to
-	// normal.
-	if (rate <= game_fps) {
-		presentations_owed = 0.0;
-		return 0;
-	}
-
-	presentations_owed += rate / game_fps - 1.0;
-
-	const unsigned int max_extras = 32;
-	unsigned int extras = 0;
-	while (presentations_owed >= 1.0 - 1e-9 && extras < max_extras) {
-		presentations_owed -= 1.0;
-		++extras;
-	}
-
-	// Keep only the fractional remainder. If the per-frame cap was reached, the presentations that
-	// could not be made now cannot be caught up later without a burst when the rate falls again,
-	// so discard that surplus instead of carrying it forward.
-	if (presentations_owed < 0.0)
-		presentations_owed = 0.0;
-	else if (extras == max_extras && presentations_owed >= 1.0)
-		presentations_owed = 0.0;
-
-	if (extras == 0)
-		return 0;
-
-	// In the steady state the game's own presents are one frame apart, so spreading the extras
-	// this far apart from the one that just happened puts them evenly between this frame and the
-	// next. Evenly spaced presentations are what keeps the motion looking even, since each one
-	// draws the state a little further along than the one before it.
-	spacing.QuadPart = wait_amount.QuadPart / (LONGLONG)(extras + 1);
-	return extras;
-}
-#endif
 
 // Initializes the limiter's timers, settings, etc
 void Limiter::Initialize(ReplayCallback callback) {
@@ -348,22 +269,32 @@ void Limiter::MarkFrameWorkEnd() {
 }
 
 // What the display is running at (see limiter.h)
-unsigned int Limiter::DisplayRefresh() {
-	// A fullscreen switch changes the display mode, so the value is re-read
-	// periodically instead of being fixed on the first frame.
-	static DWORD last_query;
-	const DWORD now = GetTickCount();
-	if (!refresh_queried || now - last_query >= 1000) {
-		refresh_queried = true;
-		last_query = now;
-		DEVMODEA mode = {};
-		mode.dmSize = sizeof(mode);
-		if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &mode) &&
-			mode.dmDisplayFrequency > 1) {
-			display_refresh = mode.dmDisplayFrequency;
-		}
+void Limiter::SetDisplayWindow(HWND window) {
+	if (display_window != window) {
+		display_window = window;
+		refresh_queried = false;
 	}
-	return display_refresh;
+}
+
+unsigned int Limiter::DisplayRefresh() {
+	static DWORD last_query;
+	static unsigned int refresh;
+	const DWORD now = GetTickCount();
+	if (refresh_queried && now - last_query < 1000)
+		return refresh;
+
+	HWND window = IsWindow(display_window) ? display_window : GetActiveWindow();
+	const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+	MONITORINFOEXW info = {};
+	info.cbSize = sizeof(info);
+	DEVMODEW mode = {};
+	mode.dmSize = sizeof(mode);
+	refresh = GetMonitorInfoW(monitor, &info) &&
+		EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) &&
+		mode.dmDisplayFrequency > 1 ? mode.dmDisplayFrequency : 0;
+	last_query = now;
+	refresh_queried = true;
+	return refresh;
 }
 
 // Where the current frame started (see limiter.h)
@@ -489,13 +420,6 @@ void Limiter::Tick() {
 	} else {
 		printf("Frame limiter fell behind or target FPS has changed. Resyncing...\n");
 		last_wait_amount.QuadPart = wait_amount.QuadPart;
-#ifndef OILP_X64
-		IDirect3DDevice9* device9 = d3d9_hooked_device();
-		if (d3d9ex_device_in_use() && device9 && !temp_fps_change)
-			((IDirect3DDevice9Ex*)device9)->WaitForVBlank(0);
-#else
-		(void)temp_fps_change;
-#endif
 		QueryPerformanceCounter(&cur_time);
 		start_time.QuadPart = cur_time.QuadPart;
 		frame_num = 0;

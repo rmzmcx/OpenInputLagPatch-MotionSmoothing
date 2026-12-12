@@ -54,6 +54,7 @@ public:
 
 	// How long one of the limiter's frames is, and what the display is running at
 	static LARGE_INTEGER FrameWait();
+	static void SetDisplayWindow(HWND window);
 	static unsigned int DisplayRefresh();
 
 	// Where the current frame started, i.e. where the limiter's wait for it ended. The frame
@@ -74,31 +75,8 @@ public:
 	// See touhou19.cpp for the games that use it.
 	static double game_fps;
 
-#ifndef OILP_X64
-	// The number of presentations per second the frame interpolation should be putting on the
-	// display, worked out from the two interpolation settings. 0 means there is nothing to
-	// interpolate:
-	//   Interpolation = 1      the display's own refresh rate (a 144hz display with a 60fps game is
-	//                          presented 144 times a second, whatever the game's frame rate is)
-	//   Interpolation = -1     the largest whole multiple of the game's frame rate the display can
-	//                          show, which keeps the presentations evenly spaced (a 180hz display and
-	//                          a 60fps game give 3)
-	//   Interpolation = N      present N times per game frame
-	//   InterpolationFPS = R   present at R frames per second (e.g. *144)
-	//
-	// The games that had frame interpolation before this worked it out in their own file; the ones
-	// that come after can call this instead.
+	// Shared by the game schedulers and the information tab.
 	static double PresentRate();
-
-	// How many extra presentations the frame that just presented should get, and how far apart they
-	// should sit (in performance counter units, 0 when there is no room for any). A rate that isn't
-	// a multiple of the game's frame rate has its remainder carried over from frame to frame, so
-	// the presentations still average out ("*144" with 60fps logic presents 2 and 3 alternately).
-	// The carry is bounded to a fraction: it never goes negative, is cleared when the game or
-	// presentation rate changes, and is cleared when the presentation rate is at or below the game
-	// rate because a logic frame cannot present fewer than its own frame.
-	static unsigned int ExtraPresentations(double rate, LARGE_INTEGER& spacing);
-#endif
 
 	// Whether the frame interpolation may add presentations this frame. Only the replay fast
 	// forward turns it off: the extras would compete with the skip, which wants as many logic
@@ -134,6 +112,4 @@ private:
 	static LARGE_INTEGER frame_end;
 	static LARGE_INTEGER frame_work;
 	static bool replay_skipping;
-	static unsigned int display_refresh;
-	static bool refresh_queried;
 };

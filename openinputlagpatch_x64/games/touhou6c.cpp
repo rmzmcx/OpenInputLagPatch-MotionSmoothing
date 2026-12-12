@@ -103,11 +103,7 @@ constexpr uintptr_t kPlayerRva = 0xBB89F0;
 constexpr uintptr_t kPlayerX = 0x7248;
 constexpr uintptr_t kPlayerY = 0x724C;
 constexpr uintptr_t kPlayerMoveMultiplierX = 0x7228;
-constexpr uintptr_t kPlayerMoveMultiplierY = 0x722C;
 constexpr uintptr_t kPlayerSpeed = 0x7380;
-constexpr uintptr_t kPlayerFocusSpeed = 0x7384;
-constexpr uintptr_t kPlayerDiagonal = 0x7388;
-constexpr uintptr_t kPlayerFocusDiagonal = 0x738C;
 constexpr uintptr_t kPlayerOption0 = 0x73A0;
 constexpr uintptr_t kPlayerOption1 = 0x73AC;
 constexpr uintptr_t kPlayerState = 0x73B8;
@@ -126,13 +122,9 @@ constexpr float kLaserMaxAngleStep = 0.7853981634f;
 
 constexpr uintptr_t kInputStateRva = 0x955390;
 constexpr uintptr_t kReplayManagerRva = 0x955380;
-constexpr uintptr_t kReplayNextFrameOffset = 0x30;
-constexpr uint32_t kReplayInputMask = 0x3FF;
-constexpr size_t kReplayRecordSize = 12;
+constexpr uintptr_t kInputHistoryRva = 0x9552D8;
+constexpr uintptr_t kControllerButtonsRva = 0xA7E1DC;
 constexpr uintptr_t kPlayerLeftLevelRva = 0x3EE7F4;
-constexpr uintptr_t kPlayerTopLevelRva = 0x3EE7F8;
-constexpr uintptr_t kPlayerWidthLevelRva = 0x3EE7FC;
-constexpr uintptr_t kPlayerHeightLevelRva = 0x3EE800;
 constexpr uintptr_t kPreviousInputStateRva = 0x955394;
 constexpr uintptr_t kGameModeRva = 0xBC28AC;
 constexpr uintptr_t kAudioStreamRva = 0x3EEA3C;
@@ -513,63 +505,43 @@ void reset_player_measurements() {
 	memset(player_shot_motion, 0, sizeof(player_shot_motion));
 }
 
-// Replay records are 12-byte {frame, input, previous}; the manager's +0x30 field is
-// the next frame to process. Use the record that covers it, not the live keyboard.
-bool replay_next_input(uint32_t* input) {
-	uint8_t* manager =
-		*(uint8_t* const*)(game_base + kReplayManagerRva);
-	if (manager == nullptr)
-		return false;
-	uint32_t* record = *(uint32_t**)manager;
-	if (record == nullptr)
-		return false;
-	const uint32_t frame =
-		*(const uint32_t*)(manager + kReplayNextFrameOffset);
-	while (frame >= record[3])
-		record = (uint32_t*)((uint8_t*)record + kReplayRecordSize);
-	*input = record[1] & kReplayInputMask;
-	return true;
+unsigned int poll_player_input() {
+	// The game poller also updates the shared shot/focus hold counter,
+	// the input latch immediately after it, and the controller button mask.
+	auto* buttons = (uint32_t*)(game_base + kControllerButtonsRva);
+	const uint32_t saved_buttons = *buttons;
+	const unsigned int input = PlayerInterpolation::PollWithoutState<3>(
+		input_update_original, (void*)(game_base + kInputHistoryRva));
+	*buttons = saved_buttons;
+	return input;
 }
 
-bool replay_predicted_player_step(PlayerInterpolation::Step* step) {
-	uint32_t input;
-	if (!replay_next_input(&input))
+bool advance_player_and_options(float t) {
+	if (current_frame_updates != 1 || replay_slow_active ||
+		*(const uint32_t*)(game_base + kGameModeRva) != 2 ||
+		*(const uint8_t*)(game_base + kUpdateBlockedRva))
 		return false;
-	const PlayerInterpolation::Controls controls =
-		PlayerInterpolation::StandardControls(input, 0x04);
-	const uint8_t* player = (const uint8_t*)(game_base + kPlayerRva);
-	*step = PlayerInterpolation::FromSpeeds(
-		controls.direction, controls.focus,
-		*(const float*)(player + kPlayerSpeed),
-		*(const float*)(player + kPlayerFocusSpeed),
-		*(const float*)(player + kPlayerDiagonal),
-		*(const float*)(player + kPlayerFocusDiagonal));
-	step->x *= *(const float*)(player + kPlayerMoveMultiplierX);
-	step->y *= *(const float*)(player + kPlayerMoveMultiplierY);
-	const float min_x =
-		*(const float*)(game_base + kPlayerLeftLevelRva);
-	const float min_y =
-		*(const float*)(game_base + kPlayerTopLevelRva);
-	const float max_x = min_x +
-		*(const float*)(game_base + kPlayerWidthLevelRva);
-	const float max_y = min_y +
-		*(const float*)(game_base + kPlayerHeightLevelRva);
-	PlayerInterpolation::ClampStep(
-		*(const float*)(player + kPlayerX),
-		*(const float*)(player + kPlayerY),
-		min_x, max_x, min_y, max_y, step);
-	return true;
-}
-
-void advance_player_and_options(float t) {
 	uint8_t* player = (uint8_t*)(game_base + kPlayerRva);
-	PlayerInterpolation::Step predicted = { player_step.x, player_step.y };
-	if (*(const uint8_t*)(game_base + kReplayModeRva) != 0 &&
-		current_frame_updates == 1 && !replay_slow_active) {
-		PlayerInterpolation::Step replay_step;
-		if (replay_predicted_player_step(&replay_step))
-			predicted = replay_step;
+	const uint8_t state = player[kPlayerState];
+	if (state == 1 || state == 2)
+		return false;
+
+	unsigned int input;
+	if (*(const uint8_t*)(game_base + kReplayModeRva)) {
+		const auto* manager = *(const uint8_t* const*)(game_base + kReplayManagerRva);
+		if (!PlayerInterpolation::ReplayNextInput(manager, &input))
+			return false;
+	} else {
+#ifdef OILP_UI_TEXT_EDITOR
+		if (EditorInput::Blocked())
+			return false;
+#endif
+		input = poll_player_input();
 	}
+	const auto predicted = PlayerInterpolation::PredictStep(input,
+		(const float*)(player + kPlayerX), (const float*)(player + kPlayerSpeed),
+		(const float*)(player + kPlayerMoveMultiplierX),
+		(const float*)(game_base + kPlayerLeftLevelRva));
 	const float extra_x = (predicted.x - player_step.x) * t;
 	const float extra_y = (predicted.y - player_step.y) * t;
 	*(float*)(player + kPlayerX) += predicted.x * t;
@@ -582,6 +554,7 @@ void advance_player_and_options(float t) {
 		*(float*)(player + offset + 4) +=
 			option_step[option].y * t + extra_y;
 	}
+	return true;
 }
 
 void advance_player_shots(float t) {
@@ -863,26 +836,6 @@ void prepare_slow_frame_draw() {
 	d3d11_clear_current_depth();
 }
 
-double interpolation_present_rate() {
-	double rate = 0.0;
-	if (X64Config::InterpolationFPS != 0) {
-		rate = (double)X64Config::InterpolationFPS;
-	} else {
-		int multiplier = X64Config::Interpolation;
-		if (multiplier == 1 || multiplier < 0) {
-			const UINT display = Limiter::DisplayRefresh();
-			const UINT logic = (UINT)(Limiter::game_fps + 0.5);
-			if (display == 0 || logic == 0)
-				return 0.0;
-			multiplier = (int)(display / logic);
-		}
-		if (multiplier < 2)
-			return 0.0;
-		rate = Limiter::game_fps * (double)multiplier;
-	}
-	return rate;
-}
-
 bool interpolation_eligible() {
 	if (X64Config::Interpolation == 0 && X64Config::InterpolationFPS == 0)
 		return false;
@@ -897,7 +850,7 @@ bool interpolation_eligible() {
 		return false;
 	if (*(const uint8_t*)(game_base + kUpdateBlockedRva) != 0)
 		return false;
-	return interpolation_present_rate() > Limiter::game_fps;
+	return Limiter::PresentRate() > Limiter::game_fps;
 }
 
 bool replay_slow_requested() {
@@ -1018,7 +971,7 @@ void end_replay_slow() {
 unsigned int next_extra_presentations(LARGE_INTEGER& spacing) {
 	InterpolationDiag::BeginFrame();
 	spacing.QuadPart = 0;
-	const double rate = interpolation_present_rate();
+	const double rate = Limiter::PresentRate();
 	if (!interpolation_eligible() || rate <= Limiter::game_fps) {
 		presentation_owed = 0.0;
 		return 0;
@@ -1117,12 +1070,19 @@ bool render_draw_tasks() {
 	return true;
 }
 
-void run_extra_presentations() {
+void run_extra_presentations(LARGE_INTEGER base) {
 	if (!d3d11_modules_loaded())
 		return;
 	LARGE_INTEGER spacing;
 	const unsigned int extras = next_extra_presentations(spacing);
 	if (extras == 0)
+		return;
+	// Reserve one normal pass for drawing the extra. Snapshot work and
+	// oversleep consume the same budget as drawing.
+	const LONGLONG start = Limiter::FrameStart().QuadPart;
+	const LONGLONG work = base.QuadPart - start;
+	const LONGLONG latest_start = start + Limiter::FrameWait().QuadPart - work;
+	if (!start || work < 0 || base.QuadPart + spacing.QuadPart > latest_start)
 		return;
 	if (!ensure_snapshot()) {
 		printf("TH06C: interpolation snapshot allocation failed\n");
@@ -1182,20 +1142,17 @@ void run_extra_presentations() {
 			normal_draw_state, (char)*(anm + kAnmFocusFlag));
 	}
 	save_snapshot(post_draw_snapshot);
-	LARGE_INTEGER base;
-	QueryPerformanceCounter(&base);
-	const LARGE_INTEGER frame_wait = Limiter::FrameWait();
-	LARGE_INTEGER deadline;
-	deadline.QuadPart = base.QuadPart + frame_wait.QuadPart;
-	const bool has_deadline = frame_wait.QuadPart > 0;
-
 	for (unsigned int k = 1; k <= extras; ++k) {
 		LARGE_INTEGER target;
 		target.QuadPart = base.QuadPart +
 			spacing.QuadPart * (LONGLONG)k;
-		if (has_deadline && target.QuadPart > deadline.QuadPart)
-			continue;
+		if (target.QuadPart > latest_start)
+			break;
 		Limiter::WaitUntil(target);
+		LARGE_INTEGER now;
+		QueryPerformanceCounter(&now);
+		if (now.QuadPart > latest_start)
+			break;
 		restore_snapshot(logic_snapshot);
 		restore_scene_state();
 		if (frame_draw_state_valid) {
@@ -1210,15 +1167,15 @@ void run_extra_presentations() {
 			advance_bullets(t);
 			advance_lasers(t);
 		}
-		if (!replay_slow_active &&
-			X64Config::InterpolatePlayerBody)
+		// The enclosing snapshot restores every field touched by the draw pass.
+		const bool player_projected = X64Config::InterpolatePlayerBody &&
 			advance_player_and_options(t);
 		if (!replay_slow_active &&
 			X64Config::InterpolatePlayerShots)
 			advance_player_shots(t);
 		InterpolationDiag::Report(
-			!replay_slow_active && X64Config::InterpolatePlayerBody ? 1u : 0u,
-			!replay_slow_active && X64Config::InterpolatePlayerBody &&
+			player_projected ? 1u : 0u,
+			player_projected &&
 				*(const uint8_t*)(game_base + kPlayerRva + kPlayerOptionsVisible) != 0 &&
 				(*(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 0 ||
 				 *(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 3)
@@ -1346,7 +1303,7 @@ void write_diagnostic() {
 		"frame %u: updates %u, logic fps %.2f, display %uHz, "
 		"rate %.3f, extras total %u, owed %.3f, eligible %d\n",
 		frame_number, current_frame_updates, Limiter::game_fps,
-		Limiter::DisplayRefresh(), interpolation_present_rate(),
+		Limiter::DisplayRefresh(), Limiter::PresentRate(),
 		extra_presentations_total,
 		presentation_owed, interpolation_eligible() ? 1 : 0);
 	fprintf(file, "input 0x%08lX, previous 0x%08lX, mode %u, blocked %u\n",
@@ -1502,6 +1459,8 @@ int64_t __fastcall present_call_hook() {
 	if (!d3d11_modules_loaded() || d3d11_is_shutting_down())
 		return 0;
 	const int64_t result = present_thunk_original();
+	LARGE_INTEGER normal_end;
+	QueryPerformanceCounter(&normal_end);
 	Limiter::MarkFrameWorkEnd();
 	if (extra_render_active)
 		return result;
@@ -1525,7 +1484,7 @@ int64_t __fastcall present_call_hook() {
 	else
 		memset(laser_motion, 0, sizeof(laser_motion));
 	Limiter::PollTargetFPS();
-	run_extra_presentations();
+	run_extra_presentations(normal_end);
 	if (replay_slow_active) {
 		++replay_slow_ticks;
 		if (replay_slow_ticks > replay_slow_frames) {
@@ -1604,7 +1563,7 @@ HRESULT __fastcall create_swapchain_hook(
 		const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* use_fullscreen =
 			fullscreen;
 		if (exclusive_fullscreen) {
-			const UINT refresh = d3d11_fullscreen_refresh_override(
+			const UINT refresh = d3d11_fullscreen_refresh_override(window,
 				desc->Width, desc->Height);
 			if (refresh != 0) {
 				adjusted_fullscreen = *fullscreen;
@@ -1655,7 +1614,7 @@ HRESULT __fastcall legacy_create_swapchain_hook(
 	DXGI_SWAP_CHAIN_DESC adjusted = *desc;
 	DXGI_SWAP_CHAIN_DESC* use_desc = desc;
 	if (!desc->Windowed) {
-		const UINT refresh = d3d11_fullscreen_refresh_override(
+		const UINT refresh = d3d11_fullscreen_refresh_override(desc->OutputWindow,
 			desc->BufferDesc.Width, desc->BufferDesc.Height);
 		if (refresh != 0) {
 			adjusted.BufferDesc.RefreshRate.Numerator = refresh;

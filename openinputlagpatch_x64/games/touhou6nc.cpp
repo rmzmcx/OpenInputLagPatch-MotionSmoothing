@@ -78,9 +78,6 @@ uintptr_t kReplayFastLoopImmediateRva;
 uintptr_t kReplayFastCallRva;
 constexpr uint32_t kInputFocusMask = 0x4;
 constexpr uint32_t kInputShootMask = 0x8000;
-constexpr uint32_t kReplayInputMask = 0x3FF;
-constexpr uintptr_t kReplayNextFrameOffset = 0x30;
-constexpr size_t kReplayRecordSize = 12;
 uintptr_t kThpracShiftHeldRva;
 uintptr_t kThpracFarTriggerHeldRva;
 uintptr_t kFpsLimiterConstantRva;
@@ -100,10 +97,12 @@ uintptr_t kNativeFpsLostSlowRva;
 uintptr_t kPlayerStateRva;
 constexpr uintptr_t kPlayerX = 30512;
 constexpr uintptr_t kPlayerY = 30516;
-uintptr_t kPlayerLeftLevelRva;
-uintptr_t kPlayerTopLevelRva;
-uintptr_t kPlayerWidthLevelRva;
-uintptr_t kPlayerHeightLevelRva;
+uintptr_t kPlayerBoundsRva; // left, top, width, height
+
+void select_v108_player(bool old_simulation) {
+	kPlayerStateRva = old_simulation ? 0x6A4330 : 0x594840;
+	kPlayerBoundsRva = old_simulation ? 0x59EEDC : 0x48F36C;
+}
 constexpr uintptr_t kPlayerStateOffset = 0x7898;
 constexpr uintptr_t kPlayerMoveMultiplierX = 0x7710;
 constexpr uintptr_t kPlayerMoveMultiplierY = 0x7714;
@@ -250,11 +249,7 @@ void configure_th06nc_version(X64Game game) {
 		kNativeFpsWindowStartRva = 0xF821B8;
 		kNativeFpsLostFastRva = 0x48E110;
 		kNativeFpsLostSlowRva = 0x48E114;
-		kPlayerStateRva = 0x594840;
-		kPlayerLeftLevelRva = 0x594580;
-		kPlayerTopLevelRva = 0x594584;
-		kPlayerWidthLevelRva = 0x594588;
-		kPlayerHeightLevelRva = 0x59458C;
+		select_v108_player(false);
 		kLaserSlotsRva = 0x584638;
 		kBulletSlotsRva = 0x48F628;
 		// Ranges follow the v1.08 initialization/clearing code:
@@ -357,10 +352,7 @@ void configure_th06nc_version(X64Game game) {
 		kNativeFpsLostFastRva = 0xC6DF2C;
 		kNativeFpsLostSlowRva = 0xC6DF30;
 		kPlayerStateRva = 0x549FF0;
-		kPlayerLeftLevelRva = 0x549D30;
-		kPlayerTopLevelRva = 0x549D34;
-		kPlayerWidthLevelRva = 0x549D38;
-		kPlayerHeightLevelRva = 0x549D3C;
+		kPlayerBoundsRva = 0x549D30;
 		kLaserSlotsRva = 0x52BF08;
 		kBulletSlotsRva = 0x436EF8;
 		kLogicStateRegions[0][0] = 0x436EF8;
@@ -452,10 +444,7 @@ void configure_th06nc_version(X64Game game) {
 		kNativeFpsLostFastRva = 0xC21D0C;
 		kNativeFpsLostSlowRva = 0xC21D10;
 		kPlayerStateRva = 0x4FF3A0;
-		kPlayerLeftLevelRva = 0x4FF0E0;
-		kPlayerTopLevelRva = 0x4FF0E4;
-		kPlayerWidthLevelRva = 0x4FF0E8;
-		kPlayerHeightLevelRva = 0x4FF0EC;
+		kPlayerBoundsRva = 0x4FF0E0;
 		kLaserSlotsRva = 0x4E12B8;
 		kBulletSlotsRva = 0x3EC2A8;
 		kLogicStateRegions[0][0] = 0x3EC2A8;
@@ -833,7 +822,7 @@ HRESULT __fastcall create_swapchain_for_hwnd_flip(
 		DXGI_SWAP_CHAIN_FULLSCREEN_DESC adjusted_fullscreen = {};
 		const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* use_fullscreen =
 			fullscreen;
-		const UINT refresh = d3d11_fullscreen_refresh_override(
+		const UINT refresh = d3d11_fullscreen_refresh_override(window,
 			desc->Width, desc->Height);
 		if (refresh != 0) {
 			adjusted_fullscreen = *fullscreen;
@@ -991,7 +980,7 @@ HRESULT __fastcall create_swapchain_flip(
 		swapchain_creation_path = 4;
 		DXGI_SWAP_CHAIN_DESC adjusted = *desc;
 		DXGI_SWAP_CHAIN_DESC* use_desc = desc;
-		const UINT refresh = d3d11_fullscreen_refresh_override(
+		const UINT refresh = d3d11_fullscreen_refresh_override(desc->OutputWindow,
 			desc->BufferDesc.Width, desc->BufferDesc.Height);
 		if (refresh != 0) {
 			adjusted.BufferDesc.RefreshRate.Numerator = refresh;
@@ -1359,16 +1348,11 @@ void measure_player_and_shots() {
 		*(const float*)(player + kPlayerMoveMultiplierX);
 	player_diagnostic.multiplier_y =
 		*(const float*)(player + kPlayerMoveMultiplierY);
-	const float left =
-		*(const float*)game_address(kPlayerLeftLevelRva);
-	const float top =
-		*(const float*)game_address(kPlayerTopLevelRva);
-	player_diagnostic.min_x = left;
-	player_diagnostic.max_x = left +
-		*(const float*)game_address(kPlayerWidthLevelRva);
-	player_diagnostic.min_y = top;
-	player_diagnostic.max_y = top +
-		*(const float*)game_address(kPlayerHeightLevelRva);
+	const float* bounds = (const float*)game_address(kPlayerBoundsRva);
+	player_diagnostic.min_x = bounds[0];
+	player_diagnostic.max_x = bounds[0] + bounds[2];
+	player_diagnostic.min_y = bounds[1];
+	player_diagnostic.max_y = bounds[1] + bounds[3];
 	player_diagnostic.state =
 		*(const uint32_t*)(player + kPlayerStateOffset);
 	measure_step(&measured_player_step, (float*)(player + kPlayerX),
@@ -1433,44 +1417,6 @@ void measure_player_and_shots() {
 	}
 }
 
-bool player_body_prediction_allowed() {
-	if (kGameModeRva == 0)
-		return false;
-	if (*(const uint32_t*)game_address(kGameModeRva) != kGameplayMode)
-		return false;
-	if (kGameUpdatesBlockedRva != 0 &&
-		*(const uint8_t*)game_address(kGameUpdatesBlockedRva) >= 2)
-		return false;
-	if (kTimeStopRva != 0 &&
-		*(const uint8_t*)game_address(kTimeStopRva) != 0)
-		return false;
-	if (kReplaySpeedBlockedRva != 0 &&
-		*(const uint8_t*)game_address(kReplaySpeedBlockedRva) != 0)
-		return false;
-	if (kBulletUpdateBlockedRva != 0 &&
-		*(const uint8_t*)game_address(kBulletUpdateBlockedRva) != 0)
-		return false;
-	return true;
-}
-
-// Replay records are 12-byte {frame, input, previous}; the manager's +0x30 field is
-// the next frame to process. Use the record that covers it, not the live keyboard.
-bool replay_next_input(uint32_t* input) {
-	uint8_t* manager =
-		*(uint8_t* const*)game_address(kReplayControllerRva);
-	if (manager == nullptr)
-		return false;
-	uint32_t* record = *(uint32_t**)manager;
-	if (record == nullptr)
-		return false;
-	const uint32_t frame =
-		*(const uint32_t*)(manager + kReplayNextFrameOffset);
-	while (frame >= record[3])
-		record = (uint32_t*)((uint8_t*)record + kReplayRecordSize);
-	*input = record[1] & kReplayInputMask;
-	return true;
-}
-
 bool game_updates_blocked() {
 	// v1.08 exposes a pause/menu state here. Do not reuse it as the
 	// Replay-slow prerequisite: normal Replay may pass through nonzero
@@ -1495,68 +1441,29 @@ bool game_updates_blocked() {
 		*(const uint8_t*)game_address(kBulletUpdateBlockedRva) != 0;
 }
 
-PlayerInterpolation::Step predicted_player_step() {
-	PlayerInterpolation::Step step = { 0.0f, 0.0f };
-	if (!player_body_prediction_allowed())
-		return step;
-
-	const void* replay_controller =
-		*(void* const*)game_address(kReplayControllerRva);
-	uint32_t input;
-	if (replay_is_active(replay_controller)) {
+bool predicted_player_step(PlayerInterpolation::Step* step) {
+	const uint8_t* player = game_address(kPlayerStateRva);
+	const auto* controller = *(const uint8_t* const*)game_address(kReplayControllerRva);
+	unsigned int input;
+	if (replay_is_active(controller)) {
 		if (current_frame_updates != 1 || replay_slow_active ||
-			!replay_next_input(&input))
-			return step;
+			!PlayerInterpolation::ReplayNextInput(controller, &input))
+			return false;
 	} else {
 		input = *(const uint32_t*)game_address(kInputStateRva);
 	}
-	const PlayerInterpolation::Controls controls =
-		PlayerInterpolation::StandardControls(input, kInputFocusMask);
-	uint8_t* player = game_address(kPlayerStateRva);
-	step = PlayerInterpolation::FromSpeeds(controls.direction,
-		controls.focus,
-		*(const float*)(player + kPlayerSpeed),
-		*(const float*)(player + kPlayerFocusSpeed),
-		*(const float*)(player + kPlayerDiagonal),
-		*(const float*)(player + kPlayerFocusDiagonal));
-	step.x *= *(const float*)(player + kPlayerMoveMultiplierX);
-	step.y *= *(const float*)(player + kPlayerMoveMultiplierY);
-
-	const float min_x =
-		*(const float*)game_address(kPlayerLeftLevelRva);
-	const float min_y =
-		*(const float*)game_address(kPlayerTopLevelRva);
-	const float max_x = min_x +
-		*(const float*)game_address(kPlayerWidthLevelRva);
-	const float max_y = min_y +
-		*(const float*)game_address(kPlayerHeightLevelRva);
-	float clamp_min_x = min_x;
-	float clamp_max_x = max_x;
-	float clamp_min_y = min_y;
-	float clamp_max_y = max_y;
-	if (!isfinite(clamp_min_x) || !isfinite(clamp_max_x) ||
-		!isfinite(clamp_min_y) || !isfinite(clamp_max_y) ||
-		clamp_min_x >= clamp_max_x || clamp_min_y >= clamp_max_y) {
-		clamp_min_x = 0.0f;
-		clamp_max_x = 640.0f;
-		clamp_min_y = 0.0f;
-		clamp_max_y = 480.0f;
-	}
-	PlayerInterpolation::ClampStep(
-		*(const float*)(player + kPlayerX),
-		*(const float*)(player + kPlayerY),
-		clamp_min_x, clamp_max_x, clamp_min_y, clamp_max_y, &step);
-	return step;
+	*step = PlayerInterpolation::PredictStep(input, (const float*)(player + kPlayerX),
+		(const float*)(player + kPlayerSpeed), (const float*)(player + kPlayerMoveMultiplierX),
+		(const float*)game_address(kPlayerBoundsRva));
+	return true;
 }
 
 void advance_player_and_options(float t) {
-	if (game_updates_blocked()) {
-		current_frame_player_projected = false;
+	PlayerInterpolation::Step predicted;
+	if (!predicted_player_step(&predicted))
 		return;
-	}
 	uint8_t* player = game_address(kPlayerStateRva);
 	float* position = (float*)(player + kPlayerX);
-	const PlayerInterpolation::Step predicted = predicted_player_step();
 	const float extra_x =
 		(predicted.x - measured_player_step.step_x) * t;
 	const float extra_y =
@@ -1703,7 +1610,7 @@ void select_simulation_state() {
 	}
 	kBulletSlotsRva = old_simulation ? 0x59F198 : 0x48F628;
 	kLaserSlotsRva = old_simulation ? 0x6941A8 : 0x584638;
-	kPlayerStateRva = old_simulation ? 0x6A4330 : 0x594840;
+	select_v108_player(old_simulation);
 	kTimeStopRva = old_simulation ? 0x59EEB9 : 0x48F349;
 }
 
@@ -2267,39 +2174,13 @@ UINT thprac_external_game_fps() {
 	return fps > 0 && fps <= 1000 ? (UINT)fps : 0;
 }
 
-double interpolation_present_rate() {
-	double rate = 0.0;
-	if (X64Config::InterpolationFPS != 0) {
-		rate = (double)X64Config::InterpolationFPS;
-	} else {
-		if (Limiter::game_fps <= 0.0)
-			return 0.0;
-		if (X64Config::Interpolation == 1) {
-			rate = (double)Limiter::DisplayRefresh();
-		} else {
-			int multiplier = X64Config::Interpolation;
-			if (multiplier < 0) {
-				const UINT display = Limiter::DisplayRefresh();
-				const UINT logic = (UINT)(Limiter::game_fps + 0.5);
-				if (display == 0 || logic == 0)
-					return 0.0;
-				multiplier = (int)(display / logic);
-			}
-			if (multiplier < 2)
-				return 0.0;
-			rate = Limiter::game_fps * (double)multiplier;
-		}
-	}
-	return rate;
-}
-
 bool interpolation_eligible() {
 	if (!frame_compose_hook_installed ||
 		(X64Config::Interpolation == 0 &&
 			X64Config::InterpolationFPS == 0)) {
 		return false;
 	}
-	const double rate = interpolation_present_rate();
+	const double rate = Limiter::PresentRate();
 	// A fixed presentation rate may run above the display refresh. It only stops when the
 	// game's logic has caught up with the requested rate, or when the game is presenting
 	// several logic updates in one frame (replay fast-forward and the like).
@@ -2312,7 +2193,7 @@ bool interpolation_eligible() {
 unsigned int next_extra_presentations(LARGE_INTEGER& spacing) {
 	InterpolationDiag::BeginFrame();
 	spacing.QuadPart = 0;
-	const double rate = interpolation_present_rate();
+	const double rate = Limiter::PresentRate();
 	if (!interpolation_eligible() || rate <= Limiter::game_fps) {
 		interpolation_presentation_owed = 0.0;
 		return 0;
@@ -2533,7 +2414,7 @@ void write_diagnostic() {
 		"interpolation: running %d, rate %.3f, extras total %llu, "
 		"state snapshot %d, owed %.3f, window foreground %d\n",
 		interpolation_eligible() ? 1 : 0,
-		interpolation_present_rate(),
+		Limiter::PresentRate(),
 		(unsigned long long)interpolation_extra_count,
 		logic_state_snapshot != nullptr ? 1 : 0,
 		interpolation_presentation_owed,
@@ -2541,8 +2422,9 @@ void write_diagnostic() {
 	fprintf(file, "player: position %.3f,%.3f\n",
 		*(const float*)(player + kPlayerX),
 		*(const float*)(player + kPlayerY));
-	const PlayerInterpolation::Step predicted =
-		predicted_player_step();
+	PlayerInterpolation::Step predicted = {};
+	if (!game_updates_blocked())
+		predicted_player_step(&predicted);
 	fprintf(file,
 		"player prediction: state %u, input 0x%08lx, "
 		"measured %.4f,%.4f, predicted %.4f,%.4f, "
@@ -3053,17 +2935,18 @@ uintptr_t __fastcall frame_compose_hook() {
 		Limiter::WaitUntil(target);
 		const float t = (float)k / (float)(extras + 1);
 		const bool updates_blocked = game_updates_blocked();
+		current_frame_player_projected = false;
 		if (X64Config::InterpolateBulletsAndLasers && !updates_blocked)
 			advance_bullets(t);
-		if (X64Config::InterpolatePlayerBody)
+		if (X64Config::InterpolatePlayerBody && !updates_blocked)
 			advance_player_and_options(t);
 		if (X64Config::InterpolatePlayerShots && !updates_blocked)
 			advance_player_shots(t);
 		if (X64Config::InterpolateBulletsAndLasers && !updates_blocked)
 			advance_lasers(t);
 		InterpolationDiag::Report(
-			X64Config::InterpolatePlayerBody && current_frame_player_projected ? 1u : 0u,
-			X64Config::InterpolatePlayerBody && current_frame_player_projected &&
+			current_frame_player_projected ? 1u : 0u,
+			current_frame_player_projected &&
 				*(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerOptionsVisible) != 0 &&
 				(*(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerStateOffset) == 0 ||
 				 *(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerStateOffset) == 3)
@@ -3083,7 +2966,7 @@ uintptr_t __fastcall frame_compose_hook() {
 			restore_lasers();
 		if (X64Config::InterpolatePlayerShots)
 			restore_player_shots();
-		if (X64Config::InterpolatePlayerBody)
+		if (current_frame_player_projected)
 			restore_player_and_options();
 		restore_flying_bullets();
 		prepare_thprac_for_extra_presentation();

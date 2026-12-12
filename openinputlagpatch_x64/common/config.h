@@ -39,6 +39,7 @@ public:
 	static SleepType Sleep;
 	static BOOL D3D9Ex;
 	static TargetRefreshRate FullscreenRefreshRate;
+	static TargetRefreshRate StartupRefreshRate;
 	// Last-resort 4:3 composition for exclusive fullscreen when the driver or display cannot be
 	// made to preserve the aspect ratio any other way. This noticeably reduces image quality.
 	static BOOL ForceRatio43;
