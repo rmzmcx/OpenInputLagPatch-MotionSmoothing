@@ -22,3 +22,10 @@ namespace Touhou15 {
 	};
 	static_assert(sizeof(CReplayManager) == 0x31C, "Struct is the wrong size");
 }
+
+namespace D3D9Hook {
+	typedef void (*DeviceResetCallback)();
+
+	// 设备 Reset 会销毁默认池资源，这里让游戏侧在设备重建前释放渲染缓存。
+	void SetDeviceResetCallback(DeviceResetCallback callback);
+}

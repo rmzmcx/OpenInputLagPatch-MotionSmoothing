@@ -3,10 +3,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <algorithm>
+#include <vector>
 #include "patch_util.h"
 #include "limiter.h"
 #include "d3d9_hook.h"
-#include "extra_state.h"
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
@@ -36,45 +37,12 @@ int __fastcall th15_window_update_hook(void* self) {
 }
 
 // ---------------------------------------------------------------------------
-// Frame interpolation, stage 0: extra presentations
+// Frame interpolation: cached extra presentations
 // ---------------------------------------------------------------------------
 //
-// th15 draws a game frame once per frame, with a block that sits in the frame function of the
-// scene that's running:
+// The default render runs once and records its ordered target, composition, static and dynamic
+// operations. Extra presentations restore those targets and replay only the recorded operations.
 //
-//     0x4724A6  CALL [device+0xA4]        BeginScene
-//     0x4724B4  FUN_0047E3A0              reset the sprite queue
-//     0x4724B9  FUN_0044D630(0x4E77D0)    prepare the render context
-//     0x4724CD  FUN_00401620              render every object (they fill the sprite queue)
-//     0x4724D8  FUN_0047E3F0([0x503C18])  draw the sprite queue
-//     0x4724E9  CALL [device+0x104]       SetTexture(0, NULL)
-//     0x4724F7  CALL [device+0xA8]        EndScene
-//
-// and presents later in the same frame:
-//
-//     0x4726EA  ...                       Present (through [device+0x44])
-//
-// Both blocks appear three times, once for the game scene and once for each of the two menu
-// scenes: the renders are at 0x4724CD, 0x4728DD and 0x472A7C, the presents at 0x4726EA, 0x472946
-// and 0x472B5C, and each present is laid out identically (the device is loaded into eax, the
-// arguments are pushed, then the present is called).
-//
-// zun's engine separates the game's logic from its rendering, so the same state can be drawn again
-// by running the render block again - that's what the extra presentations are. The game's own
-// present is the first one, and the extra ones are spread evenly over the rest of the frame, right
-// where the game would otherwise sit and wait for the next one, so the presents land on the
-// display's refresh evenly:
-//
-//     |-----------------------|-----------------------|-----------------------|
-//     present                 present                 present                 present
-//     (the game's own)        (extra)                 (extra)                 (the next frame's)
-//
-// The projection of the drawn objects - moving them forward in time before the extra presentations
-// - comes with stage 1. With stage 0 the extra presentations draw the state the game is already in,
-// which is the "moved forward by zero frames" case, and is what the infrastructure - the pacing,
-// the re-rendering, the overlays of the user's tools, the diagnostics - is validated with.
-
-// ---------------------------------------------------------------------------
 // Frame interpolation, stage 1: project the bullets forward
 // ---------------------------------------------------------------------------
 //
@@ -323,6 +291,7 @@ static float th15_player_movement;
 static unsigned int th15_sprites_untracked;
 static unsigned int th15_options_live;
 static unsigned int th15_shots_live;
+static std::vector<void*> th15_dynamic_vms;
 
 // The animation object a sprite id refers to: the same lookup the game does (0x488510), written
 // out instead of called. Calling it would be the way to get this wrong - it takes its argument on
@@ -451,6 +420,7 @@ static void th15_player_measure() {
 	th15_sprites_untracked = 0;
 	th15_options_live = 0;
 	th15_shots_live = 0;
+	th15_dynamic_vms.clear();
 	++th15_motion_frame;
 
 	void* player = *th15_player;
@@ -479,6 +449,8 @@ static void th15_player_measure() {
 			void* object = th15_object_by_id(*(const unsigned int*)(slot + th15_player_option_sprite + sprite * 4));
 			if (object == nullptr)
 				continue;
+			if (Config::InterpolatePlayerBody)
+				th15_dynamic_vms.push_back(object);
 			th15_track((float*)((char*)object + th15_object_position),
 				slot + th15_player_option_position, true, th15_kind_body);
 			found = true;
@@ -494,11 +466,17 @@ static void th15_player_measure() {
 		void* object = th15_object_by_id(*(const unsigned int*)(slot + th15_player_shot_sprite));
 		if (object == nullptr)
 			continue;
+		if (Config::InterpolatePlayerShots)
+			th15_dynamic_vms.push_back(object);
 		th15_track((float*)((char*)object + th15_object_position),
 			slot + th15_player_shot_position, false, th15_kind_shot);
 		++th15_shots_live;
 	}
 
+	std::sort(th15_dynamic_vms.begin(), th15_dynamic_vms.end());
+	th15_dynamic_vms.erase(
+		std::unique(th15_dynamic_vms.begin(), th15_dynamic_vms.end()),
+		th15_dynamic_vms.end());
 }
 
 static unsigned int th15_fresh_input() {
@@ -749,142 +727,1547 @@ static auto th15_prepare_render = (void(__fastcall*)(void*))0x0044D630; // ECX =
 static auto th15_render_objects = (void(*)())0x00401620;                // renders every object
 static auto th15_draw_sprite_queue = (void(__fastcall*)(void*))0x0047E3F0; // ECX = the queue's owner
 
-// Where the user's tool builds its frame and where it draws it. thprac's th15 module starts its
-// frame (its NewFrame, its UI code, and its EndFrame) from a hook on the return of the scene
-// update at 0x4015FA, and draws the overlay it built from a hook on the return of the object
-// render at 0x40170A. The extra presentations render the scene again, which erases the overlay the
-// game's own pass drew, so the tool has to draw it again for every one of them (see tool_state.h -
-// its frame state is found at runtime and set again there, which draws the overlay without running
-// any of the tool's own code).
+// Where the user's tool builds and draws its frame. 缓存外推帧不会重新遍历对象，
+// 因此只恢复工具已经建好的绘制状态，并直接调用 0x40170A 处的原返回钩子。
 static unsigned char* const th15_tool_frame_address = (unsigned char*)0x004015FA;
 static unsigned char* const th15_tool_draw_address = (unsigned char*)0x0040170A;
 
-// The viewport the scene is drawn with, taken from the frame the game's own render ran in: the
-// extra presentations have to draw with the same one, and it can differ from what's left over in
-// the device (the pause screens, for example, render into a smaller part of the back buffer)
-static D3DVIEWPORT9 th15_scene_viewport = {};
-
-// The two transforms the game sets before its render block (its camera setup calls SetTransform with
-// D3DTS_VIEW and D3DTS_PROJECTION, from matrices it keeps in a camera object of its own), taken from
-// the frame the game's own render ran in. An extra presentation runs after the whole frame has been
-// drawn and a menu sets up a camera of its own, so these are put back before the frame is drawn again
-// (see th15_extra_presentation).
-static D3DMATRIX th15_scene_view = {};
-static D3DMATRIX th15_scene_projection = {};
-static bool th15_scene_transforms = false;
-
-// The menus draw their text through a list of records the game keeps in the text object it holds at
-// [0x4E9A58]: the game's own printf-for-text call appends a record (0x138 bytes each, at +0xC20 -
-// FUN_0040C410 does that) and bumps the frame's count of them (+0x19220), and the drawing then walks
-// the records that count covers. The list is started over once per frame - that is part of what the
-// update walk does, which an extra presentation does not run - so an extra frame that draws the same
-// screen while the list still holds the records the game's own frame appended draws that text a
-// second time on top of itself, which the alpha blending these screens use turns into text that looks
-// a little denser than the game's own frame shows.
-//
-// So the count the game's own run of the walk started from is kept here and put back before every
-// extra presentation: each one then appends its own records from the start of the list, exactly the
-// way the game's own frame did.
-static const size_t th15_text_record_count = 0x19220;
-static const size_t th15_text_record_array = 0xC20;
-static unsigned int th15_text_records;
-
-static unsigned int th15_text_count() {
-	void* text = *(void**)0x004E9A58;
-	return text != nullptr ? *(unsigned int*)((char*)text + th15_text_record_count) : 0;
-}
-
-static void th15_text_records_save() {
-	th15_text_records = th15_text_count();
-}
-
-static void th15_text_records_restore() {
-	void* text = *(void**)0x004E9A58;
-	if (text != nullptr)
-		*(unsigned int*)((char*)text + th15_text_record_count) = th15_text_records;
-}
-
-// Remembers the viewport the scene is about to be drawn with, then lets the game's own render run
-// exactly as it always did (see th15_extra_presentation for what it's for)
-//
-// The screen shake: the game keeps the offset it shakes the picture by in the Float2 at 0x4E7E90 and
-// zeroes it inside its own draw pass, once it has been applied (the diagnostics showed it going from
-// the shake offset to 0 while the frame was drawn, and the picture an extra pass drew came out that
-// many pixels away from the one the game's own pass drew - the same pattern as th08's and th20's
-// shake). The value the game's pass started with is therefore put back around every extra pass.
-static ExtraFloatState th15_shake = { (float*)0x004E7E90, 2 };
-
 // ---------------------------------------------------------------------------
-// Frame interpolation: the stage object's transition state
+// Frame interpolation: default-frame layer cache
 // ---------------------------------------------------------------------------
-//
-// The stage object at [0x4E9A60] (and the second slot at [0x4E9A5C], 0x6788 bytes) is drawn by
-// the callback at 0x40E800, which changes the object in two places:
-//
-//   0x40EF24: if ([stage+0x6764] > 0) it subtracts one from the stage clear timer at
-//             [stage+0x6760]
-//   0x40EA0B: if ([stage+0x675C] & 4 and [stage+0x6764] < 30) it allocates the 0x40 byte fade
-//             object at 0x40EA1A and registers its tasks
-//
-// The game draws once a frame, so those callbacks run once a frame. An extra presentation runs the
-// render chain again, which subtracts the timer two or three times per game frame and can create
-// more than one fade for the same frame. The fade object itself is fine: its own timer runs on the
-// update chain, once a frame.
-//
-// As in th13/th14 the fade is built inline, so the allocation call at 0x40EA1A is guarded:
-// returning nullptr there makes the callback take its own failure path (0x40EB02) and skip the
-// fade, while the rest of the draw runs normally. The first range is the fade colour and terminal
-// flag at +0x339C. The second is the render counters, stage flags and stage timer scalars at
-// +0x6750, stopping before the timer's static speed pointer at +0x676C. The last range holds the
-// two stage shake values.
-static const ExtraByteRange th15_stage_ranges[] = {
-	{ 0x339C, 0x08 },
-	{ 0x6750, 0x1C },
-	{ 0x02E8, 0x08 },
-};
-static const size_t th15_stage_range_count =
-	sizeof(th15_stage_ranges) / sizeof(th15_stage_ranges[0]);
-static ExtraRangeState th15_stage_states[2] = {
-	{ (void**)0x004E9A5C, th15_stage_ranges, th15_stage_range_count, 0x6788 },
-	{ (void**)0x004E9A60, th15_stage_ranges, th15_stage_range_count, 0x6788 },
-};
-static bool th15_in_extra;
 
-static void th15_stage_save() {
-	for (int i = 0; i < 2; ++i)
-		extra_range_state_save(&th15_stage_states[i]);
+static const size_t th15_sprite_manager = 0x00503C18;
+static const size_t th15_anm_render_state = 0x187FBA0;
+static const size_t th15_anm_render_state_size = 0x0E;
+static const size_t th15_anm_queue_origin_x = 0xD0;
+static const size_t th15_anm_queue_origin_y = 0xD4;
+struct Th15RenderTexture {
+	IDirect3DTexture9* texture;
+	IDirect3DSurface9* surface;
+	IDirect3DDevice9* device;
+	UINT width;
+	UINT height;
+	D3DFORMAT format;
+};
+
+struct Th15SavedDeviceState {
+	IDirect3DStateBlock9* block;
+	IDirect3DSurface9* target;
+	IDirect3DSurface9* depth;
+	D3DVIEWPORT9 viewport;
+	RECT scissor;
+	DWORD scissor_test;
+	D3DMATRIX world;
+	D3DMATRIX view;
+	D3DMATRIX projection;
+};
+
+struct Th15SavedAnmState {
+	void* manager;
+	BYTE render_state[th15_anm_render_state_size];
+	DWORD queue_origin[2];
+	void* clipping_camera;
+	DWORD camera_aux;
+	DWORD depth_write_gate;
+	DWORD manual_clear;
+};
+
+struct Th15LayerTargetState {
+	IDirect3DSurface9* target;
+	IDirect3DSurface9* depth;
+	D3DVIEWPORT9 viewport;
+	RECT scissor;
+	DWORD scissor_test;
+};
+
+struct Th15BlendSnapshot {
+	DWORD enabled;
+	DWORD color_write;
+	DWORD source;
+	DWORD destination;
+	DWORD operation;
+	DWORD separate_alpha;
+	DWORD source_alpha;
+	DWORD destination_alpha;
+	DWORD operation_alpha;
+};
+
+struct Th15LayerState {
+	Th15RenderTexture texture;
+	unsigned int blend;
+	bool effect;
+	Th15BlendSnapshot effect_blend;
+};
+
+enum Th15BlendMode {
+	Th15BlendOver,
+	Th15BlendAdd,
+	Th15BlendCover,
+	Th15BlendSubtract,
+	Th15BlendDestAlpha,
+	Th15BlendMax,
+	Th15BlendOther,
+};
+
+struct Th15DynamicOp {
+	unsigned int kind;
+	void* first;
+	void* second;
+};
+
+struct Th15DynamicGroup {
+	Th15SavedDeviceState device_state;
+	Th15SavedAnmState anm_state;
+	float shake[2];
+};
+
+struct Th15Primitive {
+	D3DPRIMITIVETYPE type;
+	UINT primitive_count;
+	UINT start_vertex;
+	UINT stride;
+	bool vertex_buffer;
+};
+
+struct Th15ReplayBatch {
+	IDirect3DStateBlock9* state;
+	std::vector<BYTE> vertices;
+	Th15Primitive primitive;
+	D3DVIEWPORT9 viewport;
+	RECT scissor;
+	DWORD scissor_test;
+	D3DMATRIX world;
+	D3DMATRIX view;
+	D3DMATRIX projection;
+};
+
+enum Th15RenderOpType {
+	Th15OpGroupBegin,
+	Th15OpDynamic,
+	Th15OpGroupEnd,
+	Th15OpStaticLayer,
+	Th15OpEffectLayer,
+	Th15OpTargetBase,
+	Th15OpCompositionBatch,
+};
+
+struct Th15RenderOp {
+	unsigned int type;
+	unsigned int index;
+};
+
+struct Th15TargetBase {
+	Th15RenderTexture image;
+	IDirect3DSurface9* target;
+	IDirect3DSurface9* depth;
+	D3DVIEWPORT9 viewport;
+	RECT scissor;
+	DWORD scissor_test;
+};
+
+enum Th15DynamicKind {
+	Th15DynamicTask,
+	Th15DynamicAnmVm,
+	Th15DynamicEnemyVm630,
+	Th15DynamicEnemyVm28,
+	Th15DynamicLaser,
+};
+
+static std::vector<Th15LayerState> th15_layer_pool;
+static std::vector<Th15DynamicGroup> th15_dynamic_groups;
+static std::vector<Th15ReplayBatch> th15_batch_pool;
+static std::vector<Th15TargetBase> th15_target_pool;
+static std::vector<IDirect3DStateBlock9*> th15_state_block_pool;
+static IDirect3DStateBlock9* th15_scratch_state_block;
+static Th15RenderTexture th15_full_frame;
+static std::vector<Th15RenderOp> th15_render_ops;
+static std::vector<Th15DynamicOp> th15_dynamic_ops;
+static size_t th15_layer_count;
+static size_t th15_replay_batch_count;
+static size_t th15_target_count;
+static size_t th15_state_block_count;
+static unsigned int th15_active_layer;
+static unsigned int th15_current_dynamic_group;
+static bool th15_capture_active;
+static bool th15_extra_replaying;
+static bool th15_current_task_dynamic;
+static bool th15_layer_active;
+static bool th15_dynamic_group_active;
+static bool th15_first_dynamic;
+static bool th15_frame_failed;
+static bool th15_hooks_ready;
+static bool th15_render_cache_ready;
+static bool th15_extra_draw_failed;
+static bool th15_overlay_mask_capture;
+static unsigned int th15_cache_width;
+static unsigned int th15_cache_height;
+static unsigned int th15_composition_depth;
+
+enum Th15DrawGroup {
+	Th15DrawGroupNone,
+	Th15DrawGroupStatic,
+	Th15DrawGroupDynamic,
+};
+
+static unsigned int th15_current_draw_group;
+
+struct Th15CopyVertex {
+	float x;
+	float y;
+	float z;
+	float rhw;
+	float u;
+	float v;
+};
+
+static_assert(sizeof(Th15CopyVertex) == 24, "Th15CopyVertex must be XYZRHW + TEX1");
+
+static void th15_release_texture(Th15RenderTexture& texture) {
+	if (texture.surface != nullptr)
+		texture.surface->Release();
+	if (texture.texture != nullptr)
+		texture.texture->Release();
+	texture = {};
 }
 
-static void th15_stage_restore() {
-	for (int i = 0; i < 2; ++i)
-		extra_range_state_restore(&th15_stage_states[i]);
+static bool th15_ensure_texture(IDirect3DDevice9* device, UINT width, UINT height,
+	D3DFORMAT format, Th15RenderTexture& texture) {
+	if (device == nullptr || width == 0 || height == 0)
+		return false;
+	if (texture.device == device && texture.texture != nullptr && texture.surface != nullptr &&
+		texture.width == width && texture.height == height && texture.format == format) {
+		return true;
+	}
+
+	th15_release_texture(texture);
+	if (FAILED(device->CreateTexture(width, height, 1, D3DUSAGE_RENDERTARGET, format,
+		D3DPOOL_DEFAULT, &texture.texture, nullptr))) {
+		texture.texture = nullptr;
+		return false;
+	}
+	if (FAILED(texture.texture->GetSurfaceLevel(0, &texture.surface))) {
+		texture.texture->Release();
+		texture.texture = nullptr;
+		return false;
+	}
+	texture.device = device;
+	texture.width = width;
+	texture.height = height;
+	texture.format = format;
+	return true;
 }
 
-static void* (__cdecl* th15_operator_new)(size_t size) = (void*(__cdecl*)(size_t))0x0049039F;
+static void th15_release_saved_state(Th15SavedDeviceState& state) {
+	if (state.target != nullptr)
+		state.target->Release();
+	if (state.depth != nullptr)
+		state.depth->Release();
+	state = {};
+}
 
-static void* __cdecl th15_fade_alloc_guard(size_t size) {
-	if (th15_in_extra)
-		return nullptr;
-	return th15_operator_new(size);
+static IDirect3DStateBlock9* th15_acquire_state_block(IDirect3DDevice9* device) {
+	IDirect3DStateBlock9* block = nullptr;
+	if (th15_state_block_count < th15_state_block_pool.size()) {
+		block = th15_state_block_pool[th15_state_block_count];
+	} else if (device != nullptr &&
+		SUCCEEDED(device->CreateStateBlock(D3DSBT_ALL, &block)) &&
+		block != nullptr) {
+		th15_state_block_pool.push_back(block);
+	}
+	if (block != nullptr)
+		++th15_state_block_count;
+	return block;
+}
+
+static bool th15_save_device_state(IDirect3DDevice9* device, Th15SavedDeviceState& state) {
+	th15_release_saved_state(state);
+	if (device == nullptr)
+		return false;
+
+	state.block = th15_acquire_state_block(device);
+	if (state.block == nullptr ||
+		FAILED(state.block->Capture())) {
+		state = {};
+		return false;
+	}
+	if (FAILED(device->GetRenderTarget(0, &state.target)) || state.target == nullptr) {
+		th15_release_saved_state(state);
+		return false;
+	}
+	device->GetDepthStencilSurface(&state.depth);
+	device->GetViewport(&state.viewport);
+	device->GetScissorRect(&state.scissor);
+	device->GetRenderState(D3DRS_SCISSORTESTENABLE, &state.scissor_test);
+	device->GetTransform(D3DTS_WORLD, &state.world);
+	device->GetTransform(D3DTS_VIEW, &state.view);
+	device->GetTransform(D3DTS_PROJECTION, &state.projection);
+	return true;
+}
+
+static bool th15_save_scratch_device_state(IDirect3DDevice9* device,
+	Th15SavedDeviceState& state) {
+	th15_release_saved_state(state);
+	if (device == nullptr)
+		return false;
+	if (th15_scratch_state_block == nullptr &&
+		(FAILED(device->CreateStateBlock(D3DSBT_ALL, &th15_scratch_state_block)) ||
+			th15_scratch_state_block == nullptr)) {
+		return false;
+	}
+	state.block = th15_scratch_state_block;
+	if (FAILED(state.block->Capture()) ||
+		FAILED(device->GetRenderTarget(0, &state.target)) || state.target == nullptr) {
+		th15_release_saved_state(state);
+		return false;
+	}
+	device->GetDepthStencilSurface(&state.depth);
+	device->GetViewport(&state.viewport);
+	device->GetScissorRect(&state.scissor);
+	device->GetRenderState(D3DRS_SCISSORTESTENABLE, &state.scissor_test);
+	device->GetTransform(D3DTS_WORLD, &state.world);
+	device->GetTransform(D3DTS_VIEW, &state.view);
+	device->GetTransform(D3DTS_PROJECTION, &state.projection);
+	return true;
+}
+
+static bool th15_apply_device_state(IDirect3DDevice9* device,
+	const Th15SavedDeviceState& state) {
+	if (device == nullptr)
+		return false;
+	if (state.block != nullptr && FAILED(state.block->Apply()))
+		return false;
+	return SUCCEEDED(device->SetRenderTarget(0, state.target)) &&
+		SUCCEEDED(device->SetDepthStencilSurface(state.depth)) &&
+		SUCCEEDED(device->SetViewport(&state.viewport)) &&
+		SUCCEEDED(device->SetScissorRect(&state.scissor)) &&
+		SUCCEEDED(device->SetRenderState(D3DRS_SCISSORTESTENABLE, state.scissor_test)) &&
+		SUCCEEDED(device->SetTransform(D3DTS_WORLD, &state.world)) &&
+		SUCCEEDED(device->SetTransform(D3DTS_VIEW, &state.view)) &&
+		SUCCEEDED(device->SetTransform(D3DTS_PROJECTION, &state.projection));
+}
+
+static void th15_save_anm_state(Th15SavedAnmState& state) {
+	state = {};
+	state.manager = *(void**)th15_sprite_manager;
+	state.clipping_camera = *(void**)0x004E7EC0;
+	state.camera_aux = *(DWORD*)0x004E7EC4;
+	state.depth_write_gate = *(DWORD*)0x004E81E8;
+	state.manual_clear = *(DWORD*)0x004E81E4;
+	if (state.manager != nullptr) {
+		memcpy(state.render_state, (const char*)state.manager + th15_anm_render_state,
+			th15_anm_render_state_size);
+		state.queue_origin[0] =
+			*(DWORD*)((char*)state.manager + th15_anm_queue_origin_x);
+		state.queue_origin[1] =
+			*(DWORD*)((char*)state.manager + th15_anm_queue_origin_y);
+	}
+}
+
+static void th15_restore_anm_state(const Th15SavedAnmState& state) {
+	*(void**)0x004E7EC0 = state.clipping_camera;
+	*(DWORD*)0x004E7EC4 = state.camera_aux;
+	*(DWORD*)0x004E81E8 = state.depth_write_gate;
+	*(DWORD*)0x004E81E4 = state.manual_clear;
+	if (state.manager != nullptr) {
+		memcpy((char*)state.manager + th15_anm_render_state, state.render_state,
+			th15_anm_render_state_size);
+		*(DWORD*)((char*)state.manager + th15_anm_queue_origin_x) =
+			state.queue_origin[0];
+		*(DWORD*)((char*)state.manager + th15_anm_queue_origin_y) =
+			state.queue_origin[1];
+	}
+}
+
+static void th15_save_shake(float shake[2]) {
+	shake[0] = *(float*)0x004E7E90;
+	shake[1] = *(float*)0x004E7E94;
+}
+
+static void th15_restore_shake(const float shake[2]) {
+	*(float*)0x004E7E90 = shake[0];
+	*(float*)0x004E7E94 = shake[1];
+}
+
+static void th15_save_blend(IDirect3DDevice9* device, Th15BlendSnapshot& blend) {
+	device->GetRenderState(D3DRS_ALPHABLENDENABLE, &blend.enabled);
+	device->GetRenderState(D3DRS_COLORWRITEENABLE, &blend.color_write);
+	device->GetRenderState(D3DRS_SRCBLEND, &blend.source);
+	device->GetRenderState(D3DRS_DESTBLEND, &blend.destination);
+	device->GetRenderState(D3DRS_BLENDOP, &blend.operation);
+	device->GetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, &blend.separate_alpha);
+	device->GetRenderState(D3DRS_SRCBLENDALPHA, &blend.source_alpha);
+	device->GetRenderState(D3DRS_DESTBLENDALPHA, &blend.destination_alpha);
+	device->GetRenderState(D3DRS_BLENDOPALPHA, &blend.operation_alpha);
+}
+
+static void th15_restore_blend(IDirect3DDevice9* device, const Th15BlendSnapshot& blend) {
+	device->SetRenderState(D3DRS_ALPHABLENDENABLE, blend.enabled);
+	device->SetRenderState(D3DRS_COLORWRITEENABLE, blend.color_write);
+	device->SetRenderState(D3DRS_SRCBLEND, blend.source);
+	device->SetRenderState(D3DRS_DESTBLEND, blend.destination);
+	device->SetRenderState(D3DRS_BLENDOP, blend.operation);
+	device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, blend.separate_alpha);
+	device->SetRenderState(D3DRS_SRCBLENDALPHA, blend.source_alpha);
+	device->SetRenderState(D3DRS_DESTBLENDALPHA, blend.destination_alpha);
+	device->SetRenderState(D3DRS_BLENDOPALPHA, blend.operation_alpha);
+}
+
+static Th15BlendMode th15_classify_blend(const Th15BlendSnapshot& blend) {
+	if (blend.operation == D3DBLENDOP_MAX)
+		return Th15BlendMax;
+	if (blend.operation == D3DBLENDOP_REVSUBTRACT &&
+		blend.source == D3DBLEND_SRCALPHA && blend.destination == D3DBLEND_ONE)
+		return Th15BlendSubtract;
+	if (blend.operation == D3DBLENDOP_ADD &&
+		blend.source == D3DBLEND_DESTALPHA &&
+		blend.destination == D3DBLEND_INVDESTALPHA)
+		return Th15BlendDestAlpha;
+	if (blend.enabled == FALSE ||
+		(blend.source == D3DBLEND_ONE && blend.destination == D3DBLEND_ZERO &&
+			blend.operation == D3DBLENDOP_ADD) ||
+		(blend.source == D3DBLEND_INVDESTCOLOR &&
+			blend.destination == D3DBLEND_SRCCOLOR &&
+			blend.operation == D3DBLENDOP_ADD))
+		return Th15BlendCover;
+	if (blend.operation == D3DBLENDOP_ADD &&
+		blend.source == D3DBLEND_SRCALPHA && blend.destination == D3DBLEND_INVSRCALPHA) {
+		return Th15BlendOver;
+	}
+	if (blend.operation == D3DBLENDOP_ADD && blend.destination == D3DBLEND_ONE &&
+		(blend.source == D3DBLEND_SRCALPHA || blend.source == D3DBLEND_ONE)) {
+		return Th15BlendAdd;
+	}
+	return Th15BlendOther;
+}
+
+static void th15_apply_layer_blend(IDirect3DDevice9* device, Th15BlendMode mode,
+	const Th15BlendSnapshot& original) {
+	device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+	device->SetRenderState(D3DRS_COLORWRITEENABLE,
+		D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
+		D3DCOLORWRITEENABLE_BLUE | D3DCOLORWRITEENABLE_ALPHA);
+	device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+	device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, TRUE);
+
+	if (mode == Th15BlendOver) {
+		device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+		device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+		device->SetRenderState(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_DESTBLENDALPHA, D3DBLEND_INVSRCALPHA);
+		device->SetRenderState(D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
+	} else if (mode == Th15BlendAdd) {
+		device->SetRenderState(D3DRS_SRCBLEND, original.source);
+		device->SetRenderState(D3DRS_DESTBLEND, original.destination);
+		device->SetRenderState(D3DRS_SRCBLENDALPHA, D3DBLEND_ZERO);
+		device->SetRenderState(D3DRS_DESTBLENDALPHA, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
+	} else if (mode == Th15BlendCover) {
+		device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ZERO);
+		device->SetRenderState(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_DESTBLENDALPHA, D3DBLEND_ZERO);
+		device->SetRenderState(D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
+	} else {
+		th15_restore_blend(device, original);
+	}
+}
+
+static HRESULT th15_submit_primitive(IDirect3DDevice9* device,
+	const Th15Primitive& primitive, const void* vertices) {
+	if (primitive.vertex_buffer) {
+		return device->DrawPrimitive(primitive.type, primitive.start_vertex,
+			primitive.primitive_count);
+	}
+	return device->DrawPrimitiveUP(primitive.type, primitive.primitive_count,
+		vertices, primitive.stride);
+}
+
+struct Th15AlphaStageSnapshot {
+	DWORD operation;
+	DWORD argument1;
+	DWORD argument2;
+	D3DCOLOR texture_factor;
+};
+
+static HRESULT th15_draw_cover(IDirect3DDevice9* device,
+	const Th15Primitive& primitive, const void* vertices,
+	const Th15BlendSnapshot& blend) {
+	Th15AlphaStageSnapshot stage = {};
+	device->GetTextureStageState(0, D3DTSS_ALPHAOP, &stage.operation);
+	device->GetTextureStageState(0, D3DTSS_ALPHAARG1, &stage.argument1);
+	device->GetTextureStageState(0, D3DTSS_ALPHAARG2, &stage.argument2);
+	device->GetRenderState(D3DRS_TEXTUREFACTOR, &stage.texture_factor);
+
+	th15_apply_layer_blend(device, Th15BlendCover, blend);
+	device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+	device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR);
+	device->SetRenderState(D3DRS_TEXTUREFACTOR, D3DCOLOR_ARGB(255, 255, 255, 255));
+	const HRESULT result = th15_submit_primitive(device, primitive, vertices);
+	if (FAILED(result))
+		th15_frame_failed = true;
+
+	device->SetTextureStageState(0, D3DTSS_ALPHAOP, stage.operation);
+	device->SetTextureStageState(0, D3DTSS_ALPHAARG1, stage.argument1);
+	device->SetTextureStageState(0, D3DTSS_ALPHAARG2, stage.argument2);
+	device->SetRenderState(D3DRS_TEXTUREFACTOR, stage.texture_factor);
+	th15_restore_blend(device, blend);
+	return result;
+}
+
+static void th15_apply_effect_blend(IDirect3DDevice9* device, Th15BlendMode mode,
+	const Th15BlendSnapshot& original) {
+	device->SetRenderState(D3DRS_COLORWRITEENABLE,
+		D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
+		D3DCOLORWRITEENABLE_BLUE | D3DCOLORWRITEENABLE_ALPHA);
+	device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+	device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+	device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, TRUE);
+	if (mode == Th15BlendSubtract) {
+		device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+		device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_SRCBLENDALPHA, D3DBLEND_ZERO);
+		device->SetRenderState(D3DRS_DESTBLENDALPHA, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
+	} else if (mode == Th15BlendDestAlpha) {
+		device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ZERO);
+		device->SetRenderState(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_DESTBLENDALPHA, D3DBLEND_ZERO);
+		device->SetRenderState(D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
+	} else if (mode == Th15BlendMax) {
+		device->SetRenderState(D3DRS_SRCBLEND, original.source);
+		device->SetRenderState(D3DRS_DESTBLEND, original.destination);
+		device->SetRenderState(D3DRS_BLENDOP, original.operation);
+		device->SetRenderState(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_DESTBLENDALPHA, D3DBLEND_ZERO);
+		device->SetRenderState(D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
+	} else {
+		th15_restore_blend(device, original);
+	}
+}
+
+static Th15LayerTargetState th15_active_layer_state;
+
+static void th15_clear_frame_runtime() {
+	for (size_t i = 0; i < th15_dynamic_groups.size(); ++i)
+		th15_release_saved_state(th15_dynamic_groups[i].device_state);
+	if (th15_active_layer_state.target != nullptr) {
+		IDirect3DDevice9* device = d3d9_hooked_device();
+		if (device != nullptr) {
+			device->SetRenderTarget(0, th15_active_layer_state.target);
+			device->SetDepthStencilSurface(th15_active_layer_state.depth);
+			device->SetViewport(&th15_active_layer_state.viewport);
+			device->SetScissorRect(&th15_active_layer_state.scissor);
+			device->SetRenderState(D3DRS_SCISSORTESTENABLE,
+				th15_active_layer_state.scissor_test);
+		}
+		th15_active_layer_state.target->Release();
+	}
+	if (th15_active_layer_state.depth != nullptr)
+		th15_active_layer_state.depth->Release();
+	th15_active_layer_state = {};
+	for (size_t i = 0; i < th15_target_count && i < th15_target_pool.size(); ++i) {
+		if (th15_target_pool[i].target != nullptr)
+			th15_target_pool[i].target->Release();
+		if (th15_target_pool[i].depth != nullptr)
+			th15_target_pool[i].depth->Release();
+		th15_target_pool[i].target = nullptr;
+		th15_target_pool[i].depth = nullptr;
+	}
+	th15_render_ops.clear();
+	th15_dynamic_ops.clear();
+	th15_dynamic_groups.clear();
+	th15_layer_count = 0;
+	th15_replay_batch_count = 0;
+	th15_target_count = 0;
+	th15_state_block_count = 0;
+	th15_active_layer = 0;
+	th15_current_dynamic_group = 0;
+	th15_current_task_dynamic = false;
+	th15_current_draw_group = Th15DrawGroupNone;
+	th15_layer_active = false;
+	th15_dynamic_group_active = false;
+	th15_extra_replaying = false;
+	th15_first_dynamic = false;
+	th15_frame_failed = false;
+	th15_composition_depth = 0;
+	th15_render_cache_ready = false;
+	th15_extra_draw_failed = false;
+	th15_overlay_mask_capture = false;
+	th15_dynamic_vms.clear();
+}
+
+static void th15_release_render_resources() {
+	th15_capture_active = false;
+	th15_extra_replaying = false;
+	th15_clear_frame_runtime();
+	for (size_t i = 0; i < th15_layer_pool.size(); ++i)
+		th15_release_texture(th15_layer_pool[i].texture);
+	for (size_t i = 0; i < th15_target_pool.size(); ++i) {
+		th15_release_texture(th15_target_pool[i].image);
+		if (th15_target_pool[i].target != nullptr)
+			th15_target_pool[i].target->Release();
+		if (th15_target_pool[i].depth != nullptr)
+			th15_target_pool[i].depth->Release();
+	}
+	th15_layer_pool.clear();
+	th15_target_pool.clear();
+	th15_batch_pool.clear();
+	for (size_t i = 0; i < th15_state_block_pool.size(); ++i)
+		th15_state_block_pool[i]->Release();
+	th15_state_block_pool.clear();
+	if (th15_scratch_state_block != nullptr)
+		th15_scratch_state_block->Release();
+	th15_scratch_state_block = nullptr;
+	th15_release_texture(th15_full_frame);
+	th15_cache_width = 0;
+	th15_cache_height = 0;
+}
+
+static void th15_add_render_op(unsigned int type, unsigned int index) {
+	Th15RenderOp op = {};
+	op.type = type;
+	op.index = index;
+	th15_render_ops.push_back(op);
+}
+
+static HRESULT th15_copy_surface(IDirect3DDevice9* device,
+	IDirect3DSurface9* source, IDirect3DSurface9* destination) {
+	if (device == nullptr || source == nullptr || destination == nullptr)
+		return E_FAIL;
+	return device->StretchRect(source, nullptr, destination, nullptr, D3DTEXF_NONE);
+}
+
+static bool th15_composite_texture(IDirect3DDevice9* device,
+	IDirect3DTexture9* texture, UINT width, UINT height, Th15BlendMode mode,
+	const Th15BlendSnapshot* effect_blend) {
+	Th15SavedDeviceState state = {};
+	if (!th15_save_scratch_device_state(device, state))
+		return false;
+
+	D3DVIEWPORT9 viewport = { 0, 0, width, height, 0.0f, 1.0f };
+	RECT scissor = { 0, 0, (LONG)width, (LONG)height };
+	device->SetViewport(&viewport);
+	device->SetScissorRect(&scissor);
+	device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
+	device->SetRenderState(D3DRS_CLIPPING, FALSE);
+	device->SetRenderState(D3DRS_ZENABLE, D3DZB_FALSE);
+	device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+	device->SetRenderState(D3DRS_LIGHTING, FALSE);
+	device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
+	device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+	device->SetRenderState(D3DRS_FOGENABLE, FALSE);
+	device->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
+	device->SetRenderState(D3DRS_COLORWRITEENABLE,
+		D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN |
+		D3DCOLORWRITEENABLE_BLUE | D3DCOLORWRITEENABLE_ALPHA);
+	device->SetTexture(0, nullptr);
+	device->SetPixelShader(nullptr);
+	device->SetVertexShader(nullptr);
+	device->SetVertexDeclaration(nullptr);
+	device->SetFVF(D3DFVF_XYZRHW | D3DFVF_TEX1);
+
+	for (DWORD stage = 1; stage < 8; ++stage) {
+		device->SetTexture(stage, nullptr);
+		device->SetTextureStageState(stage, D3DTSS_COLOROP, D3DTOP_DISABLE);
+		device->SetTextureStageState(stage, D3DTSS_ALPHAOP, D3DTOP_DISABLE);
+	}
+	device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
+	device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_TEXTURE);
+	device->SetTextureStageState(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE);
+	device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
+	device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+	device->SetTextureStageState(0, D3DTSS_ALPHAARG2, D3DTA_DIFFUSE);
+	device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+	device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
+	device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
+	if (effect_blend != nullptr) {
+		device->SetRenderState(D3DRS_COLORWRITEENABLE, effect_blend->color_write);
+		device->SetRenderState(D3DRS_ALPHABLENDENABLE, effect_blend->enabled);
+		device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,
+			effect_blend->separate_alpha);
+		if (mode == Th15BlendSubtract) {
+			device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+			device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, TRUE);
+			device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+			device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+			device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_REVSUBTRACT);
+			device->SetRenderState(D3DRS_SRCBLENDALPHA, D3DBLEND_ZERO);
+			device->SetRenderState(D3DRS_DESTBLENDALPHA, D3DBLEND_ONE);
+			device->SetRenderState(D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
+		} else if (mode == Th15BlendDestAlpha) {
+			device->SetRenderState(D3DRS_SRCBLEND, effect_blend->source);
+			device->SetRenderState(D3DRS_DESTBLEND, effect_blend->destination);
+			device->SetRenderState(D3DRS_BLENDOP, effect_blend->operation);
+			device->SetRenderState(D3DRS_SRCBLENDALPHA,
+				effect_blend->source_alpha);
+			device->SetRenderState(D3DRS_DESTBLENDALPHA,
+				effect_blend->destination_alpha);
+			device->SetRenderState(D3DRS_BLENDOPALPHA,
+				effect_blend->operation_alpha);
+			device->SetRenderState(D3DRS_ALPHATESTENABLE, TRUE);
+			device->SetRenderState(D3DRS_ALPHAFUNC, D3DCMP_GREATER);
+			device->SetRenderState(D3DRS_ALPHAREF, 0);
+		} else if (mode == Th15BlendMax) {
+			device->SetRenderState(D3DRS_SRCBLEND, effect_blend->source);
+			device->SetRenderState(D3DRS_DESTBLEND, effect_blend->destination);
+			device->SetRenderState(D3DRS_BLENDOP, effect_blend->operation);
+			device->SetRenderState(D3DRS_SRCBLENDALPHA,
+				effect_blend->source_alpha);
+			device->SetRenderState(D3DRS_DESTBLENDALPHA,
+				effect_blend->destination_alpha);
+			device->SetRenderState(D3DRS_BLENDOPALPHA,
+				effect_blend->operation_alpha);
+		} else {
+			device->SetRenderState(D3DRS_SRCBLEND, effect_blend->source);
+			device->SetRenderState(D3DRS_DESTBLEND, effect_blend->destination);
+			device->SetRenderState(D3DRS_BLENDOP, effect_blend->operation);
+			device->SetRenderState(D3DRS_SRCBLENDALPHA,
+				effect_blend->source_alpha);
+			device->SetRenderState(D3DRS_DESTBLENDALPHA,
+				effect_blend->destination_alpha);
+			device->SetRenderState(D3DRS_BLENDOPALPHA,
+				effect_blend->operation_alpha);
+		}
+	} else {
+		device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, TRUE);
+		device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+		device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+		device->SetRenderState(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_DESTBLENDALPHA, D3DBLEND_INVSRCALPHA);
+		device->SetRenderState(D3DRS_BLENDOPALPHA, D3DBLENDOP_ADD);
+		device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_ONE);
+		device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+	}
+
+	device->SetTexture(0, texture);
+	const float width_f = (float)width;
+	const float height_f = (float)height;
+	const Th15CopyVertex vertices[4] = {
+		{ -0.5f, -0.5f, 0.5f, 1.0f, 0.0f, 0.0f },
+		{ width_f - 0.5f, -0.5f, 0.5f, 1.0f, 1.0f, 0.0f },
+		{ -0.5f, height_f - 0.5f, 0.5f, 1.0f, 0.0f, 1.0f },
+		{ width_f - 0.5f, height_f - 0.5f, 0.5f, 1.0f, 1.0f, 1.0f },
+	};
+	const HRESULT result = device->DrawPrimitiveUP(
+		D3DPT_TRIANGLESTRIP, 2, vertices, sizeof(Th15CopyVertex));
+	const bool restored = th15_apply_device_state(device, state);
+	th15_release_saved_state(state);
+	return SUCCEEDED(result) && restored;
+}
+
+static bool th15_begin_static_layer(IDirect3DDevice9* device, Th15BlendMode mode,
+	const Th15BlendSnapshot* effect_blend) {
+	IDirect3DSurface9* target = nullptr;
+	if (FAILED(device->GetRenderTarget(0, &target)) || target == nullptr)
+		return false;
+	D3DSURFACE_DESC desc = {};
+	const HRESULT desc_result = target->GetDesc(&desc);
+	target->Release();
+	if (FAILED(desc_result))
+		return false;
+
+	if (th15_layer_count >= th15_layer_pool.size())
+		th15_layer_pool.push_back({});
+	Th15LayerState& layer = th15_layer_pool[th15_layer_count];
+	if (!th15_ensure_texture(device, desc.Width, desc.Height, D3DFMT_A8R8G8B8,
+		layer.texture)) {
+		return false;
+	}
+	if (th15_active_layer_state.target != nullptr)
+		th15_active_layer_state.target->Release();
+	if (th15_active_layer_state.depth != nullptr)
+		th15_active_layer_state.depth->Release();
+	th15_active_layer_state = {};
+	if (FAILED(device->GetRenderTarget(0, &th15_active_layer_state.target)) ||
+		th15_active_layer_state.target == nullptr) {
+		th15_frame_failed = true;
+		return false;
+	}
+	const HRESULT depth_result = device->GetDepthStencilSurface(
+		&th15_active_layer_state.depth);
+	if (depth_result == D3DERR_NOTFOUND)
+		th15_active_layer_state.depth = nullptr;
+	bool saved = SUCCEEDED(depth_result) || depth_result == D3DERR_NOTFOUND;
+	saved = SUCCEEDED(device->GetViewport(
+		&th15_active_layer_state.viewport)) && saved;
+	saved = SUCCEEDED(device->GetScissorRect(
+		&th15_active_layer_state.scissor)) && saved;
+	saved = SUCCEEDED(device->GetRenderState(D3DRS_SCISSORTESTENABLE,
+		&th15_active_layer_state.scissor_test)) && saved;
+	if (!saved) {
+		th15_active_layer_state.target->Release();
+		if (th15_active_layer_state.depth != nullptr)
+			th15_active_layer_state.depth->Release();
+		th15_active_layer_state = {};
+		th15_frame_failed = true;
+		return false;
+	}
+
+	RECT scissor = { 0, 0, (LONG)desc.Width, (LONG)desc.Height };
+	D3DVIEWPORT9 viewport = { 0, 0, desc.Width, desc.Height, 0.0f, 1.0f };
+	if (FAILED(device->SetRenderTarget(0, layer.texture.surface)) ||
+		FAILED(device->SetDepthStencilSurface(th15_active_layer_state.depth))) {
+		device->SetRenderTarget(0, th15_active_layer_state.target);
+		device->SetDepthStencilSurface(th15_active_layer_state.depth);
+		device->SetViewport(&th15_active_layer_state.viewport);
+		device->SetScissorRect(&th15_active_layer_state.scissor);
+		device->SetRenderState(D3DRS_SCISSORTESTENABLE,
+			th15_active_layer_state.scissor_test);
+		th15_active_layer_state.target->Release();
+		if (th15_active_layer_state.depth != nullptr)
+			th15_active_layer_state.depth->Release();
+		th15_active_layer_state = {};
+		th15_frame_failed = true;
+		return false;
+	}
+	bool cleared = SUCCEEDED(device->SetViewport(&viewport)) &&
+		SUCCEEDED(device->SetScissorRect(&scissor)) &&
+		SUCCEEDED(device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE)) &&
+		SUCCEEDED(device->Clear(0, nullptr, D3DCLEAR_TARGET,
+			D3DCOLOR_ARGB(0, 0, 0, 0), 1.0f, 0));
+	cleared = SUCCEEDED(device->SetViewport(
+		&th15_active_layer_state.viewport)) && cleared;
+	cleared = SUCCEEDED(device->SetScissorRect(
+		&th15_active_layer_state.scissor)) && cleared;
+	cleared = SUCCEEDED(device->SetRenderState(D3DRS_SCISSORTESTENABLE,
+		th15_active_layer_state.scissor_test)) && cleared;
+	if (!cleared) {
+		device->SetRenderTarget(0, th15_active_layer_state.target);
+		device->SetDepthStencilSurface(th15_active_layer_state.depth);
+		device->SetViewport(&th15_active_layer_state.viewport);
+		device->SetScissorRect(&th15_active_layer_state.scissor);
+		device->SetRenderState(D3DRS_SCISSORTESTENABLE,
+			th15_active_layer_state.scissor_test);
+		th15_active_layer_state.target->Release();
+		if (th15_active_layer_state.depth != nullptr)
+			th15_active_layer_state.depth->Release();
+		th15_active_layer_state = {};
+		th15_frame_failed = true;
+		return false;
+	}
+	layer.blend = mode;
+	layer.effect = effect_blend != nullptr;
+	if (effect_blend != nullptr)
+		layer.effect_blend = *effect_blend;
+	th15_active_layer = (unsigned int)th15_layer_count++;
+	th15_layer_active = true;
+	return true;
+}
+
+static void th15_finish_static_layer(IDirect3DDevice9* device) {
+	if (!th15_layer_active)
+		return;
+	Th15LayerState& layer = th15_layer_pool[th15_active_layer];
+
+	D3DVIEWPORT9 end_viewport = {};
+	RECT end_scissor = {};
+	DWORD end_scissor_test = FALSE;
+	IDirect3DSurface9* end_depth = nullptr;
+	device->GetViewport(&end_viewport);
+	device->GetScissorRect(&end_scissor);
+	device->GetRenderState(D3DRS_SCISSORTESTENABLE, &end_scissor_test);
+	const HRESULT depth_result = device->GetDepthStencilSurface(&end_depth);
+	if (depth_result == D3DERR_NOTFOUND)
+		end_depth = nullptr;
+	bool restored = SUCCEEDED(depth_result) || depth_result == D3DERR_NOTFOUND;
+	restored = SUCCEEDED(device->SetRenderTarget(
+		0, th15_active_layer_state.target)) && restored;
+	restored = SUCCEEDED(device->SetDepthStencilSurface(end_depth)) && restored;
+	restored = SUCCEEDED(device->SetViewport(&end_viewport)) && restored;
+	restored = SUCCEEDED(device->SetScissorRect(&end_scissor)) && restored;
+	restored = SUCCEEDED(device->SetRenderState(
+		D3DRS_SCISSORTESTENABLE, end_scissor_test)) && restored;
+	if (!restored) {
+		th15_frame_failed = true;
+	}
+	if (end_depth != nullptr)
+		end_depth->Release();
+	th15_active_layer_state.target->Release();
+	if (th15_active_layer_state.depth != nullptr)
+		th15_active_layer_state.depth->Release();
+	th15_active_layer_state = {};
+	if (!th15_composite_texture(device, layer.texture.texture, layer.texture.width,
+		layer.texture.height, (Th15BlendMode)layer.blend,
+		layer.effect ? &layer.effect_blend : nullptr)) {
+		th15_frame_failed = true;
+	}
+	th15_add_render_op(layer.effect ? Th15OpEffectLayer : Th15OpStaticLayer,
+		th15_active_layer);
+	th15_layer_active = false;
+}
+
+static UINT th15_vertex_count(D3DPRIMITIVETYPE type, UINT primitives) {
+	switch (type) {
+	case D3DPT_POINTLIST:
+		return primitives;
+	case D3DPT_LINELIST:
+		return primitives * 2;
+	case D3DPT_LINESTRIP:
+		return primitives == 0 ? 0 : primitives + 1;
+	case D3DPT_TRIANGLELIST:
+		return primitives * 3;
+	case D3DPT_TRIANGLESTRIP:
+	case D3DPT_TRIANGLEFAN:
+		return primitives == 0 ? 0 : primitives + 2;
+	default:
+		return 0;
+	}
+}
+
+static void th15_record_replay_batch(IDirect3DDevice9* device,
+	const Th15Primitive& primitive, const void* vertices) {
+	if (!primitive.vertex_buffer && vertices == nullptr)
+		return;
+	if (th15_replay_batch_count >= th15_batch_pool.size())
+		th15_batch_pool.push_back({});
+	Th15ReplayBatch& batch = th15_batch_pool[th15_replay_batch_count];
+	batch.state = th15_acquire_state_block(device);
+	if (batch.state == nullptr || FAILED(batch.state->Capture())) {
+		th15_frame_failed = true;
+		return;
+	}
+	if (!primitive.vertex_buffer) {
+		const UINT vertex_count = th15_vertex_count(
+			primitive.type, primitive.primitive_count);
+		const size_t byte_count = (size_t)vertex_count * primitive.stride;
+		if (byte_count == 0) {
+			th15_frame_failed = true;
+			return;
+		}
+		batch.vertices.resize(byte_count);
+		memcpy(batch.vertices.data(), vertices, byte_count);
+	}
+	batch.primitive = primitive;
+	device->GetViewport(&batch.viewport);
+	device->GetScissorRect(&batch.scissor);
+	device->GetRenderState(D3DRS_SCISSORTESTENABLE, &batch.scissor_test);
+	device->GetTransform(D3DTS_WORLD, &batch.world);
+	device->GetTransform(D3DTS_VIEW, &batch.view);
+	device->GetTransform(D3DTS_PROJECTION, &batch.projection);
+	th15_add_render_op(Th15OpCompositionBatch,
+		(unsigned int)th15_replay_batch_count);
+	++th15_replay_batch_count;
+}
+
+static bool th15_draw_replay_batch(IDirect3DDevice9* device, unsigned int index) {
+	if (index >= th15_replay_batch_count)
+		return false;
+	Th15ReplayBatch& batch = th15_batch_pool[index];
+	if (batch.state == nullptr || FAILED(batch.state->Apply()))
+		return false;
+	device->SetViewport(&batch.viewport);
+	device->SetScissorRect(&batch.scissor);
+	device->SetRenderState(D3DRS_SCISSORTESTENABLE, batch.scissor_test);
+	device->SetTransform(D3DTS_WORLD, &batch.world);
+	device->SetTransform(D3DTS_VIEW, &batch.view);
+	device->SetTransform(D3DTS_PROJECTION, &batch.projection);
+	const void* vertices =
+		batch.primitive.vertex_buffer ? nullptr : batch.vertices.data();
+	return SUCCEEDED(th15_submit_primitive(device, batch.primitive, vertices));
+}
+
+static bool th15_dynamic_vm(void* vm) {
+	return std::binary_search(th15_dynamic_vms.begin(), th15_dynamic_vms.end(), vm,
+		[](void* left, void* right) { return (size_t)left < (size_t)right; });
+}
+
+static void th15_flush_sprite_queue() {
+	void* manager = *(void**)th15_sprite_manager;
+	if (manager != nullptr)
+		th15_draw_sprite_queue(manager);
+}
+
+static bool th15_capture_target_base() {
+	IDirect3DDevice9* device = d3d9_hooked_device();
+	IDirect3DSurface9* target = nullptr;
+	if (device == nullptr || FAILED(device->GetRenderTarget(0, &target)) ||
+		target == nullptr) {
+		return false;
+	}
+	D3DSURFACE_DESC desc = {};
+	if (th15_target_count >= th15_target_pool.size())
+		th15_target_pool.push_back({});
+	Th15TargetBase& base = th15_target_pool[th15_target_count];
+	if (FAILED(target->GetDesc(&desc)) ||
+		!th15_ensure_texture(device, desc.Width, desc.Height, desc.Format,
+		base.image) ||
+		FAILED(th15_copy_surface(device, target, base.image.surface))) {
+		target->Release();
+		return false;
+	}
+	if (base.target != nullptr)
+		base.target->Release();
+	if (base.depth != nullptr)
+		base.depth->Release();
+	base.target = target;
+	device->GetDepthStencilSurface(&base.depth);
+	device->GetViewport(&base.viewport);
+	device->GetScissorRect(&base.scissor);
+	device->GetRenderState(D3DRS_SCISSORTESTENABLE, &base.scissor_test);
+	th15_add_render_op(Th15OpTargetBase, (unsigned int)th15_target_count++);
+	return true;
+}
+
+static void th15_finish_dynamic_group() {
+	if (!th15_dynamic_group_active)
+		return;
+	th15_add_render_op(Th15OpGroupEnd, th15_current_dynamic_group);
+	th15_dynamic_group_active = false;
+	++th15_current_dynamic_group;
+}
+
+static void th15_close_dynamic_group() {
+	if (th15_current_draw_group != Th15DrawGroupDynamic)
+		return;
+	th15_flush_sprite_queue();
+	th15_finish_dynamic_group();
+	th15_current_draw_group = th15_first_dynamic
+		? Th15DrawGroupStatic
+		: Th15DrawGroupNone;
+}
+
+static bool th15_begin_dynamic_group() {
+	if (th15_dynamic_group_active)
+		return true;
+	if (th15_dynamic_groups.size() == th15_current_dynamic_group)
+		th15_dynamic_groups.push_back({});
+	Th15DynamicGroup& group = th15_dynamic_groups[th15_current_dynamic_group];
+	if (!th15_save_device_state(d3d9_hooked_device(), group.device_state)) {
+		th15_frame_failed = true;
+		return false;
+	}
+	th15_save_anm_state(group.anm_state);
+	th15_save_shake(group.shake);
+	th15_add_render_op(Th15OpGroupBegin, th15_current_dynamic_group);
+	th15_dynamic_group_active = true;
+	return true;
+}
+
+static void th15_transition_to_static() {
+	if (!th15_capture_active || th15_extra_replaying)
+		return;
+	if (th15_current_draw_group == Th15DrawGroupDynamic)
+		th15_close_dynamic_group();
+	if (th15_first_dynamic)
+		th15_current_draw_group = Th15DrawGroupStatic;
+}
+
+static bool th15_prepare_dynamic_draw() {
+	if (!th15_capture_active || th15_extra_replaying || th15_composition_depth != 0)
+		return false;
+	if (th15_current_draw_group == Th15DrawGroupStatic) {
+		th15_flush_sprite_queue();
+		th15_finish_static_layer(d3d9_hooked_device());
+		th15_current_draw_group = Th15DrawGroupNone;
+	} else if (th15_current_draw_group == Th15DrawGroupNone) {
+		th15_flush_sprite_queue();
+	}
+	if (!th15_first_dynamic) {
+		if (!th15_capture_target_base()) {
+			th15_frame_failed = true;
+			return false;
+		}
+		th15_first_dynamic = true;
+	}
+	if (!th15_begin_dynamic_group())
+		return false;
+	th15_current_draw_group = Th15DrawGroupDynamic;
+	return true;
+}
+
+static void th15_add_dynamic_op(unsigned int kind, void* first, void* second) {
+	if (!th15_prepare_dynamic_draw())
+		return;
+	Th15DynamicOp op = {};
+	op.kind = kind;
+	op.first = first;
+	op.second = second;
+	th15_render_ops.push_back({ Th15OpDynamic,
+		(unsigned int)th15_dynamic_ops.size() });
+	th15_dynamic_ops.push_back(op);
+}
+
+static void th15_begin_recorded_dynamic_task(void* callback, void* object) {
+	if (!Config::InterpolatePlayerBody)
+		return;
+	th15_add_dynamic_op(Th15DynamicTask, callback, object);
+	th15_current_task_dynamic = th15_dynamic_group_active;
+}
+
+static int th15_call_player_callback(void* callback, void* player) {
+	char* object = (char*)player;
+	float position[3];
+	memcpy(position, object + 0x5FC, sizeof(position));
+	const DWORD flag = *(DWORD*)(object + 0x2C);
+	const int result = ((int(__thiscall*)(void*))callback)(player);
+	memcpy(object + 0x5FC, position, sizeof(position));
+	*(DWORD*)(object + 0x2C) = flag;
+	return result;
+}
+
+static bool th15_render_target_switch(unsigned int priority) {
+	return priority == 14 || priority == 24 || priority == 41 || priority == 54;
+}
+
+static bool th15_render_composition(unsigned int priority) {
+	return priority == 15 || priority == 25 || priority == 42 || priority == 55;
+}
+
+static void th15_finish_current_content() {
+	th15_close_dynamic_group();
+	th15_flush_sprite_queue();
+	if (th15_layer_active)
+		th15_finish_static_layer(d3d9_hooked_device());
+	th15_current_draw_group = Th15DrawGroupNone;
+}
+
+static void th15_finish_default_frame();
+
+static int __fastcall th15_task_call_dispatch(void* task_address) {
+	char* task = (char*)task_address;
+	const unsigned int priority = *(unsigned int*)task;
+	void* callback = *(void**)(task + 8);
+	void* object = *(void**)(task + 0x24);
+	if (callback == nullptr)
+		return 0;
+
+	if (!th15_capture_active || th15_extra_replaying)
+		return ((int(__thiscall*)(void*))callback)(object);
+
+	if (priority == 82) {
+		th15_finish_current_content();
+		const int result = ((int(__thiscall*)(void*))callback)(object);
+		th15_finish_default_frame();
+		return result;
+	}
+
+	if (th15_render_target_switch(priority)) {
+		th15_finish_current_content();
+		const int result = ((int(__thiscall*)(void*))callback)(object);
+		if (th15_first_dynamic) {
+			if (!th15_capture_target_base())
+				th15_frame_failed = true;
+			th15_current_draw_group = Th15DrawGroupStatic;
+		}
+		return result;
+	}
+
+	if (th15_render_composition(priority)) {
+		th15_finish_current_content();
+		const int result = ((int(__thiscall*)(void*))callback)(object);
+		if (th15_first_dynamic)
+			th15_current_draw_group = Th15DrawGroupStatic;
+		return result;
+	}
+
+	if (priority == 28 && callback == (void*)0x004559D0) {
+		th15_begin_recorded_dynamic_task(callback, object);
+		const int result = ((int(__thiscall*)(void*))callback)(object);
+		th15_current_task_dynamic = false;
+		th15_transition_to_static();
+		return result;
+	}
+
+	th15_transition_to_static();
+	return ((int(__thiscall*)(void*))callback)(object);
+}
+
+static __declspec(naked) void th15_task_call_hook() {
+	__asm {
+		mov edx, ecx
+		mov ecx, edi
+		jmp th15_task_call_dispatch
+	}
+}
+
+static void th15_mark_anm_vm(void* manager, void* vm) {
+	if (!th15_capture_active || th15_extra_replaying || th15_current_task_dynamic ||
+		th15_composition_depth != 0)
+		return;
+	if (th15_dynamic_vm(vm))
+		th15_add_dynamic_op(Th15DynamicAnmVm, manager, vm);
+	else
+		th15_transition_to_static();
+}
+
+static int __fastcall th15_anm_vm_bridge(void* manager, void*, void* vm) {
+	th15_mark_anm_vm(manager, vm);
+	if (th15_capture_active && th15_first_dynamic && !th15_extra_replaying &&
+		!th15_overlay_mask_capture && th15_composition_depth == 0 &&
+		th15_current_draw_group == Th15DrawGroupStatic &&
+		*(DWORD*)((char*)vm + 0x5D4) == 1) {
+		void* block = *(void**)((char*)vm + 0x5C4);
+		const DWORD mode = block != nullptr
+			? *(DWORD*)((char*)block + 0x1E28)
+			: 0xFFFFFFFFu;
+		if (mode == 2 || (mode == 0 && *(DWORD*)0x004E78CC == 21)) {
+			IDirect3DDevice9* device = d3d9_hooked_device();
+			th15_flush_sprite_queue();
+			th15_finish_static_layer(device);
+			const bool started =
+				th15_begin_static_layer(device, Th15BlendOver, nullptr);
+			if (!started)
+				th15_frame_failed = true;
+			th15_overlay_mask_capture = true;
+			const int result =
+				((int(__thiscall*)(void*, void*))0x004817D0)(manager, vm);
+			th15_flush_sprite_queue();
+			th15_overlay_mask_capture = false;
+			if (started)
+				th15_finish_static_layer(device);
+			th15_current_draw_group = Th15DrawGroupStatic;
+			return result;
+		}
+	}
+	return ((int(__thiscall*)(void*, void*))0x004817D0)(manager, vm);
+}
+
+static void th15_mark_enemy_vm(void* manager, void* vm, size_t bullet_offset) {
+	if (!th15_capture_active || th15_extra_replaying || th15_current_task_dynamic ||
+		th15_composition_depth != 0 ||
+		!Config::InterpolateBulletsAndLasers || th15_bullets_held()) {
+		if (th15_capture_active && !th15_extra_replaying &&
+			!th15_current_task_dynamic && th15_composition_depth == 0)
+			th15_transition_to_static();
+		return;
+	}
+	char* bullet = (char*)vm - bullet_offset;
+	const float factor = th15_bullet_step_factor(
+		*(unsigned short*)(bullet + th15_bullet_state),
+		*(unsigned int*)(bullet + th15_bullet_flags));
+	if (factor == 0.0f) {
+		th15_transition_to_static();
+		return;
+	}
+	th15_add_dynamic_op(bullet_offset == 0x630
+		? Th15DynamicEnemyVm630
+		: Th15DynamicEnemyVm28, manager, vm);
+}
+
+static int __fastcall th15_enemy_vm_630_bridge(void* manager, void*, void* vm) {
+	th15_mark_enemy_vm(manager, vm, 0x630);
+	return ((int(__thiscall*)(void*, void*))0x004817D0)(manager, vm);
+}
+
+static int __fastcall th15_enemy_vm_28_bridge(void* manager, void*, void* vm) {
+	th15_mark_enemy_vm(manager, vm, 0x28);
+	return ((int(__thiscall*)(void*, void*))0x004817D0)(manager, vm);
+}
+
+static void th15_mark_laser(void* laser) {
+	if (!th15_capture_active || th15_extra_replaying || th15_current_task_dynamic ||
+		th15_composition_depth != 0)
+		return;
+	if (Config::InterpolateBulletsAndLasers && th15_laser_layout(laser) != nullptr)
+		th15_add_dynamic_op(Th15DynamicLaser, laser, nullptr);
+	else
+		th15_transition_to_static();
+}
+
+static int __fastcall th15_laser_draw_bridge(void* laser) {
+	if (!th15_extra_replaying) {
+		th15_mark_laser(laser);
+		return ((int(__thiscall*)(void*))(*(void***)laser)[5])(laser);
+	}
+
+	const void* vtable = *(void**)laser;
+	const size_t offsets_line[] = { 2348, 3892, 5436 };
+	const size_t offsets_infinite[] = { 2384, 3928 };
+	const size_t* offsets = nullptr;
+	size_t count = 0;
+	if (vtable == (const void*)0x004CC964) {
+		offsets = offsets_line;
+		count = _countof(offsets_line);
+	} else if (vtable == (const void*)0x004CC8F8) {
+		offsets = offsets_infinite;
+		count = _countof(offsets_infinite);
+	}
+
+	float positions[5][3] = {};
+	for (size_t i = 0; i < count; ++i) {
+		memcpy(positions[i], (char*)laser + offsets[i] + 0x38, sizeof(positions[i]));
+	}
+	DWORD first_flag = 0;
+	float first_angle = 0.0f;
+	if (count != 0) {
+		first_flag = *(DWORD*)((char*)laser + offsets[0] + 0x18);
+		first_angle = *(float*)((char*)laser + offsets[0] + 0x4C);
+	}
+
+	const int result =
+		((int(__thiscall*)(void*))(*(void***)laser)[5])(laser);
+
+	for (size_t i = 0; i < count; ++i) {
+		memcpy((char*)laser + offsets[i] + 0x38, positions[i], sizeof(positions[i]));
+	}
+	if (count != 0) {
+		*(DWORD*)((char*)laser + offsets[0] + 0x18) = first_flag;
+		*(float*)((char*)laser + offsets[0] + 0x4C) = first_angle;
+	}
+	return result;
+}
+
+static __declspec(naked) void th15_laser_draw_hook() {
+	__asm {
+		push esi
+		mov esi, ecx
+		call th15_laser_draw_bridge
+		mov ecx, esi
+		pop esi
+		push 004419B4h
+		ret
+	}
+}
+
+static int __fastcall th15_composition_vm_bridge(void* manager, void*, void* vm) {
+	const bool capture = th15_capture_active && !th15_extra_replaying;
+	if (capture) {
+		th15_finish_current_content();
+		th15_flush_sprite_queue();
+		++th15_composition_depth;
+	}
+	const int result = ((int(__thiscall*)(void*, void*))0x004817D0)(manager, vm);
+	if (capture) {
+		th15_flush_sprite_queue();
+		--th15_composition_depth;
+		if (th15_first_dynamic)
+			th15_current_draw_group = Th15DrawGroupStatic;
+	}
+	return result;
+}
+
+static HRESULT th15_handle_primitive(IDirect3DDevice9* device,
+	const Th15Primitive& primitive, const void* vertices) {
+	if (th15_extra_replaying) {
+		const HRESULT result = th15_submit_primitive(device, primitive, vertices);
+		if (FAILED(result))
+			th15_extra_draw_failed = true;
+		return result;
+	}
+	if (!th15_capture_active)
+		return th15_submit_primitive(device, primitive, vertices);
+
+	if (th15_overlay_mask_capture ||
+		(th15_composition_depth == 0 &&
+			th15_current_draw_group == Th15DrawGroupDynamic)) {
+		const HRESULT result = th15_submit_primitive(device, primitive, vertices);
+		if (FAILED(result))
+			th15_frame_failed = true;
+		return result;
+	}
+
+	if (th15_composition_depth != 0) {
+		if (th15_first_dynamic)
+			th15_record_replay_batch(device, primitive, vertices);
+		const HRESULT result = th15_submit_primitive(device, primitive, vertices);
+		if (FAILED(result))
+			th15_frame_failed = true;
+		return result;
+	}
+
+	if (th15_current_draw_group != Th15DrawGroupStatic || !th15_first_dynamic)
+		return th15_submit_primitive(device, primitive, vertices);
+
+	Th15BlendSnapshot blend = {};
+	th15_save_blend(device, blend);
+	const Th15BlendMode mode = th15_classify_blend(blend);
+	const bool independent = mode == Th15BlendSubtract ||
+		mode == Th15BlendDestAlpha || mode == Th15BlendMax ||
+		mode == Th15BlendOther;
+	if (independent) {
+		if (th15_layer_active &&
+			(!th15_layer_pool[th15_active_layer].effect ||
+				th15_layer_pool[th15_active_layer].blend != (unsigned int)mode ||
+				memcmp(&th15_layer_pool[th15_active_layer].effect_blend, &blend,
+					sizeof(blend)) != 0)) {
+			th15_finish_static_layer(device);
+		}
+		if (!th15_layer_active && !th15_begin_static_layer(device, mode, &blend)) {
+			th15_frame_failed = true;
+			return th15_submit_primitive(device, primitive, vertices);
+		}
+		th15_apply_effect_blend(device, mode, blend);
+		const HRESULT result = th15_submit_primitive(device, primitive, vertices);
+		if (FAILED(result))
+			th15_frame_failed = true;
+		th15_restore_blend(device, blend);
+		return result;
+	}
+
+	if (th15_layer_active && th15_layer_pool[th15_active_layer].effect)
+		th15_finish_static_layer(device);
+	if (!th15_layer_active && !th15_begin_static_layer(device, mode, nullptr)) {
+		th15_frame_failed = true;
+		return th15_submit_primitive(device, primitive, vertices);
+	}
+
+	if (mode == Th15BlendCover)
+		return th15_draw_cover(device, primitive, vertices, blend);
+	th15_apply_layer_blend(device, mode, blend);
+	const HRESULT result = th15_submit_primitive(device, primitive, vertices);
+	if (FAILED(result))
+		th15_frame_failed = true;
+	th15_restore_blend(device, blend);
+	return result;
+}
+
+static HRESULT __stdcall th15_draw_primitive_up_hook(IDirect3DDevice9* device,
+	D3DPRIMITIVETYPE type, UINT primitives, const void* vertices, UINT stride) {
+	const Th15Primitive primitive = { type, primitives, 0, stride, false };
+	return th15_handle_primitive(device, primitive, vertices);
+}
+
+static HRESULT __stdcall th15_draw_primitive_hook(IDirect3DDevice9* device,
+	D3DPRIMITIVETYPE type, UINT start_vertex, UINT primitive_count) {
+	const Th15Primitive primitive = { type, primitive_count, start_vertex, 0, true };
+	return th15_handle_primitive(device, primitive, nullptr);
+}
+
+static bool th15_cache_should_run() {
+	return Limiter::PresentRate() > Limiter::game_fps && Limiter::InterpolationAllowed();
+}
+
+static void th15_begin_capture_frame() {
+	IDirect3DDevice9* device = d3d9_hooked_device();
+	IDirect3DSurface9* back_buffer = nullptr;
+	D3DSURFACE_DESC desc = {};
+	if (device != nullptr &&
+		SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back_buffer)) &&
+		back_buffer != nullptr) {
+		back_buffer->GetDesc(&desc);
+		back_buffer->Release();
+	}
+
+	if (desc.Width != 0 && desc.Height != 0 &&
+		(desc.Width != th15_cache_width || desc.Height != th15_cache_height)) {
+		th15_release_render_resources();
+		th15_cache_width = desc.Width;
+		th15_cache_height = desc.Height;
+	} else {
+		th15_clear_frame_runtime();
+	}
+
+	th15_capture_active = device != nullptr && th15_hooks_ready && th15_cache_should_run();
+}
+
+static bool th15_capture_full_frame() {
+	IDirect3DDevice9* device = d3d9_hooked_device();
+	IDirect3DSurface9* target = nullptr;
+	if (device == nullptr || FAILED(device->GetRenderTarget(0, &target)) ||
+		target == nullptr) {
+		return false;
+	}
+	D3DSURFACE_DESC desc = {};
+	const bool result = SUCCEEDED(target->GetDesc(&desc)) &&
+		th15_ensure_texture(device, desc.Width, desc.Height, desc.Format,
+			th15_full_frame) &&
+		SUCCEEDED(th15_copy_surface(device, target, th15_full_frame.surface));
+	target->Release();
+	return result;
+}
+
+static void th15_finish_default_frame() {
+	if (!th15_capture_active)
+		return;
+	th15_finish_current_content();
+	bool ready = !th15_frame_failed && th15_composition_depth == 0;
+	if (!th15_first_dynamic)
+		ready = ready && th15_capture_full_frame();
+	else
+		ready = ready && th15_target_count != 0 && !th15_render_ops.empty();
+	th15_render_cache_ready = ready;
+	th15_capture_active = false;
+}
+
+static void th15_replay_dynamic_op(const Th15DynamicOp& op) {
+	switch (op.kind) {
+	case Th15DynamicTask:
+		th15_call_player_callback(op.first, op.second);
+		break;
+	case Th15DynamicAnmVm:
+		((int(__thiscall*)(void*, void*))0x004817D0)(op.first, op.second);
+		break;
+	case Th15DynamicEnemyVm630:
+	case Th15DynamicEnemyVm28: {
+		char* vm = (char*)op.second;
+		const size_t offset = op.kind == Th15DynamicEnemyVm630 ? 0x630 : 0x28;
+		char* bullet = vm - offset;
+		float saved[3];
+		const float* position = (const float*)(bullet + th15_bullet_position);
+		float* vm_position = (float*)(vm + (op.kind == Th15DynamicEnemyVm630
+			? 0x38
+			: th15_object_position));
+		for (int axis = 0; axis < 3; ++axis) {
+			saved[axis] = vm_position[axis];
+			vm_position[axis] = position[axis];
+		}
+		((int(__thiscall*)(void*, void*))0x004817D0)(op.first, op.second);
+		for (int axis = 0; axis < 3; ++axis)
+			vm_position[axis] = saved[axis];
+		break;
+	}
+	case Th15DynamicLaser:
+		th15_laser_draw_bridge(op.first);
+		break;
+	}
+}
+
+static bool th15_replay_ordered(IDirect3DDevice9* device) {
+	for (size_t i = 0; i < th15_render_ops.size(); ++i) {
+		const Th15RenderOp& op = th15_render_ops[i];
+		if (op.type == Th15OpTargetBase) {
+			if (op.index >= th15_target_count)
+				return false;
+			Th15TargetBase& base = th15_target_pool[op.index];
+			if (base.target == nullptr ||
+				FAILED(device->SetRenderTarget(0, base.target)) ||
+				FAILED(device->SetDepthStencilSurface(base.depth))) {
+				return false;
+			}
+			device->SetViewport(&base.viewport);
+			device->SetScissorRect(&base.scissor);
+			device->SetRenderState(D3DRS_SCISSORTESTENABLE, base.scissor_test);
+			if (FAILED(th15_copy_surface(device, base.image.surface, base.target)))
+				return false;
+		} else if (op.type == Th15OpGroupBegin) {
+			if (op.index >= th15_dynamic_groups.size())
+				return false;
+			Th15DynamicGroup& group = th15_dynamic_groups[op.index];
+			if (!th15_apply_device_state(device, group.device_state))
+				return false;
+			th15_restore_anm_state(group.anm_state);
+			th15_restore_shake(group.shake);
+		} else if (op.type == Th15OpDynamic) {
+			if (op.index >= th15_dynamic_ops.size())
+				return false;
+			th15_replay_dynamic_op(th15_dynamic_ops[op.index]);
+		} else if (op.type == Th15OpGroupEnd) {
+			th15_flush_sprite_queue();
+		} else if (op.type == Th15OpStaticLayer || op.type == Th15OpEffectLayer) {
+			if (op.index >= th15_layer_count)
+				return false;
+			Th15LayerState& layer = th15_layer_pool[op.index];
+			if (!th15_composite_texture(device, layer.texture.texture,
+				layer.texture.width, layer.texture.height,
+				(Th15BlendMode)layer.blend,
+				op.type == Th15OpEffectLayer ? &layer.effect_blend : nullptr)) {
+				return false;
+			}
+		} else if (op.type == Th15OpCompositionBatch) {
+			if (!th15_draw_replay_batch(device, op.index))
+				return false;
+		}
+	}
+	return true;
 }
 
 static void th15_render_hook() {
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device != nullptr) {
-		device->GetViewport(&th15_scene_viewport);
-		th15_scene_transforms = SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th15_scene_view)) &&
-			SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th15_scene_projection));
-	}
-
+	th15_begin_capture_frame();
+	th15_player_measure();
 	// The tool's frame is built by now (it runs from the scene update's return, before this) but
 	// not drawn yet (that happens on the return of the render below): the point to watch it from
 	ToolState::WatchFrameReady(th15_tool_frame_address, th15_tool_draw_address);
-
-	// What the game's own run of the walk finds the text list at, for the extra presentations to put
-	// back (see th15_text_record_count)
-	th15_text_records_save();
-	extra_float_state_save(&th15_shake);
-
 	th15_render_objects();
 }
 
@@ -962,85 +2345,81 @@ void th15_diag_dump() {
 	printf("Wrote oilp_diag.txt\n");
 }
 
-// The camera setup (0x44DEF0) takes its object - the one the game keeps at 0x4E7C68 - on the stack
-// and cleans that up itself (ret 4), so it is called like a plain __stdcall function.
-static void* const th15_camera_object = (void*)0x004E7C68;
-static auto th15_camera_setup_fn = (void(__stdcall*)(void*))0x0044DEF0;
-
-// One extra presentation of the frame: the same render block the game runs, once more, so the state
-// the game is in is drawn and presented again, with the bullets projected t frames ahead of it -
-// t = 0 is the state the game's own presentation showed, and the presentations of one frame reach
-// t = 1, which is where the game's next one takes over. The tool's frame is readied again, so the
-// object render below draws its overlay into this presentation the same way it does in the game's
-// own one - and it reads the projected positions, so a tool that draws something on the bullets
-// (thprac's hitbox display, for example) stays on them.
-static void th15_extra_presentation(float t) {
+// 外推帧只还原默认帧保存的目标层，再调用记录下来的动态对象绘制函数。
+// 舞台、背景、文字和界面不会在这里重新遍历，工具叠加层通过原来的返回入口单独重画。
+static bool th15_extra_presentation(float t) {
 	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device == nullptr)
-		return;
+	if (device == nullptr || !th15_render_cache_ready)
+		return false;
 
-	device->BeginScene();
-	// The game's own pass set the transforms before this point, and the menus change them, so put back
-	// whatever the scene was drawn with (see th15_render_hook)
-	if (th15_scene_transforms) {
-		device->SetTransform(D3DTS_VIEW, &th15_scene_view);
-		device->SetTransform(D3DTS_PROJECTION, &th15_scene_projection);
+	Th15SavedDeviceState enter_state = {};
+	if (!th15_save_device_state(device, enter_state))
+		return false;
+	Th15SavedAnmState enter_anm = {};
+	float enter_shake[2];
+	th15_save_anm_state(enter_anm);
+	th15_save_shake(enter_shake);
+	if (FAILED(device->BeginScene())) {
+		th15_release_saved_state(enter_state);
+		return false;
 	}
-	// The game's own pass set the viewport before this point, and the pause screens and the menus
-	// change it, so put back whatever the scene was drawn with (see th15_render_hook)
-	if (th15_scene_viewport.Width != 0)
-		device->SetViewport(&th15_scene_viewport);
-	// The game sets its camera up before its render block and a menu sets those up differently for
-	// itself, so an extra presentation calls the game's own setup again to get the transforms above
-	// plus the two values it leaves in the sprite manager that place the queue on screen.
-	//
-	// The queue is emptied first: the setup draws the queue once on its way in, and with nothing
-	// queued that draw does nothing. The render block below empties it again anyway.
-	th15_reset_sprite_queue();
-	th15_camera_setup_fn(th15_camera_object);
+
+	th15_extra_replaying = true;
+	th15_extra_draw_failed = false;
 	th15_reset_sprite_queue();
 	*(DWORD*)0x004E81E4 = 0xFF;
 	th15_prepare_render((void*)0x004E77D0);
-	ToolState::ReadyToDraw();
-	// The objects are drawn where they will be t frames from now; the render bakes the positions
-	// into the sprite queue, so they can go back right after it
-	if (Config::InterpolateBulletsAndLasers) {
-		th15_bullets_advance(t);
+	bool ok = true;
+	if (th15_first_dynamic) {
+		if (Config::InterpolateBulletsAndLasers)
+			th15_bullets_advance(t);
+		th15_player_advance(t);
+		if (Config::InterpolateBulletsAndLasers)
+			th15_lasers_advance(t);
+		InterpolationDiag::Report(
+			Config::InterpolatePlayerBody && th15_tracked_count != 0 ? 1u : 0u,
+			Config::InterpolatePlayerBody ? th15_options_live : 0u,
+			Config::InterpolatePlayerShots ? th15_shots_live : 0u,
+			Config::InterpolateBulletsAndLasers ? th15_bullets_moved : 0u,
+			Config::InterpolateBulletsAndLasers ? th15_lasers_projected : 0u);
+		ok = th15_replay_ordered(device) && !th15_extra_draw_failed;
+		th15_lasers_undo();
+		th15_player_undo();
+		th15_bullets_undo();
+	} else {
+		IDirect3DSurface9* back_buffer = nullptr;
+		if (SUCCEEDED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO,
+			&back_buffer)) && back_buffer != nullptr) {
+			ok = SUCCEEDED(device->SetRenderTarget(0, back_buffer)) &&
+				SUCCEEDED(device->SetDepthStencilSurface(nullptr)) &&
+				SUCCEEDED(th15_copy_surface(device, th15_full_frame.surface,
+					back_buffer));
+			back_buffer->Release();
+		} else {
+			ok = false;
+		}
 	}
-	th15_player_advance(t);
-	if (Config::InterpolateBulletsAndLasers) {
-		th15_lasers_advance(t);
-	}
-	InterpolationDiag::Report(
-		Config::InterpolatePlayerBody && th15_tracked_count != 0 ? 1u : 0u,
-		Config::InterpolatePlayerBody ? th15_options_live : 0u,
-		Config::InterpolatePlayerShots ? th15_shots_live : 0u,
-		Config::InterpolateBulletsAndLasers ? th15_bullets_moved : 0u,
-		Config::InterpolateBulletsAndLasers ? th15_lasers_projected : 0u);
-	// The text list goes back to how the game's own run of the walk found it, so this presentation
-	// draws the same text that one drew (see th15_text_record_count above)
-	th15_text_records_restore();
-	// The stage's draw callback advances its transition (see th15_stage_save); put the object back
-	// afterwards so an extra pass cannot move the transition a second or third time
-	th15_stage_save();
-	th15_in_extra = true;
-	// Put the shake back for this pass (see the comment above)
-	extra_float_state_begin(&th15_shake);
-	th15_render_objects();
-	extra_float_state_end(&th15_shake);
-	th15_in_extra = false;
-	th15_stage_restore();
-	th15_lasers_undo();
-	th15_player_undo();
-	th15_bullets_undo();
-	th15_draw_sprite_queue(*(void**)0x00503C18);
-	device->SetTexture(0, nullptr);
-	device->EndScene();
 
-	// The extras are presented with the device's own Present, without the hooks the tools put in
-	// front of it (see d3d9_present_bypassing_hooks)
+	ok = ok && !th15_extra_draw_failed;
+	ok = th15_apply_device_state(device, enter_state) && ok;
+	th15_release_saved_state(enter_state);
+	th15_restore_anm_state(enter_anm);
+	th15_restore_shake(enter_shake);
+	th15_extra_replaying = false;
+	if (ok) {
+		ToolState::ReadyToDraw();
+		((void(*)())th15_tool_draw_address)();
+	}
+
+	device->SetTexture(0, nullptr);
+	if (FAILED(device->EndScene()))
+		ok = false;
+
+	if (!ok)
+		return false;
 	d3d9_present_bypassing_hooks();
 	overlay_mark_presentation();
+	return true;
 }
 
 // Presents the frame the game just drew, and then the extra presentations the config asked for.
@@ -1061,10 +2440,6 @@ static HRESULT th15_present_hook() {
 
 	LARGE_INTEGER base;
 	QueryPerformanceCounter(&base);
-
-	// The game's own update has run and it is about to put that frame on screen: this is the one
-	// point per frame where the movement of the player, its options and its shots can be measured
-	th15_player_measure();
 
 	// The game's own presentation of this frame, through the device it drew with, so that the
 	// hooks the user's tools have on it still see it
@@ -1105,9 +2480,8 @@ static HRESULT th15_present_hook() {
 		if (extras > 0 && spacing.QuadPart > 0) {
 			// The presentations can't run past the end of the frame either - the limiter's
 			// schedule is absolute, so a frame that overruns is a frame the game falls behind
-			// on. An extra presentation costs about as much as the game's own pass did, so if
-			// the last ones wouldn't fit before the next frame starts they're dropped (the
-			// frame is then presented fewer times, but never late).
+			// on. The cached extra frame still has to compose its dynamic layers, so it keeps
+			// the same deadline check.
 			LARGE_INTEGER frame_start = Limiter::FrameStart();
 			LARGE_INTEGER frame_work = Limiter::FrameWork();
 			bool has_deadline = frame_start.QuadPart > 0 && frame_work.QuadPart > 0;
@@ -1122,14 +2496,14 @@ static HRESULT th15_present_hook() {
 
 				Limiter::WaitUntil(target);
 
-				if (presents < th15_diag_presents_max)
-					QueryPerformanceCounter(&present_time[presents]);
-				++presents;
-
 				// Where this presentation sits between the game's own one and the next one:
 				// the frames of one game frame are spread evenly over it, so the k-th of
 				// extras + 1 of them draws the state k/(extras + 1) frames along (stage 1)
-				th15_extra_presentation((float)k / (float)(extras + 1));
+				if (presents < th15_diag_presents_max)
+					QueryPerformanceCounter(&present_time[presents]);
+				if (!th15_extra_presentation((float)k / (float)(extras + 1)))
+					break;
+				++presents;
 			}
 		}
 	}
@@ -1221,7 +2595,101 @@ static void th15_install_bullet_pixel_snapping() {
 	printf("th15 bullets keep their fractional position; other sprites keep the game's rounding\n");
 }
 
+static bool th15_patch_known_call(DWORD call_site, DWORD expected_target, void* replacement) {
+	const BYTE* call = (const BYTE*)call_site;
+	if (call[0] != 0xE8 ||
+		call_site + 5 + *(const int*)(call + 1) != expected_target) {
+		return false;
+	}
+	patch_call(call_site, replacement);
+	return true;
+}
+
+static void th15_install_render_reuse_hooks() {
+	unsigned int patched = 0;
+	static const BYTE task_call_expected[] = { 0x8B, 0x47, 0x08, 0xFF, 0xD0 };
+	if (memcmp((const void*)0x0040168D, task_call_expected, sizeof(task_call_expected)) == 0) {
+		patch_call(0x0040168D, (void*)th15_task_call_hook);
+		++patched;
+	} else {
+		printf("th15 draw task call at 0x40168D doesn't look like the known one, skipping!\n");
+	}
+
+	if (th15_patch_known_call(0x00487B9C, 0x004817D0, (void*)th15_anm_vm_bridge))
+		++patched;
+	else
+		printf("th15 ordinary ANM call at 0x487B9C doesn't look like the known one, skipping!\n");
+	if (th15_patch_known_call(0x0041A2E5, 0x004817D0, (void*)th15_enemy_vm_630_bridge))
+		++patched;
+	else
+		printf("th15 enemy ANM call at 0x41A2E5 doesn't look like the known one, skipping!\n");
+	if (th15_patch_known_call(0x0041A39B, 0x004817D0, (void*)th15_enemy_vm_28_bridge))
+		++patched;
+	else
+		printf("th15 enemy ANM call at 0x41A39B doesn't look like the known one, skipping!\n");
+
+	static const DWORD composition_sites[] = {
+		0x0044EB35, 0x0044ECE5, 0x0044EE40, 0x0044EF77,
+	};
+	for (DWORD address : composition_sites) {
+		if (th15_patch_known_call(address, 0x004817D0,
+			(void*)th15_composition_vm_bridge)) {
+			++patched;
+		} else {
+			printf("th15 composition call at 0x%x doesn't look like the known one, skipping!\n",
+				address);
+		}
+	}
+
+	static const BYTE laser_draw_expected[] = { 0x8B, 0x01, 0xFF, 0x50, 0x14 };
+	if (memcmp((const void*)0x004419AF, laser_draw_expected, sizeof(laser_draw_expected)) == 0) {
+		patch_jmp(0x004419AF, (void*)th15_laser_draw_hook);
+		++patched;
+	} else {
+		printf("th15 straight laser draw at 0x4419AF doesn't look like the known one, skipping!\n");
+	}
+
+	static const BYTE up_draw_91[] = { 0xFF, 0x91, 0x4C, 0x01, 0x00, 0x00 };
+	static const BYTE up_draw_92[] = { 0xFF, 0x92, 0x4C, 0x01, 0x00, 0x00 };
+	static const BYTE vertex_buffer_draw_92[] = { 0xFF, 0x92, 0x44, 0x01, 0x00, 0x00 };
+	struct AnmPrimitiveSite {
+		DWORD address;
+		const BYTE (&expected)[6];
+		void* hook;
+	};
+	static const AnmPrimitiveSite anm_primitive_sites[] = {
+		{ 0x0047E499, up_draw_91, (void*)th15_draw_primitive_up_hook },
+		{ 0x00481312, up_draw_92, (void*)th15_draw_primitive_up_hook },
+		{ 0x004821E7, up_draw_91, (void*)th15_draw_primitive_up_hook },
+		{ 0x004824EC, up_draw_91, (void*)th15_draw_primitive_up_hook },
+		{ 0x0048282B, up_draw_91, (void*)th15_draw_primitive_up_hook },
+		{ 0x00480FBE, up_draw_92, (void*)th15_draw_primitive_up_hook },
+		{ 0x004817BA, up_draw_92, (void*)th15_draw_primitive_up_hook },
+		{ 0x00482A5D, up_draw_92, (void*)th15_draw_primitive_up_hook },
+		{ 0x00480AAA, vertex_buffer_draw_92, (void*)th15_draw_primitive_hook },
+	};
+	const unsigned int expected_hooks = 5u + _countof(composition_sites) +
+		_countof(anm_primitive_sites);
+	for (const AnmPrimitiveSite& site : anm_primitive_sites) {
+		if (memcmp((const void*)site.address, site.expected,
+			sizeof(site.expected)) == 0) {
+			patch_call(site.address, site.hook);
+			BYTE nop = 0x90;
+			patch_bytes(site.address + sizeof(site.expected) - 1, &nop, 1);
+			++patched;
+		} else {
+			printf("th15 sprite queue draw at 0x%x doesn't look like the known one, skipping!\n",
+				site.address);
+		}
+	}
+
+	th15_hooks_ready = patched == expected_hooks;
+	printf("Frame interpolation: %u of %u render-cache hook(s) installed\n",
+		patched, expected_hooks);
+}
+
 void th15_install_patches() {
+	D3D9Hook::SetDeviceResetCallback(th15_release_render_resources);
 	{
 		static const BYTE expected[] = {
 			0xC7, 0x05, 0xCC, 0x7E, 0x4E, 0x00, 0x0C, 0x00, 0x00, 0x00,
@@ -1269,8 +2737,7 @@ void th15_install_patches() {
 	// The hooks stay installed with interpolation off, so the in-game switch can enable it without
 	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
 	{
-		// Take over the object render, only to remember the viewport the scene is drawn with (see
-		// th15_render_hook); the render itself runs exactly the way it always did
+		// Take over the default object render so one presentation can be captured for reuse.
 		static const DWORD render_calls[] = { 0x004724CD, 0x004728DD, 0x00472A7C };
 		unsigned int render_patched = 0;
 		for (DWORD address : render_calls) {
@@ -1283,15 +2750,7 @@ void th15_install_patches() {
 			}
 		}
 
-		// The stage's draw callback allocates the stage clear fade at 0x40EA1A; an extra
-		// presentation must skip that (see th15_fade_alloc_guard)
-		BYTE* fade_call = (BYTE*)0x0040EA1A;
-		if (fade_call[0] == 0xE8 &&
-			(DWORD)0x0040EA1F + *(DWORD*)(fade_call + 1) == 0x0049039F) {
-			patch_call(0x0040EA1A, (void*)th15_fade_alloc_guard);
-		} else {
-			printf("th15 fade allocation at 0x40EA1A doesn't look like the known one, skipping!\n");
-		}
+		th15_install_render_reuse_hooks();
 
 		// Take over the presents in the three frame functions. The instruction that loads the
 		// device for the present is 5 bytes, which is exactly what the hook's call needs, and the

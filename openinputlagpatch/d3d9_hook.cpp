@@ -16,12 +16,18 @@
 #include "present_diag.h"
 #include "window_mode.h"
 
+namespace D3D9Hook {
+	typedef void (*DeviceResetCallback)();
+	void SetDeviceResetCallback(DeviceResetCallback callback);
+}
+
 static IDirect3D9* d3d9 = nullptr;
 static IDirect3DDevice9* d3d9_device = nullptr;
 static D3D9PresentInfo present_info = {};
 static UINT native_output_width = 0;
 static UINT native_output_height = 0;
 static bool using_d3d9ex = false;
+static D3D9Hook::DeviceResetCallback device_reset_callback = nullptr;
 
 static bool loaded_module_is_dgvoodoo2(const wchar_t* module_name);
 
@@ -470,6 +476,8 @@ void get_fullscreen_display_mode(D3DPRESENT_PARAMETERS* present_params, D3DDISPL
 auto Reset_orig = (HRESULT(__stdcall*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*))nullptr;
 HRESULT __stdcall Reset_hook(IDirect3DDevice9* self, D3DPRESENT_PARAMETERS* pPresentationParameters) {
 	printf("Reset intercepted!\n");
+	if (device_reset_callback != nullptr)
+		device_reset_callback();
 	modify_presentation_parameters(pPresentationParameters);
 	capture_present_info(pPresentationParameters);
 	release_force_ratio_resources();
@@ -541,6 +549,10 @@ HRESULT __stdcall Reset_hook(IDirect3DDevice9* self, D3DPRESENT_PARAMETERS* pPre
 	}
 
 	return ret;
+}
+
+void D3D9Hook::SetDeviceResetCallback(DeviceResetCallback callback) {
+	device_reset_callback = callback;
 }
 
 // Renders the overlay if enabled
