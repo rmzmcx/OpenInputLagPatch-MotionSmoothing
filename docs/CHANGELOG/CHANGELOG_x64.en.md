@@ -9,6 +9,18 @@ from the changelogs for the x86 games.
 
 ### Fixed
 
+- **Fix background restoration in th06c and reduce copying when interpolation is off** (`c64a645`)
+
+  Restoring the entire background manager overwrote the live pointer before the patch could detect a replacement. The patch now checks the animation array address and count, plus the fade and transition objects, before restoring state. With interpolation off, normal play skips snapshots. Slow replays save only the drawing state needed for skipped updates.
+
+- **Stop bullets jumping ahead and back in slow th06nc replays and restore native fast-forward on request** (`c64a645`)
+
+  Both games still slow replays by skipping logic updates according to the selected divisor. Extra frames repeat the current state with motion prediction suspended. Turning off `ReplaySpeedControl` restores native 8× fast-forward and disables the patch's slowdown. Turning it back on restores the custom multiplier.
+
+- **Check the th06nc frame limiter handoff and the time left for extra frames** (`c64a645`)
+
+  th06nc disables the native limiter only after the patch takes over the render entry point. Incomplete transition tracking or presentation hooks disable interpolation. Both games check the time budget again after waiting and skip extra frames that would finish too late.
+
 - **Correct th06nc v1.08 movement at screen edges and coordinate restoration during time stops** (`bdcdda7`)
 
   The old bounds read as zero, allowing projection past the play area. Switching between current gameplay and legacy replays now selects the player and its bounds together. Diagnostics and prediction use the same values. Projection stops during time stops, and only coordinates changed for an extra frame are restored.

@@ -11,6 +11,14 @@ is also the record of what has actually been verified rather than just what was 
 
 ### Fixed
 
+- **Recheck the rendering deadline after waiting for an extra frame** (`f511265`)
+
+  A thread can wake up later than scheduled. All 19 interpolation paths now check the time budget before and after waiting. If there is too little time to finish drawing, the patch skips the remaining extra frames for that logic tick.
+
+- **Prevent negative fullscreen refresh settings from closing the game** (`f511265`)
+
+  Setting `FullscreenRefreshRate = -1` could cause a D3D9 game to exit when entering fullscreen. Negative values now use the default mode (0), and values above 2 use mode 2. Loading the settings leaves the file unchanged.
+
 - **Restore transition state safely and correct player interpolation** (`76ee5eb`)
 
   th125 and th16 through th20, including th185, now use `ExtraRangeState` to save only the fields needed for transitions. Restoration checks field ranges and object identity so a new stage cannot inherit the previous stage's data. th19 and th20 also restore transition fields cleared during drawing.
