@@ -1464,19 +1464,16 @@ static int th95_present_hook() {
         game_work.QuadPart = base.QuadPart - frame_start.QuadPart;
 
         if (extras > 0 && spacing.QuadPart > 0) {
-            const bool has_deadline = frame_start.QuadPart > 0 && game_work.QuadPart > 0;
-            LARGE_INTEGER deadline;
-            deadline.QuadPart = frame_start.QuadPart + frame_wait.QuadPart;
+            const LONGLONG latest_start = frame_start.QuadPart > 0 && game_work.QuadPart > 0
+                ? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
 
             for (unsigned int k = 1; k <= extras; ++k) {
                 LARGE_INTEGER target;
                 target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-                if (has_deadline && target.QuadPart + game_work.QuadPart > deadline.QuadPart) {
-                    ++dropped;
-                    continue;
+                if (!Limiter::WaitForExtra(target, latest_start)) {
+                    dropped += extras - k + 1;
+                    break;
                 }
-
-                Limiter::WaitUntil(target);
                 if (presents < th95_diag_presents_max)
                     QueryPerformanceCounter(&present_time[presents]);
                 ++presents;

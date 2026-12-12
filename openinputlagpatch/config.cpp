@@ -434,7 +434,9 @@ bool Config::Load() {
 		Config::BltPrepareTime = 16;
 	if (Config::Sleep != SleepType::Spin && Config::Sleep != SleepType::Vpatch)
 		Config::Sleep = SleepType::Vpatch;
-	if ((int)Config::FullscreenRefreshRate > (int)TargetRefreshRate::MultipleOfSixty)
+	if ((int)Config::FullscreenRefreshRate < (int)TargetRefreshRate::Max)
+		Config::FullscreenRefreshRate = TargetRefreshRate::Max;
+	else if ((int)Config::FullscreenRefreshRate > (int)TargetRefreshRate::MultipleOfSixty)
 		Config::FullscreenRefreshRate = TargetRefreshRate::MultipleOfSixty;
 	static const TargetRefreshRate startup_rate = Config::FullscreenRefreshRate;
 	StartupRefreshRate = startup_rate;

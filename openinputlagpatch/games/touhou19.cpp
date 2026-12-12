@@ -2131,17 +2131,14 @@ static HRESULT th19_present_hook() {
 			// as the game's own pass did, so if the last ones wouldn't fit before the next
 			// frame starts they're dropped (the frame is then presented fewer times, but
 			// never late).
-			bool has_deadline = frame_start.QuadPart > 0 && game_work.QuadPart > 0;
-			LARGE_INTEGER deadline;
-			deadline.QuadPart = frame_start.QuadPart + frame_wait.QuadPart;
+			const LONGLONG latest_start = frame_start.QuadPart > 0 && game_work.QuadPart > 0
+				? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
 
 			for (unsigned int k = 1; k <= extras; ++k) {
 				LARGE_INTEGER target;
 				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (has_deadline && target.QuadPart + game_work.QuadPart > deadline.QuadPart)
-					continue;
-
-				Limiter::WaitUntil(target);
+				if (!Limiter::WaitForExtra(target, latest_start))
+					break;
 
 				if (presents < th19_diag_presents_max)
 					QueryPerformanceCounter(&present_time[presents]);

@@ -9,7 +9,6 @@ enum UiMessage {
 	UiMessage_DebugWait,
 	UiMessage_AskFullscreen,
 	UiMessage_MissingPatchFunction,
-	UiMessage_InvalidRefreshRate,
 	UiMessage_WaitableTimerFailed,
 	UiMessage_LimiterNotInitialized,
 	UiMessage_TemporaryFontTextureCreateFailed,

@@ -1145,18 +1145,16 @@ char th9_present_hook() {
         LARGE_INTEGER frame_wait = Limiter::FrameWait();
         LARGE_INTEGER game_work;
         game_work.QuadPart = base.QuadPart - frame_start.QuadPart;
-        const bool has_deadline = frame_start.QuadPart > 0 && game_work.QuadPart > 0;
-        LARGE_INTEGER deadline;
-        deadline.QuadPart = frame_start.QuadPart + frame_wait.QuadPart;
+        const LONGLONG latest_start = frame_start.QuadPart > 0 && game_work.QuadPart > 0
+            ? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
 
         for (unsigned int k = 1; k <= extras && spacing.QuadPart > 0; ++k) {
             LARGE_INTEGER target;
             target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-            if (has_deadline && target.QuadPart + game_work.QuadPart > deadline.QuadPart) {
-                ++dropped;
-                continue;
+            if (!Limiter::WaitForExtra(target, latest_start)) {
+                dropped += extras - k + 1;
+                break;
             }
-            Limiter::WaitUntil(target);
             th9_extra_presentation((float)k / (float)(extras + 1));
             ++th9_diag_extra_presentations;
         }

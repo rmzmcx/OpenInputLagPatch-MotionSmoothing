@@ -1354,17 +1354,14 @@ static HRESULT th18_present_hook() {
 			// frame is then presented fewer times, but never late).
 			LARGE_INTEGER frame_start = Limiter::FrameStart();
 			LARGE_INTEGER frame_work = Limiter::FrameWork();
-			bool has_deadline = frame_start.QuadPart > 0 && frame_work.QuadPart > 0;
-			LARGE_INTEGER deadline;
-			deadline.QuadPart = frame_start.QuadPart + frame_wait.QuadPart;
+			const LONGLONG latest_start = frame_start.QuadPart > 0 && frame_work.QuadPart > 0
+				? frame_start.QuadPart + frame_wait.QuadPart - frame_work.QuadPart : 0;
 
 			for (unsigned int k = 1; k <= extras; ++k) {
 				LARGE_INTEGER target;
 				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (has_deadline && target.QuadPart + frame_work.QuadPart > deadline.QuadPart)
-					continue;
-
-				Limiter::WaitUntil(target);
+				if (!Limiter::WaitForExtra(target, latest_start))
+					break;
 
 				if (presents < th18_diag_presents_max)
 					QueryPerformanceCounter(&present_time[presents]);

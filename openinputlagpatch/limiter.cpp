@@ -258,8 +258,10 @@ void Limiter::PollTargetFPS() {
 
 // TODO: Implement https://blat-blatnik.github.io/computerBear/making-accurate-sleep-function/
 
-// Waits until the given point in time (see limiter.h)
-void Limiter::WaitUntil(LARGE_INTEGER target) {
+// A late wake-up leaves less time to draw, even when the planned target fit.
+bool Limiter::WaitForExtra(LARGE_INTEGER target, LONGLONG latest_start) {
+	if (latest_start && target.QuadPart > latest_start)
+		return false;
 	switch (Config::Sleep) {
 		case SleepType::Spin:
 			spin_wait(target.QuadPart);
@@ -268,6 +270,9 @@ void Limiter::WaitUntil(LARGE_INTEGER target) {
 			half_spin_wait(target.QuadPart);
 			break;
 	}
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	return !latest_start || now.QuadPart <= latest_start;
 }
 
 // How long one of the limiter's frames is (see limiter.h)

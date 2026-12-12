@@ -380,6 +380,7 @@ HRESULT __stdcall CreateVertexBuffer_hook(IDirect3DDevice9* self, UINT Length, D
 // Gets the target fullscreen refresh rate
 UINT get_target_refresh_rate(D3DPRESENT_PARAMETERS* params, UINT adapter) {
 	switch (Config::StartupRefreshRate) {
+	default:
 	case TargetRefreshRate::Max:
 		return D3DPRESENT_RATE_DEFAULT;
 	case TargetRefreshRate::Sixty:
@@ -408,8 +409,6 @@ UINT get_target_refresh_rate(D3DPRESENT_PARAMETERS* params, UINT adapter) {
 		}
 		return best;
 	}
-	default:
-		panic_msgbox(UiMessage_InvalidRefreshRate, Config::StartupRefreshRate);
 	}
 }
 
