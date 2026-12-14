@@ -8,8 +8,10 @@
 #include "d3d11_hook.h"
 #include "imgui_overlay_x64.h"
 #include "limiter.h"
+#include "frame_interpolation_method_A/full_redraw.h"
+#include "touhou6nc_render.h"
 #include "patch_util.h"
-#include "player_interpolation.h"
+#include "frame_interpolation/player_interpolation.h"
 #include "tool_state_x64.h"
 #include "touhou6nc.h"
 #include "x64_config.h"
@@ -18,7 +20,7 @@
 #include "editor_input_x64.h"
 #endif
 
-namespace {
+namespace Th06nc {
 uintptr_t kRenderChainRva;
 uintptr_t kUpdateChainRva;
 uintptr_t kScreenFlipRva;
@@ -148,7 +150,6 @@ constexpr uint16_t kBulletStateSpawningNormal = 3;
 constexpr uint16_t kBulletStateSpawningSlow = 4;
 constexpr uint16_t kBulletStateDespawning = 5;
 constexpr unsigned int kDiagFrameCapacity = 300;
-constexpr unsigned int kMaxExtraPresentations = 32;
 uintptr_t kLogicStateRegions[10][2];
 size_t kLogicStateSize;
 
@@ -514,7 +515,6 @@ uint32_t live_input_state;
 uint32_t physical_input_state;
 uint64_t logic_updates_this_frame;
 uint32_t current_frame_updates;
-uint32_t current_frame_extras_requested;
 uint32_t current_frame_extras_presented;
 uint32_t current_frame_bullets_projected;
 uint32_t current_frame_lasers_projected;
@@ -524,9 +524,6 @@ bool current_frame_player_projected;
 uint64_t interpolation_extra_count;
 uint64_t total_logic_updates;
 uint64_t extra_logic_updates;
-double interpolation_presentation_owed;
-double interpolation_last_rate;
-double interpolation_last_game_fps;
 bool extra_presentation_active;
 bool extra_render_active;
 bool render_chain_transitioned;
@@ -566,11 +563,8 @@ LARGE_INTEGER diag_frequency;
 LARGE_INTEGER diag_start;
 LARGE_INTEGER logic_measure_start;
 
-using FrameComposeFunction = uintptr_t(__fastcall*)();
 FrameComposeFunction frame_compose_original;
 bool frame_compose_hook_installed;
-uint8_t* logic_state_snapshot;
-uint64_t logic_state_snapshot_hash;
 
 struct ProjectedBullet {
 	uint8_t* slot;
@@ -654,14 +648,6 @@ ProjectedLaser projected_lasers[kLaserSlotCount];
 unsigned int projected_laser_count;
 unsigned int laser_angle_jumps;
 
-struct NativeFpsState {
-	int32_t counter;
-	int64_t window_start;
-	float lost_fast;
-	float lost_slow;
-	char text[256];
-};
-
 struct Float3 {
 	float x;
 	float y;
@@ -717,7 +703,7 @@ bool game_window_is_foreground() {
 void update_foreground_state() {
 	const bool foreground = game_window_is_foreground();
 	if (game_foreground_known && foreground != game_foreground) {
-		interpolation_presentation_owed = 0.0;
+		FullRedraw::ResetPhase();
 	}
 	game_foreground = foreground;
 	game_foreground_known = true;
@@ -1076,67 +1062,6 @@ double ticks_to_ms(uint64_t ticks) {
 	return diag_frequency.QuadPart != 0
 		? (double)ticks * 1000.0 / (double)diag_frequency.QuadPart
 		: 0.0;
-}
-
-uint64_t hash_bytes(uint64_t hash, const void* data, size_t size) {
-	const uint8_t* bytes = (const uint8_t*)data;
-	while (size >= sizeof(uint64_t)) {
-		uint64_t word = 0;
-		memcpy(&word, bytes, sizeof(word));
-		hash ^= word;
-		hash *= 1099511628211ull;
-		hash ^= hash >> 32;
-		bytes += sizeof(word);
-		size -= sizeof(word);
-	}
-	while (size-- != 0) {
-		hash ^= *bytes++;
-		hash *= 1099511628211ull;
-	}
-	return hash;
-}
-
-uint64_t hash_logic_state() {
-	uint64_t hash = 1469598103934665603ull;
-	for (const auto& region : kLogicStateRegions) {
-		hash = hash_bytes(hash, game_address(region[0]), region[1]);
-	}
-	return hash;
-}
-
-bool ensure_logic_state_snapshot() {
-	if (logic_state_snapshot != nullptr)
-		return true;
-	logic_state_snapshot = (uint8_t*)VirtualAlloc(nullptr, kLogicStateSize,
-		MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-	return logic_state_snapshot != nullptr;
-}
-
-void save_logic_state_snapshot() {
-	size_t offset = 0;
-	for (const auto& region : kLogicStateRegions) {
-		memcpy(logic_state_snapshot + offset, game_address(region[0]),
-			region[1]);
-		offset += region[1];
-	}
-	logic_state_snapshot_hash = hash_bytes(1469598103934665603ull,
-		logic_state_snapshot, kLogicStateSize);
-}
-
-void restore_logic_state_if_changed() {
-	if (logic_state_snapshot == nullptr)
-		return;
-	const uint64_t current_hash = hash_logic_state();
-	if (current_hash == logic_state_snapshot_hash)
-		return;
-
-	size_t offset = 0;
-	for (const auto& region : kLogicStateRegions) {
-		memcpy(game_address(region[0]), logic_state_snapshot + offset,
-			region[1]);
-		offset += region[1];
-	}
-	++current_frame_state_restores;
 }
 
 // The update at RVA 0x10870 scales the velocity by 1/2, 1/2.5 or
@@ -1541,39 +1466,6 @@ void restore_player_shots() {
 		position[1] = projected.original_y;
 	}
 	projected_player_shot_count = 0;
-}
-
-void save_native_fps_state(NativeFpsState* state) {
-	if (kNativeFpsCounterRva == 0 || kNativeFpsWindowStartRva == 0 ||
-		kNativeFpsLostFastRva == 0 || kNativeFpsLostSlowRva == 0 ||
-		kNativeFpsTextRva == 0) {
-		return;
-	}
-	state->counter =
-		*(const int32_t*)game_address(kNativeFpsCounterRva);
-	state->window_start =
-		*(const int64_t*)game_address(kNativeFpsWindowStartRva);
-	state->lost_fast =
-		*(const float*)game_address(kNativeFpsLostFastRva);
-	state->lost_slow =
-		*(const float*)game_address(kNativeFpsLostSlowRva);
-	memcpy(state->text, game_address(kNativeFpsTextRva),
-		sizeof(state->text));
-}
-
-void restore_native_fps_state(const NativeFpsState* state) {
-	if (kNativeFpsCounterRva == 0 || kNativeFpsWindowStartRva == 0 ||
-		kNativeFpsLostFastRva == 0 || kNativeFpsLostSlowRva == 0 ||
-		kNativeFpsTextRva == 0) {
-		return;
-	}
-	*(int32_t*)game_address(kNativeFpsCounterRva) = state->counter;
-	*(int64_t*)game_address(kNativeFpsWindowStartRva) =
-		state->window_start;
-	*(float*)game_address(kNativeFpsLostFastRva) = state->lost_fast;
-	*(float*)game_address(kNativeFpsLostSlowRva) = state->lost_slow;
-	memcpy(game_address(kNativeFpsTextRva), state->text,
-		sizeof(state->text));
 }
 
 const char* game_mode_name(uint32_t mode) {
@@ -2186,44 +2078,6 @@ bool interpolation_eligible() {
 	return true;
 }
 
-unsigned int next_extra_presentations(LARGE_INTEGER& spacing) {
-	InterpolationDiag::BeginFrame();
-	spacing.QuadPart = 0;
-	const double rate = Limiter::PresentRate();
-	if (!interpolation_eligible() || rate <= Limiter::game_fps) {
-		interpolation_presentation_owed = 0.0;
-		return 0;
-	}
-
-	if (rate != interpolation_last_rate ||
-		Limiter::game_fps != interpolation_last_game_fps) {
-		interpolation_presentation_owed = 0.0;
-		interpolation_last_rate = rate;
-		interpolation_last_game_fps = Limiter::game_fps;
-	}
-
-	interpolation_presentation_owed +=
-		rate / Limiter::game_fps - 1.0;
-	unsigned int extras = 0;
-	while (interpolation_presentation_owed >= 1.0 - 1e-9 &&
-		extras < kMaxExtraPresentations) {
-		interpolation_presentation_owed -= 1.0;
-		++extras;
-	}
-	if (interpolation_presentation_owed < 0.0)
-		interpolation_presentation_owed = 0.0;
-	else if (extras == kMaxExtraPresentations &&
-		interpolation_presentation_owed >= 1.0) {
-		interpolation_presentation_owed = 0.0;
-	}
-	if (extras == 0)
-		return 0;
-
-	spacing.QuadPart = Limiter::FrameWait().QuadPart /
-		(LONGLONG)(extras + 1);
-	return spacing.QuadPart > 0 ? extras : 0;
-}
-
 void write_diagnostic() {
 	wchar_t path[1024] = {};
 	if (!GetModuleFileNameW(nullptr, path, _countof(path)))
@@ -2412,8 +2266,8 @@ void write_diagnostic() {
 		interpolation_eligible() ? 1 : 0,
 		Limiter::PresentRate(),
 		(unsigned long long)interpolation_extra_count,
-		logic_state_snapshot != nullptr ? 1 : 0,
-		interpolation_presentation_owed,
+		HasSnapshot() ? 1 : 0,
+		FullRedraw::Phase(),
 		game_foreground ? 1 : 0);
 	fprintf(file, "player: position %.3f,%.3f\n",
 		*(const float*)(player + kPlayerX),
@@ -2827,7 +2681,6 @@ uintptr_t frame_begin() {
 				(double)(replay_slow_ticks - replay_slow_frames);
 		}
 	}
-	current_frame_extras_requested = 0;
 	current_frame_extras_presented = 0;
 	current_frame_bullets_projected = 0;
 	current_frame_lasers_projected = 0;
@@ -2881,6 +2734,46 @@ uintptr_t frame_finish() {
 	return result;
 }
 
+void project(float t) {
+	// Slow playback repeats the same logic state, including on skipped ticks.
+	const bool updates_blocked = replay_slow_active || current_frame_updates != 1 ||
+		game_updates_blocked();
+	current_frame_player_projected = false;
+	if (X64Config::InterpolateBulletsAndLasers && !updates_blocked)
+		advance_bullets(t);
+	if (X64Config::InterpolatePlayerBody && !updates_blocked)
+		advance_player_and_options(t);
+	if (X64Config::InterpolatePlayerShots && !updates_blocked)
+		advance_player_shots(t);
+	if (X64Config::InterpolateBulletsAndLasers && !updates_blocked)
+		advance_lasers(t);
+	InterpolationDiag::Report(
+		current_frame_player_projected ? 1u : 0u,
+		current_frame_player_projected &&
+			*(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerOptionsVisible) != 0 &&
+			(*(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerStateOffset) == 0 ||
+			 *(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerStateOffset) == 3)
+			? 2u
+			: 0u,
+		X64Config::InterpolatePlayerShots && !updates_blocked ? current_frame_player_shots_projected : 0u,
+		X64Config::InterpolateBulletsAndLasers && !updates_blocked
+			? current_frame_bullets_projected
+			: 0u,
+		X64Config::InterpolateBulletsAndLasers && !updates_blocked
+			? current_frame_lasers_projected
+			: 0u);
+}
+
+void restore_positions() {
+	if (X64Config::InterpolateBulletsAndLasers)
+		restore_lasers();
+	if (X64Config::InterpolatePlayerShots)
+		restore_player_shots();
+	if (current_frame_player_projected)
+		restore_player_and_options();
+	restore_flying_bullets();
+}
+
 uintptr_t __fastcall frame_compose_hook() {
 	if (frame_compose_original == nullptr)
 		return 0;
@@ -2890,90 +2783,16 @@ uintptr_t __fastcall frame_compose_hook() {
 	if (render_chain_transitioned)
 		return result;
 
-	LARGE_INTEGER spacing;
-	const uint32_t extras = next_extra_presentations(spacing);
-	current_frame_extras_requested = extras;
-	if (extras == 0)
-		return result;
-	if (!ensure_logic_state_snapshot()) {
-		current_frame_extras_requested = 0;
-		printf("TH06NC: logic-state snapshot allocation failed\n");
-		return result;
-	}
-	save_logic_state_snapshot();
-
-	const LARGE_INTEGER frame_start = Limiter::FrameStart();
-	const LARGE_INTEGER frame_wait = Limiter::FrameWait();
 	const LARGE_INTEGER base = normal_presentation_base.QuadPart != 0
-		? normal_presentation_base
-		: normal_end;
-	LARGE_INTEGER game_work;
-	game_work.QuadPart = frame_start.QuadPart != 0
-		? base.QuadPart - frame_start.QuadPart
-		: 0;
-	const LONGLONG latest_start = frame_start.QuadPart && game_work.QuadPart > 0
-		? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
-
-	for (uint32_t k = 1; k <= extras; ++k) {
-		LARGE_INTEGER target;
-		target.QuadPart = base.QuadPart +
-			spacing.QuadPart * (LONGLONG)k;
-		if (!Limiter::WaitForExtra(target, latest_start))
-			break;
-		const float t = (float)k / (float)(extras + 1);
-		// Slow playback repeats the same logic state, including on skipped ticks.
-		const bool updates_blocked = replay_slow_active || current_frame_updates != 1 ||
-			game_updates_blocked();
-		current_frame_player_projected = false;
-		if (X64Config::InterpolateBulletsAndLasers && !updates_blocked)
-			advance_bullets(t);
-		if (X64Config::InterpolatePlayerBody && !updates_blocked)
-			advance_player_and_options(t);
-		if (X64Config::InterpolatePlayerShots && !updates_blocked)
-			advance_player_shots(t);
-		if (X64Config::InterpolateBulletsAndLasers && !updates_blocked)
-			advance_lasers(t);
-		InterpolationDiag::Report(
-			current_frame_player_projected ? 1u : 0u,
-			current_frame_player_projected &&
-				*(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerOptionsVisible) != 0 &&
-				(*(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerStateOffset) == 0 ||
-				 *(const uint8_t*)(game_address(kPlayerStateRva) + kPlayerStateOffset) == 3)
-				? 2u
-				: 0u,
-			X64Config::InterpolatePlayerShots && !updates_blocked ? current_frame_player_shots_projected : 0u,
-			X64Config::InterpolateBulletsAndLasers && !updates_blocked
-				? current_frame_bullets_projected
-				: 0u,
-			X64Config::InterpolateBulletsAndLasers && !updates_blocked
-				? current_frame_lasers_projected
-				: 0u);
-		extra_render_active = true;
-		render_chain();
-		extra_render_active = false;
-		if (X64Config::InterpolateBulletsAndLasers)
-			restore_lasers();
-		if (X64Config::InterpolatePlayerShots)
-			restore_player_shots();
-		if (current_frame_player_projected)
-			restore_player_and_options();
-		restore_flying_bullets();
-		prepare_thprac_for_extra_presentation();
-
-		NativeFpsState native_fps;
-		save_native_fps_state(&native_fps);
-		extra_presentation_active = true;
-		frame_compose_original();
-		extra_presentation_active = false;
-		restore_native_fps_state(&native_fps);
-		restore_logic_state_if_changed();
-		++interpolation_extra_count;
-	}
+		? normal_presentation_base : normal_end;
+	const unsigned int requested = FullRedraw::Present11(base);
+	if (!requested)
+		return result;
 
 	if (diag_frame_count != 0) {
 		DiagFrame& frame = diag_frames[
 			(size_t)((diag_frame_count - 1) % kDiagFrameCapacity)];
-		frame.extras_requested = current_frame_extras_requested;
+		frame.extras_requested = requested;
 		frame.extras_presented = current_frame_extras_presented;
 		frame.bullets_projected = current_frame_bullets_projected;
 		frame.lasers_projected = current_frame_lasers_projected;
@@ -2987,6 +2806,7 @@ uintptr_t __fastcall frame_compose_hook() {
 }
 
 void th06nc_install_patches() {
+	using namespace Th06nc;
 	if (installed)
 		return;
 	installed = true;
@@ -3278,20 +3098,21 @@ FPSTarget th06nc_replay_callback() {
 }
 
 void th06nc_apply_replay_fast_rate() {
+	using namespace Th06nc;
 	apply_replay_fast_rate();
 }
 
 void th06nc_install_patches_107a() {
-	configure_th06nc_version(X64Game::Th06ncV107a);
+	Th06nc::configure_th06nc_version(X64Game::Th06ncV107a);
 	th06nc_install_patches();
 }
 
 void th06nc_install_patches_107b() {
-	configure_th06nc_version(X64Game::Th06ncV107b);
+	Th06nc::configure_th06nc_version(X64Game::Th06ncV107b);
 	th06nc_install_patches();
 }
 
 void th06nc_install_patches_108() {
-	configure_th06nc_version(X64Game::Th06ncV108);
+	Th06nc::configure_th06nc_version(X64Game::Th06ncV108);
 	th06nc_install_patches();
 }

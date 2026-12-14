@@ -1,6 +1,6 @@
 #pragma once
 
-#include "interpolation_diag.h"
+#include "frame_interpolation/interpolation_diag.h"
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;

@@ -83,13 +83,6 @@ public:
 	// rate, the largest multiple, a forced rate - keeps the interpolation running.
 	static bool InterpolationAllowed();
 
-	// Diagnostics for the games whose presents are thinned out: how many extra presentations the
-	// frames asked for and how many were dropped because they would have overrun the frame. The
-	// games call this once per frame, after working out what they managed to present.
-	static void NoteInterpolationExtras(unsigned int extras, unsigned int dropped);
-	static unsigned int InterpolationExtrasAsked();
-	static unsigned int InterpolationExtrasDropped();
-
 	// Those same games are the ones external tools hook to change the frame rate: thprac, for
 	// example, points the engine's clock at a variable of its own. The per game code reports
 	// whatever frame rate is in use there through this, so the limiter follows it instead of

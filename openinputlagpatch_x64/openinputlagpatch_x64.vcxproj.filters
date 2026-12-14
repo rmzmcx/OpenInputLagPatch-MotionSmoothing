@@ -41,7 +41,6 @@
     <ClInclude Include="common\limiter.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="common\overlay.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="common\patch_util.h"><Filter>Shared</Filter></ClInclude>
-    <ClInclude Include="common\player_interpolation.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="common\sha256.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="editor_input_x64.h"><Filter>Shared</Filter></ClInclude>
     <ClInclude Include="d3d11_hook.h" />
@@ -66,5 +65,23 @@
   </ItemGroup>
   <ItemGroup>
     <None Include="ui_text_baked_x64.inc"><Filter>Shared</Filter></None>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="frame_interpolation" />
+    <Filter Include="frame_interpolation_method_A" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="frame_interpolation\presentation_schedule.cpp"><Filter>frame_interpolation</Filter></ClCompile>
+    <ClCompile Include="frame_interpolation_method_A\full_redraw_d3d11.cpp"><Filter>frame_interpolation_method_A</Filter></ClCompile>
+    <ClCompile Include="frame_interpolation_method_A\game_specific.cpp"><Filter>frame_interpolation_method_A</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="frame_interpolation\presentation_schedule.h"><Filter>frame_interpolation</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation_method_A\full_redraw.h"><Filter>frame_interpolation_method_A</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation_method_A\game_specific.h"><Filter>frame_interpolation_method_A</Filter></ClInclude>
+    <ClInclude Include="games\touhou6c_render.h"><Filter>Games</Filter></ClInclude>
+    <ClInclude Include="games\touhou6nc_render.h"><Filter>Games</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation\interpolation_diag.h"><Filter>frame_interpolation</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation\player_interpolation.h"><Filter>frame_interpolation</Filter></ClInclude>
   </ItemGroup>
 </Project>

@@ -142,10 +142,8 @@
     <ClInclude Include="common\fps_target.h" />
     <ClInclude Include="common\games.h" />
     <ClInclude Include="common\limiter.h" />
-    <ClInclude Include="common\interpolation_diag.h" />
     <ClInclude Include="common\overlay.h" />
     <ClInclude Include="common\patch_util.h" />
-    <ClInclude Include="common\player_interpolation.h" />
     <ClInclude Include="common\sha256.h" />
     <ClInclude Include="editor_input_x64.h" />
     <ClInclude Include="d3d11_hook.h" />
@@ -173,4 +171,18 @@
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />
+  <ItemGroup>
+    <ClCompile Include="frame_interpolation\presentation_schedule.cpp" />
+    <ClCompile Include="frame_interpolation_method_A\full_redraw_d3d11.cpp" />
+    <ClCompile Include="frame_interpolation_method_A\game_specific.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="frame_interpolation\presentation_schedule.h" />
+    <ClInclude Include="frame_interpolation_method_A\full_redraw.h" />
+    <ClInclude Include="frame_interpolation_method_A\game_specific.h" />
+    <ClInclude Include="games\touhou6c_render.h" />
+    <ClInclude Include="games\touhou6nc_render.h" />
+    <ClInclude Include="frame_interpolation\interpolation_diag.h" />
+    <ClInclude Include="frame_interpolation\player_interpolation.h" />
+  </ItemGroup>
 </Project>

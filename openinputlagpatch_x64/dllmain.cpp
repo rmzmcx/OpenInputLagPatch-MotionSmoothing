@@ -15,6 +15,7 @@
 #include "patch_util.h"
 #include "x64_overlay.h"
 #include "x64_games.h"
+#include "frame_interpolation_method_A/full_redraw.h"
 
 namespace {
 volatile LONG crash_log_written;
@@ -337,6 +338,7 @@ void patcher_main() {
 		queue_ui_message(UiMessage_MissingPatchFunction, MB_ICONERROR, true);
 		return;
 	}
+	FullRedraw::Select(detection.game);
 	patch();
 }
 }

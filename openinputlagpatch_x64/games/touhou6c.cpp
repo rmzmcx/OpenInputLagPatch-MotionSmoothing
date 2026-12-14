@@ -9,8 +9,10 @@
 #include "d3d11_hook.h"
 #include "imgui_overlay_x64.h"
 #include "limiter.h"
+#include "frame_interpolation_method_A/full_redraw.h"
+#include "touhou6c_render.h"
 #include "patch_util.h"
-#include "player_interpolation.h"
+#include "frame_interpolation/player_interpolation.h"
 #include "x64_config.h"
 #include "x64_games.h"
 #include "touhou6c.h"
@@ -18,7 +20,7 @@
 #include "editor_input_x64.h"
 #endif
 
-namespace {
+namespace Th06c {
 constexpr uintptr_t kUpdateChainRva = 0x256B0;
 constexpr uintptr_t kPresentThunkRva = 0x755C0;
 constexpr uintptr_t kPresentCallRva = 0x25B0B;
@@ -35,16 +37,9 @@ constexpr uintptr_t kLegacySwapChainRva = 0x252530;
 constexpr uintptr_t kLegacySwapChainCallRva = 0x234EBD;
 constexpr uintptr_t kScreenChangeModeRva = 0x72180;
 constexpr uintptr_t kDwUserRva = 0xBC2580;
-constexpr uintptr_t kDrawTaskRootRva = 0x3EC5B0;
-constexpr uintptr_t kGameDrawCallbackRva = 0x366D0;
-constexpr uintptr_t kFadeDrawCallbackRva = 0x18AA0;
-constexpr uintptr_t kStageTransitionDrawCallbackRva = 0x24100;
-constexpr uintptr_t kAsciiManagerRva = 0x9552D0;
-constexpr uintptr_t kAsciiTextCount = 0x32B9C;
-constexpr uintptr_t kAsciiTextData = 0x22C3C;
-constexpr uintptr_t kAsciiTextStride = 0x32BA0;
+
 constexpr uintptr_t kAsciiTextCursorRva = 0x3E64A0;
-constexpr uintptr_t kFlushTextRva = 0x62330;
+
 constexpr uintptr_t kResetDrawStateRva = 0x591D0;
 constexpr uintptr_t kSaveDrawStateRva = 0x55730;
 constexpr uintptr_t kRestoreDrawStateRva = 0x55830;
@@ -59,8 +54,7 @@ constexpr uintptr_t kAnmColorOp = 0x1CB55;
 constexpr uintptr_t kAnmRenderMode = 0x1CB56;
 constexpr uintptr_t kAnmFocusFlag = 0x1CB57;
 constexpr uintptr_t kAnmCurrentSprite = 0x1CB58;
-constexpr size_t kDrawStateSize = 64;
-constexpr size_t kFadeDrawStateSize = 0x40;
+
 constexpr size_t kFadeManagerSize = 0x1178;
 constexpr uintptr_t kDrawOriginRva = 0xBC28FC;
 constexpr uintptr_t kDrawWidthRva = 0xBC2904;
@@ -80,7 +74,6 @@ constexpr size_t kBackgroundVmMax = 1024;
 constexpr uintptr_t kGameManagerContextRva = 0xBA73C0;
 constexpr uintptr_t kStageTransitionStateRva = 0x3ED010;
 constexpr size_t kStageTransitionStateSize = 0x7A0;
-constexpr size_t kTransitionProgress = 1980;
 
 constexpr uintptr_t kBulletManagerRva = 0x955410;
 constexpr uintptr_t kBulletSlotsOffset = 0x08;
@@ -152,14 +145,12 @@ constexpr size_t kPlayerStateRegionSize = 0x9C00;
 constexpr uintptr_t kBulletEffectStateRva = 0xB7D368;
 constexpr size_t kBulletEffectStateRegionSize = 0x2A000;
 constexpr size_t kGameManagerStateRegionSize = 0x11628;
-constexpr unsigned int kMaxExtras = 32;
 
 using UpdateChainFunction = char(__fastcall*)(void*);
 using MainLoopFunction = int64_t(__fastcall*)(int64_t);
 using PresentThunkFunction = int64_t(__fastcall*)();
 using ComposeFunction = int64_t(__fastcall*)(void*);
-using DrawTaskFunction = int64_t(__fastcall*)(void*);
-using FlushTextFunction = int64_t(__fastcall*)(void*, int, int, int, int);
+
 using ResetDrawStateFunction = void(__fastcall*)();
 using SaveDrawStateFunction = int64_t(__fastcall*)(void*, char);
 using RestoreDrawStateFunction = int64_t(__fastcall*)(void*);
@@ -206,9 +197,6 @@ uint32_t extra_presentations_total;
 uint32_t swapchain_creation_path;
 HRESULT swapchain_creation_result;
 
-double presentation_owed;
-double last_presentation_rate;
-double last_game_fps;
 
 struct MeasuredStep {
 	bool known;
@@ -311,7 +299,7 @@ double replay_slow_debt;
 
 void apply_replay_fast_rate();
 bool replay_slow_requested();
-void* draw_task_context(uintptr_t callback_rva);
+
 bool transition_draw_active();
 
 void clear_game_depth() {
@@ -876,182 +864,64 @@ void end_replay_slow() {
 	replay_slow_debt = 0.0;
 }
 
-unsigned int next_extra_presentations(LARGE_INTEGER& spacing) {
-	InterpolationDiag::BeginFrame();
-	spacing.QuadPart = 0;
-	const double rate = Limiter::PresentRate();
-	if (!interpolation_eligible() || rate <= Limiter::game_fps) {
-		presentation_owed = 0.0;
-		return 0;
-	}
-	if (rate != last_presentation_rate ||
-		Limiter::game_fps != last_game_fps) {
-		presentation_owed = 0.0;
-		last_presentation_rate = rate;
-		last_game_fps = Limiter::game_fps;
-	}
-	presentation_owed += rate / Limiter::game_fps - 1.0;
-	unsigned int extras = 0;
-	while (presentation_owed >= 1.0 - 1e-9 && extras < kMaxExtras) {
-		presentation_owed -= 1.0;
-		++extras;
-	}
-	if (presentation_owed < 0.0)
-		presentation_owed = 0.0;
-	else if (extras == kMaxExtras && presentation_owed >= 1.0)
-		presentation_owed = 0.0;
-	if (extras == 0)
-		return 0;
-	spacing.QuadPart = Limiter::FrameWait().QuadPart /
-		(LONGLONG)(extras + 1);
-	return spacing.QuadPart > 0 ? extras : 0;
-}
+static SceneState normal_scene;
 
-void flush_draw_text() {
-	uint8_t* ascii = *(uint8_t**)(game_base + kAsciiManagerRva);
-	if (ascii == nullptr)
-		return;
-	const int count = *(int*)(ascii + kAsciiTextCount);
-	if (count <= 0)
-		return;
-	((FlushTextFunction)(game_base + kFlushTextRva))(
-		ascii + kAsciiTextData, count, 4,
-		*(int*)(ascii + kAsciiTextStride), 1);
-	*(int*)(ascii + kAsciiTextCount) = 0;
-}
-
-bool render_draw_tasks() {
-	const uintptr_t game_draw_callback =
-		game_base + kGameDrawCallbackRva;
-	uint8_t* task = (uint8_t*)(game_base + kDrawTaskRootRva);
-	while (task != nullptr) {
-		DrawTaskFunction callback =
-			*(DrawTaskFunction*)(task + 0x08);
-		uint8_t* next = *(uint8_t**)(task + 0x28);
-		if (callback != nullptr) {
-			void* context = *(void**)(task + 0x38);
-			int* fade = nullptr;
-			int fade_after = 0;
-			uint8_t fade_draw_state[kFadeDrawStateSize] = {};
-			bool have_fade_draw_state = false;
-			uint8_t transition_state = 0;
-			bool have_transition_state = false;
-			if ((uintptr_t)callback == game_draw_callback) {
-				fade = (int*)context;
-				fade_after = fade[0];
-				const int target = fade[17792];
-				const int before = target != 0
-					? (fade_after > 0 ? fade_after - 1 : 0)
-					: (fade_after != 0 ? fade_after + 1 : 0);
-				fade[0] = before;
-			}
-			if ((uintptr_t)callback ==
-				game_base + kFadeDrawCallbackRva) {
-				memcpy(fade_draw_state, context, kFadeDrawStateSize);
-				have_fade_draw_state = true;
-			}
-			if ((uintptr_t)callback ==
-				game_base + kStageTransitionDrawCallbackRva) {
-				transition_state = *((uint8_t*)context + kTransitionProgress);
-				have_transition_state = true;
-			}
-			int64_t result = 0;
-			do {
-				result = callback(context);
-				if ((fade || have_fade_draw_state || have_transition_state) &&
-					draw_task_context((uintptr_t)callback - game_base) != context)
-					return false;
-			} while (result == 2);
-			flush_draw_text();
-			if (fade != nullptr)
-				fade[0] = fade_after;
-			if (have_fade_draw_state)
-				memcpy(context, fade_draw_state, kFadeDrawStateSize);
-			if (have_transition_state)
-				*((uint8_t*)context + kTransitionProgress) = transition_state;
-			if (result >= 3 && result <= 5)
-				return false;
-		}
-		task = next;
-	}
-	return true;
-}
-
-void run_extra_presentations(LARGE_INTEGER base) {
-	if (!d3d11_modules_loaded())
-		return;
-	LARGE_INTEGER spacing;
-	const unsigned int extras = next_extra_presentations(spacing);
-	if (extras == 0)
-		return;
-	// Reserve one normal pass for drawing the extra. Snapshot work and
-	// oversleep consume the same budget as drawing.
-	const LONGLONG start = Limiter::FrameStart().QuadPart;
-	const LONGLONG work = base.QuadPart - start;
-	const LONGLONG latest_start = start + Limiter::FrameWait().QuadPart - work;
-	if (!start || work < 0 || base.QuadPart + spacing.QuadPart > latest_start)
-		return;
+bool save_normal_draw(uint8_t* normal_draw_state) {
 	auto* anm = *(uint8_t**)(game_base + kAsciiManagerRva);
 	if (!anm || !same_scene(scene_state))
-		return;
-	uint8_t normal_draw_state[kDrawStateSize] = {};
-	static SceneState normal_scene;
+		return false;
 	capture_scene_state(normal_scene);
 	((SaveDrawStateFunction)(game_base + kSaveDrawStateRva))(
 		normal_draw_state, (char)*(anm + kAnmFocusFlag));
-	if (!save_snapshot(post_draw_snapshot, true))
-		return;
-	for (unsigned int k = 1; k <= extras; ++k) {
-		LARGE_INTEGER target;
-		target.QuadPart = base.QuadPart +
-			spacing.QuadPart * (LONGLONG)k;
-		if (!Limiter::WaitForExtra(target, latest_start) || !same_scene(scene_state))
-			break;
-		restore_snapshot(logic_snapshot, true);
-		prepare_scene_draw();
-		clear_game_depth();
-		const float t = (float)k / (float)(extras + 1);
-		if (!replay_slow_active &&
-			X64Config::InterpolateBulletsAndLasers) {
-			advance_bullets(t);
-			advance_lasers(t);
-		}
-		// The enclosing snapshot restores every field touched by the draw pass.
-		const bool player_projected = X64Config::InterpolatePlayerBody &&
-			advance_player_and_options(t);
-		if (!replay_slow_active &&
-			X64Config::InterpolatePlayerShots)
-			advance_player_shots(t);
-		InterpolationDiag::Report(
-			player_projected ? 1u : 0u,
-			player_projected &&
-				*(const uint8_t*)(game_base + kPlayerRva + kPlayerOptionsVisible) != 0 &&
-				(*(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 0 ||
-				 *(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 3)
-				? 2u
-				: 0u,
-			!replay_slow_active && X64Config::InterpolatePlayerShots
-				? projected_player_shot_count
-				: 0u,
-			!replay_slow_active && X64Config::InterpolateBulletsAndLasers
-				? projected_bullet_count
-				: 0u,
-			!replay_slow_active && X64Config::InterpolateBulletsAndLasers
-				? projected_laser_count
-				: 0u);
+	return save_snapshot(post_draw_snapshot, true);
+}
 
-		forget_anm_cache();
-		d3d11_clear_current_depth();
-		extra_render_active = true;
-		if (!render_draw_tasks()) {
-			extra_render_active = false;
-			break;
-		}
-		compose_original((void*)(game_base + kDwUserRva));
-		present_thunk_original();
-		extra_render_active = false;
-		++extra_presentations_total;
+bool prepare_extra_draw() {
+	if (!same_scene(scene_state))
+		return false;
+	restore_snapshot(logic_snapshot, true);
+	prepare_scene_draw();
+	clear_game_depth();
+	return true;
+}
+
+void project(float t) {
+	if (!replay_slow_active &&
+		X64Config::InterpolateBulletsAndLasers) {
+		advance_bullets(t);
+		advance_lasers(t);
 	}
+	// The enclosing snapshot restores every field touched by the draw pass.
+	const bool player_projected = X64Config::InterpolatePlayerBody &&
+		advance_player_and_options(t);
+	if (!replay_slow_active &&
+		X64Config::InterpolatePlayerShots)
+		advance_player_shots(t);
+	InterpolationDiag::Report(
+		player_projected ? 1u : 0u,
+		player_projected &&
+			*(const uint8_t*)(game_base + kPlayerRva + kPlayerOptionsVisible) != 0 &&
+			(*(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 0 ||
+			 *(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 3)
+			? 2u
+			: 0u,
+		!replay_slow_active && X64Config::InterpolatePlayerShots
+			? projected_player_shot_count
+			: 0u,
+		!replay_slow_active && X64Config::InterpolateBulletsAndLasers
+			? projected_bullet_count
+			: 0u,
+		!replay_slow_active && X64Config::InterpolateBulletsAndLasers
+			? projected_laser_count
+			: 0u);
+}
+
+void compose_and_present() {
+	compose_original((void*)(game_base + kDwUserRva));
+	present_thunk_original();
+}
+
+void restore_normal_draw(uint8_t* normal_draw_state) {
 	restore_snapshot(post_draw_snapshot, true);
 	restore_scene_state(normal_scene);
 	apply_scene_matrices(normal_scene.matrices);
@@ -1117,7 +987,7 @@ void write_diagnostic() {
 		frame_number, current_frame_updates, Limiter::game_fps,
 		Limiter::DisplayRefresh(), Limiter::PresentRate(),
 		extra_presentations_total,
-		presentation_owed, interpolation_eligible() ? 1 : 0);
+		FullRedraw::Phase(), interpolation_eligible() ? 1 : 0);
 	fprintf(file, "input 0x%08lX, previous 0x%08lX, mode %u, blocked %u\n",
 		(unsigned long)input, (unsigned long)previous,
 		*(const uint32_t*)(game_base + kGameModeRva),
@@ -1299,7 +1169,8 @@ int64_t __fastcall present_call_hook() {
 	else
 		memset(laser_motion, 0, sizeof(laser_motion));
 	Limiter::PollTargetFPS();
-	run_extra_presentations(normal_end);
+	if (d3d11_modules_loaded())
+		FullRedraw::Present11(normal_end);
 	if (replay_slow_active) {
 		++replay_slow_ticks;
 		if (replay_slow_ticks > replay_slow_frames) {
@@ -1580,6 +1451,7 @@ void apply_replay_fast_rate() {
 }
 
 void th06c_install_patches() {
+	using namespace Th06c;
 	if (installed)
 		return;
 	installed = true;
@@ -1607,5 +1479,6 @@ FPSTarget th06c_replay_callback() {
 }
 
 void th06c_apply_replay_fast_rate() {
+	using namespace Th06c;
 	apply_replay_fast_rate();
 }

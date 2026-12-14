@@ -31,22 +31,6 @@ bool Limiter::InterpolationAllowed() {
 	return !replay_skipping;
 }
 
-static unsigned int interpolation_extras_asked;
-static unsigned int interpolation_extras_dropped;
-
-void Limiter::NoteInterpolationExtras(unsigned int extras, unsigned int dropped) {
-	interpolation_extras_asked += extras;
-	interpolation_extras_dropped += dropped;
-}
-
-unsigned int Limiter::InterpolationExtrasAsked() {
-	return interpolation_extras_asked;
-}
-
-unsigned int Limiter::InterpolationExtrasDropped() {
-	return interpolation_extras_dropped;
-}
-
 double Limiter::PresentRate() {
 	if (X64Config::InterpolationFPS)
 		return (double)X64Config::InterpolationFPS;
