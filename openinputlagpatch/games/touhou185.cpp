@@ -5,14 +5,16 @@
 #include <string.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d9_hook.h"
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "pixel_snapping.h"
 #include "touhou185.h"
-#include "player_interpolation.h"
-#include "extra_state.h"
+#include "touhou185_render.h"
+#include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/sprite_motion.h"
 
 using namespace Touhou185;
 
@@ -39,111 +41,6 @@ static UINT th185_external_game_fps() {
 int __fastcall th185_window_update_hook(void* self) {
 	Limiter::Tick();
 	return CWindowManager__UpdateFast(self);
-}
-
-// The two frame functions at 0x475290 and 0x475480 both run the update chain, begin a scene,
-// reset and flush the sprite queue around the render chain, end the scene and present. Only the
-// pacing around that differs. These are the calls those two functions share.
-static auto th185_reset_sprite_queue = (void(*)())0x00480DC0;
-static auto th185_draw_sprite_queue = (void(__fastcall*)(void*))0x00480E10;
-static auto th185_render_objects = (void(*)())0x00401410;
-
-static void** const th185_sprite_manager = (void**)0x00529E88;
-static DWORD* const th185_render_flag = (DWORD*)0x004D5DE8;
-static const size_t th185_sprite_queue = 0xD8; // two floats in the sprite manager
-static float th185_sprite_queue_saved[2];
-
-static D3DVIEWPORT9 th185_scene_viewport = {};
-static D3DMATRIX th185_scene_view = {};
-static D3DMATRIX th185_scene_projection = {};
-static bool th185_scene_transforms;
-
-// thprac builds and draws its frame at these two return addresses, as it does on th18.
-static unsigned char* const th185_tool_frame_address = (unsigned char*)0x004013DD;
-static unsigned char* const th185_tool_draw_address = (unsigned char*)0x004014FA;
-
-// The ASCII manager's records start at +0xC24 and its per-frame record count is at +0x19224.
-// Drawing a menu string appends a record. Replaying the render walk without putting the count back
-// would draw the game's own text and then another copy from the extra pass.
-static void** const th185_text_object = (void**)0x004D7AD0;
-static const size_t th185_text_record_count = 0x19224;
-static unsigned int th185_text_records;
-
-static unsigned int th185_text_count() {
-	void* text = *th185_text_object;
-	return text != nullptr ? *(unsigned int*)((char*)text + th185_text_record_count) : 0;
-}
-
-static void th185_text_records_save() {
-	th185_text_records = th185_text_count();
-}
-
-static void th185_text_records_restore() {
-	void* text = *th185_text_object;
-	if (text != nullptr)
-		*(unsigned int*)((char*)text + th185_text_record_count) = th185_text_records;
-}
-
-// The stage object's two draw callbacks decrement the stage-clear timer and can create the fade
-// object. Reproducing the render chain would otherwise do that two or three times per game frame.
-// Only the fields those callbacks touch are put back after each extra pass.
-static const ExtraByteRange th185_stage_ranges[] = {
-	{ 0x032C, 0x08 },
-	{ 0x344C, 0x04 },
-	{ 0x3468, 0x24 },
-};
-static ExtraRangeState th185_stage_states[] = {
-	{ (void**)0x004D7AD8, th185_stage_ranges, _countof(th185_stage_ranges), 0x34A0 },
-	{ (void**)0x004D7AD4, th185_stage_ranges, _countof(th185_stage_ranges), 0x34A0 },
-};
-
-static bool th185_in_extra;
-
-static __declspec(noinline) bool th185_is_extra() {
-	return th185_in_extra;
-}
-
-// 0x425008 branches around the fade creation when the stage timer has reached 30. During an extra
-// render it always takes the branch, without creating another object or registering more tasks.
-static void __declspec(naked) th185_fade_create_branch() {
-	__asm {
-		push eax
-		push ecx
-		push edx
-		call th185_is_extra
-		test al, al
-		pop edx
-		pop ecx
-		pop eax
-		jne skip
-		cmp dword ptr [edi + 347Ch], 1Eh
-		jge skip
-		mov ecx, 0042500Eh
-		jmp ecx
-	skip:
-		mov ecx, 00425139h
-		jmp ecx
-	}
-}
-
-static void th185_render_hook() {
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device != nullptr) {
-		device->GetViewport(&th185_scene_viewport);
-		th185_scene_transforms =
-			SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th185_scene_view)) &&
-			SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th185_scene_projection));
-	}
-
-	void* sprites = *th185_sprite_manager;
-	if (sprites != nullptr) {
-		th185_sprite_queue_saved[0] = *(float*)((char*)sprites + th185_sprite_queue);
-		th185_sprite_queue_saved[1] = *(float*)((char*)sprites + th185_sprite_queue + 4);
-	}
-
-	ToolState::WatchFrameReady(th185_tool_frame_address, th185_tool_draw_address);
-	th185_text_records_save();
-	th185_render_objects();
 }
 
 // The game thread's update and draw flags. While either says the picture is held, an extra pass
@@ -288,20 +185,13 @@ static const size_t th185_tracked_max =
 	1 + th185_ability_companion_count + th185_ability_shot_count +
 	256;
 
-struct Th185SpriteMotion {
-	void* sprite;
-	unsigned int frame;
-	float last_x, last_y;
-	float delta_x, delta_y;
-};
-
 struct Th185TrackedSprite {
 	float* position;
 	unsigned int kind;
 	float saved[3];
 };
 
-static Th185SpriteMotion th185_motions[th185_tracked_max];
+static FrameInterpolation::SpriteMotion th185_motions[th185_tracked_max];
 static unsigned int th185_motion_frame = 1;
 static Th185TrackedSprite th185_tracked[th185_tracked_max];
 static size_t th185_tracked_count;
@@ -352,34 +242,8 @@ static void* th185_sprite_object(unsigned int id) {
 	return object;
 }
 
-static Th185SpriteMotion* th185_sprite_motion(void* sprite) {
-	Th185SpriteMotion* empty = nullptr;
-	Th185SpriteMotion* oldest = nullptr;
-	for (size_t i = 0; i < th185_tracked_max; ++i) {
-		Th185SpriteMotion& motion = th185_motions[i];
-		if (motion.sprite == sprite)
-			return &motion;
-		if (motion.sprite == nullptr) {
-			if (empty == nullptr)
-				empty = &motion;
-			continue;
-		}
-		if (motion.frame == th185_motion_frame)
-			continue;
-		if (oldest == nullptr || motion.frame < oldest->frame)
-			oldest = &motion;
-	}
-
-	Th185SpriteMotion* motion = empty != nullptr ? empty : oldest;
-	if (motion == nullptr)
-		return nullptr;
-	motion->sprite = sprite;
-	motion->frame = 0;
-	motion->last_x = 0.0f;
-	motion->last_y = 0.0f;
-	motion->delta_x = 0.0f;
-	motion->delta_y = 0.0f;
-	return motion;
+static FrameInterpolation::SpriteMotion* th185_sprite_motion(void* sprite) {
+	return FrameInterpolation::FindMotion(th185_motions, sprite, th185_motion_frame);
 }
 
 static void th185_track_sprite(unsigned int id, unsigned int kind) {
@@ -394,26 +258,13 @@ static void th185_track_sprite(unsigned int id, unsigned int kind) {
 			return;
 	}
 
-	Th185SpriteMotion* motion = th185_sprite_motion(position);
+	FrameInterpolation::SpriteMotion* motion = th185_sprite_motion(position);
 	if (motion == nullptr) {
 		++th185_sprites_untracked;
 		return;
 	}
 
-	if (motion->frame + 1 == th185_motion_frame) {
-		const float dx = position[0] - motion->last_x;
-		const float dy = position[1] - motion->last_y;
-		const bool sane = dx > -th185_sprite_max_step && dx < th185_sprite_max_step &&
-			dy > -th185_sprite_max_step && dy < th185_sprite_max_step;
-		motion->delta_x = sane ? dx : 0.0f;
-		motion->delta_y = sane ? dy : 0.0f;
-	} else {
-		motion->delta_x = 0.0f;
-		motion->delta_y = 0.0f;
-	}
-	motion->frame = th185_motion_frame;
-	motion->last_x = position[0];
-	motion->last_y = position[1];
+	motion->Measure(th185_motion_frame, position[0], position[1], th185_sprite_max_step);
 
 	Th185TrackedSprite& tracked = th185_tracked[th185_tracked_count++];
 	tracked.position = position;
@@ -539,22 +390,9 @@ static void th185_player_measure() {
 		(const char*)player + th185_player_shots, th185_player_shot_count);
 
 	float* body_position = (float*)((char*)player + th185_player_position);
-	Th185SpriteMotion* body_motion = th185_sprite_motion(body_position);
+	FrameInterpolation::SpriteMotion* body_motion = th185_sprite_motion(body_position);
 	if (body_motion != nullptr) {
-		if (body_motion->frame + 1 == th185_motion_frame) {
-			const float dx = body_position[0] - body_motion->last_x;
-			const float dy = body_position[1] - body_motion->last_y;
-			const bool sane = dx > -th185_sprite_max_step && dx < th185_sprite_max_step &&
-				dy > -th185_sprite_max_step && dy < th185_sprite_max_step;
-			body_motion->delta_x = sane ? dx : 0.0f;
-			body_motion->delta_y = sane ? dy : 0.0f;
-		} else {
-			body_motion->delta_x = 0.0f;
-			body_motion->delta_y = 0.0f;
-		}
-		body_motion->frame = th185_motion_frame;
-		body_motion->last_x = body_position[0];
-		body_motion->last_y = body_position[1];
+		body_motion->Measure(th185_motion_frame, body_position[0], body_position[1], th185_sprite_max_step);
 	}
 	if (th185_tracked_count < th185_tracked_max) {
 		Th185TrackedSprite& tracked = th185_tracked[th185_tracked_count++];
@@ -562,7 +400,7 @@ static void th185_player_measure() {
 		tracked.kind = th185_kind_body;
 	}
 	if (th185_tracked_count != 0) {
-		const Th185SpriteMotion* motion = th185_sprite_motion(th185_tracked[0].position);
+		const FrameInterpolation::SpriteMotion* motion = th185_sprite_motion(th185_tracked[0].position);
 		if (motion != nullptr) {
 			const float x = motion->delta_x < 0.0f ? -motion->delta_x : motion->delta_x;
 			const float y = motion->delta_y < 0.0f ? -motion->delta_y : motion->delta_y;
@@ -582,7 +420,7 @@ static void th185_player_measure() {
 	th185_track_scanned_sprites();
 }
 
-static const Th185SpriteMotion* th185_body_motion() {
+static const FrameInterpolation::SpriteMotion* th185_body_motion() {
 	if (th185_tracked_count == 0)
 		return nullptr;
 	return th185_sprite_motion(th185_tracked[0].position);
@@ -620,14 +458,14 @@ static PlayerInterpolation::Step th185_player_predicted_step() {
 
 static void th185_player_advance(float t) {
 	const PlayerInterpolation::Step predicted = th185_player_predicted_step();
-	const Th185SpriteMotion* body = th185_body_motion();
+	const FrameInterpolation::SpriteMotion* body = th185_body_motion();
 	const float extra_x = predicted.x - (body == nullptr ? 0.0f : body->delta_x);
 	const float extra_y = predicted.y - (body == nullptr ? 0.0f : body->delta_y);
 	for (size_t i = 0; i < th185_tracked_count; ++i) {
 		Th185TrackedSprite& tracked = th185_tracked[i];
 		for (int axis = 0; axis < 3; ++axis)
 			tracked.saved[axis] = tracked.position[axis];
-		const Th185SpriteMotion* motion = th185_sprite_motion(tracked.position);
+		const FrameInterpolation::SpriteMotion* motion = th185_sprite_motion(tracked.position);
 		const bool move = tracked.kind == th185_kind_shot
 			? Config::InterpolatePlayerShots
 			: tracked.kind == th185_kind_body
@@ -839,17 +677,6 @@ static void th185_lasers_undo() {
 // ---------------------------------------------------------------------------
 // Diagnostics and extra presentations
 // ---------------------------------------------------------------------------
-static const unsigned int th185_diag_frames_max = 300;
-static const unsigned int th185_diag_presents_max = 8;
-
-struct Th185DiagFrame {
-	LARGE_INTEGER base;
-	unsigned int presents;
-	LARGE_INTEGER present_time[th185_diag_presents_max];
-};
-
-static Th185DiagFrame th185_diag_frames[th185_diag_frames_max];
-static unsigned int th185_diag_count;
 static LARGE_INTEGER th185_perf_freq;
 
 // Set by th185_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
@@ -869,10 +696,7 @@ void th185_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	unsigned int count = th185_diag_count < th185_diag_frames_max
-		? th185_diag_count : th185_diag_frames_max;
-	unsigned int start = th185_diag_count < th185_diag_frames_max
-		? 0 : th185_diag_count % th185_diag_frames_max;
+	const unsigned int count = InterpolationDiag::HistorySize();
 
 	fprintf(file, "oilp frame interpolation diagnostics\n");
 	fprintf(file, "th185 interpolation build: generic-motion-v5\n");
@@ -908,9 +732,9 @@ void th185_diag_dump() {
 	double first = 0.0;
 	double last = 0.0;
 	for (unsigned int i = 0; i < count; ++i) {
-		const Th185DiagFrame& frame = th185_diag_frames[(start + i) % th185_diag_frames_max];
+		const auto& frame = InterpolationDiag::HistoryFrame(i);
 		fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-		for (unsigned int p = 0; p < frame.presents && p < th185_diag_presents_max; ++p)
+		for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
 			fprintf(file, " [%u] %.2fms", p,
 				(double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 /
 				(double)th185_perf_freq.QuadPart);
@@ -929,32 +753,7 @@ void th185_diag_dump() {
 	printf("Wrote oilp_diag.txt\n");
 }
 
-static void th185_extra_presentation(float t) {
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device == nullptr)
-		return;
-
-	device->BeginScene();
-	if (th185_scene_transforms) {
-		device->SetTransform(D3DTS_VIEW, &th185_scene_view);
-		device->SetTransform(D3DTS_PROJECTION, &th185_scene_projection);
-	}
-	if (th185_scene_viewport.Width != 0)
-		device->SetViewport(&th185_scene_viewport);
-
-	th185_reset_sprite_queue();
-	*th185_render_flag = 0xFF;
-	th185_draw_sprite_queue(*th185_sprite_manager);
-	*th185_render_flag = 0;
-	device->SetRenderState(D3DRS_FOGENABLE, 0);
-
-	void* sprites = *th185_sprite_manager;
-	if (sprites != nullptr) {
-		*(float*)((char*)sprites + th185_sprite_queue) = th185_sprite_queue_saved[0];
-		*(float*)((char*)sprites + th185_sprite_queue + 4) = th185_sprite_queue_saved[1];
-	}
-
-	ToolState::ReadyToDraw();
+void th185_project(float t) {
 	if (Config::InterpolateBulletsAndLasers)
 		th185_bullets_advance(t);
 	th185_player_advance(t);
@@ -966,21 +765,12 @@ static void th185_extra_presentation(float t) {
 		Config::InterpolatePlayerShots ? th185_shots_live : 0u,
 		Config::InterpolateBulletsAndLasers ? th185_bullets_in_play : 0u,
 		Config::InterpolateBulletsAndLasers ? th185_lasers_projected : 0u);
-	th185_text_records_restore();
-	extra_range_states_save(th185_stage_states);
-	th185_in_extra = true;
-	th185_render_objects();
-	th185_in_extra = false;
-	extra_range_states_restore(th185_stage_states);
+}
+
+void th185_restore_positions() {
 	th185_lasers_undo();
 	th185_player_undo();
 	th185_bullets_undo();
-
-	th185_draw_sprite_queue(*th185_sprite_manager);
-	device->SetTexture(0, nullptr);
-	device->EndScene();
-	d3d9_present_bypassing_hooks();
-	overlay_mark_presentation();
 }
 
 static HRESULT th185_present_hook() {
@@ -1004,48 +794,11 @@ static HRESULT th185_present_hook() {
 	Limiter::MarkFrameWorkEnd();
 	ToolState::WatchFrameDrawn();
 
-	unsigned int presents = 1;
-	LARGE_INTEGER present_time[th185_diag_presents_max];
-	present_time[0] = base;
-
-	double rate = Limiter::PresentRate();
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 &&
-		Limiter::InterpolationAllowed()) {
-		static bool rate_printed = false;
-		if (!rate_printed) {
-			rate_printed = true;
-			printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-				rate, rate / Limiter::game_fps);
-		}
-
-		LARGE_INTEGER spacing;
-		unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-		LARGE_INTEGER frame_wait = Limiter::FrameWait();
-		if (extras > 0 && spacing.QuadPart > 0) {
-			LARGE_INTEGER frame_start = Limiter::FrameStart();
-			LARGE_INTEGER frame_work = Limiter::FrameWork();
-			const LONGLONG latest_start = frame_start.QuadPart > 0 && frame_work.QuadPart > 0
-				? frame_start.QuadPart + frame_wait.QuadPart - frame_work.QuadPart : 0;
-
-			for (unsigned int k = 1; k <= extras; ++k) {
-				LARGE_INTEGER target;
-				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (!Limiter::WaitForExtra(target, latest_start))
-					break;
-				if (presents < th185_diag_presents_max)
-					QueryPerformanceCounter(&present_time[presents]);
-				++presents;
-				th185_extra_presentation((float)k / (float)(extras + 1));
-			}
-		}
-	}
-
-	Th185DiagFrame& frame = th185_diag_frames[th185_diag_count % th185_diag_frames_max];
-	frame.base = base;
-	frame.presents = presents;
-	for (unsigned int p = 0; p < th185_diag_presents_max; ++p)
-		frame.present_time[p] = p < presents ? present_time[p] : base;
-	++th185_diag_count;
+	using FrameInterpolation::Result;
+	FrameInterpolation::Run(SUCCEEDED(result), base, Limiter::FrameWork().QuadPart, [&](float t) {
+		FullRedraw::Present9(t);
+		return Result::Presented;
+	});
 
 	return result;
 }
@@ -1145,7 +898,7 @@ void th185_install_patches() {
 		for (DWORD address : render_calls) {
 			BYTE* call = (BYTE*)address;
 			if (call[0] == 0xE8) {
-				patch_call(address, (void*)th185_render_hook);
+				patch_call(address, (void*)FullRedraw::Render9);
 				++render_patched;
 			} else {
 				printf("th185 render call at 0x%x doesn't look like a known one, skipping!\n",

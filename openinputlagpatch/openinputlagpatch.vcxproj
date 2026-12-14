@@ -184,7 +184,6 @@
     <ClInclude Include="d3d8\d3d8types.h" />
     <ClInclude Include="d3d8_hook.h" />
     <ClInclude Include="d3d8_overlay.h" />
-    <ClInclude Include="interpolation_diag.h" />
     <ClInclude Include="overlay.h" />
     <ClInclude Include="window_mode.h" />
     <ClInclude Include="d3d9_overlay.h" />
@@ -213,7 +212,6 @@
     <ClInclude Include="limiter.h" />
     <ClInclude Include="overlay_font.h" />
     <ClInclude Include="patch_util.h" />
-    <ClInclude Include="player_interpolation.h" />
     <ClInclude Include="present_diag.h" />
     <ClInclude Include="replay_practice_end.h" />
     <ClInclude Include="sha256.h" />
@@ -244,4 +242,45 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <ItemGroup>
+    <ClCompile Include="frame_interpolation\presentation_schedule.cpp" />
+    <ClCompile Include="frame_interpolation_method_A\full_redraw_d3d8.cpp" />
+    <ClCompile Include="frame_interpolation_method_A\full_redraw_d3d9.cpp" />
+    <ClCompile Include="frame_interpolation_method_A\game_specific.cpp" />
+    <ClCompile Include="frame_interpolation\interpolation_diag.cpp" />
+    <ClCompile Include="frame_interpolation\interpolation_manager.cpp" />
+    <ClCompile Include="frame_interpolation_method_B\th15_render_cache.cpp" />
+    <ClCompile Include="frame_interpolation_method_B\d3d9_layers.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="frame_interpolation\presentation_schedule.h" />
+    <ClInclude Include="frame_interpolation_method_A\full_redraw.h" />
+    <ClInclude Include="frame_interpolation_method_A\game_specific.h" />
+    <ClInclude Include="games\touhou10_render.h" />
+    <ClInclude Include="games\touhou11_render.h" />
+    <ClInclude Include="games\touhou125_render.h" />
+    <ClInclude Include="games\touhou12_render.h" />
+    <ClInclude Include="games\touhou13_render.h" />
+    <ClInclude Include="games\touhou143_render.h" />
+    <ClInclude Include="games\touhou14_render.h" />
+    <ClInclude Include="games\touhou16_render.h" />
+    <ClInclude Include="games\touhou17_render.h" />
+    <ClInclude Include="games\touhou185_render.h" />
+    <ClInclude Include="games\touhou18_render.h" />
+    <ClInclude Include="games\touhou19_render.h" />
+    <ClInclude Include="games\touhou20_render.h" />
+    <ClInclude Include="games\touhou6_render.h" />
+    <ClInclude Include="games\touhou7_render.h" />
+    <ClInclude Include="games\touhou8_render.h" />
+    <ClInclude Include="games\touhou95_render.h" />
+    <ClInclude Include="games\touhou9_render.h" />
+    <ClInclude Include="frame_interpolation\projectile_motion.h" />
+    <ClInclude Include="frame_interpolation\sprite_motion.h" />
+    <ClInclude Include="frame_interpolation\interpolation_diag.h" />
+    <ClInclude Include="frame_interpolation\player_interpolation.h" />
+    <ClInclude Include="frame_interpolation\interpolation_manager.h" />
+    <ClInclude Include="frame_interpolation_method_A\extra_state.h" />
+    <ClInclude Include="frame_interpolation_method_B\d3d9_layers.h" />
+    <ClInclude Include="games\touhou15_render.h" />
+  </ItemGroup>
 </Project>

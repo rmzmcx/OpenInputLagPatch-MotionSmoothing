@@ -33,22 +33,6 @@ bool Limiter::InterpolationAllowed() {
 	return !replay_skipping && !Config::JuNOwenInstalled;
 }
 
-static unsigned int interpolation_extras_asked;
-static unsigned int interpolation_extras_dropped;
-
-void Limiter::NoteInterpolationExtras(unsigned int extras, unsigned int dropped) {
-	interpolation_extras_asked += extras;
-	interpolation_extras_dropped += dropped;
-}
-
-unsigned int Limiter::InterpolationExtrasAsked() {
-	return interpolation_extras_asked;
-}
-
-unsigned int Limiter::InterpolationExtrasDropped() {
-	return interpolation_extras_dropped;
-}
-
 #ifndef OILP_X64
 // The rate the frame interpolation should be presenting at (see limiter.h). This is what the games
 // that had interpolation before this worked out for themselves; the ones that come after call it.
@@ -72,72 +56,6 @@ double Limiter::PresentRate() {
 	return game_fps * (double)multiplier;
 }
 
-// How many extra presentations the frame gets, and how far apart they sit (see limiter.h)
-unsigned int Limiter::ExtraPresentations(double rate, LARGE_INTEGER& spacing) {
-	InterpolationDiag::BeginFrame();
-	spacing.QuadPart = 0;
-
-	// The game's own presentation is one of the frame's presentations, and the fraction is carried
-	// over to the next frame so a rate that isn't a multiple of the game's frame rate still
-	// averages out. One game runs per process, so the carry can live here rather than in each game.
-	static double presentations_owed = 0.0;
-	static double last_rate = 0.0;
-	static double last_game_fps = 0.0;
-
-	// The carry is a phase, not a debt: it only records the fraction of an extra presentation that
-	// is still due at the end of a frame. A logic frame always presents once, so the carry can
-	// never be negative. Start over when either rate changes, so credit from an old pacing state
-	// cannot delay the new one.
-	if (rate != last_rate || game_fps != last_game_fps) {
-		presentations_owed = 0.0;
-		last_rate = rate;
-		last_game_fps = game_fps;
-	}
-
-	// The interpolation can be switched off and on while the game is running. A presentation rate
-	// of zero ends the carry here, so a fraction left over from the old rate cannot add an extra
-	// presentation after it is switched back on.
-	if (rate <= 0.0 || game_fps <= 0.0) {
-		presentations_owed = 0.0;
-		return 0;
-	}
-
-	// At or below one presentation per logic frame there is no extra presentation to carry. The
-	// game's own present is already the minimum; dropping the fraction here keeps a fast logic
-	// rate from building negative credit that would have to be paid back after it returns to
-	// normal.
-	if (rate <= game_fps) {
-		presentations_owed = 0.0;
-		return 0;
-	}
-
-	presentations_owed += rate / game_fps - 1.0;
-
-	const unsigned int max_extras = 32;
-	unsigned int extras = 0;
-	while (presentations_owed >= 1.0 - 1e-9 && extras < max_extras) {
-		presentations_owed -= 1.0;
-		++extras;
-	}
-
-	// Keep only the fractional remainder. If the per-frame cap was reached, the presentations that
-	// could not be made now cannot be caught up later without a burst when the rate falls again,
-	// so discard that surplus instead of carrying it forward.
-	if (presentations_owed < 0.0)
-		presentations_owed = 0.0;
-	else if (extras == max_extras && presentations_owed >= 1.0)
-		presentations_owed = 0.0;
-
-	if (extras == 0)
-		return 0;
-
-	// In the steady state the game's own presents are one frame apart, so spreading the extras
-	// this far apart from the one that just happened puts them evenly between this frame and the
-	// next. Evenly spaced presentations are what keeps the motion looking even, since each one
-	// draws the state a little further along than the one before it.
-	spacing.QuadPart = wait_amount.QuadPart / (LONGLONG)(extras + 1);
-	return extras;
-}
 #endif
 
 // Initializes the limiter's timers, settings, etc

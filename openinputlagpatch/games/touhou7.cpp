@@ -6,11 +6,13 @@
 #include "patch_util.h"
 #include "d3d8_hook.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "touhou7.h"
+#include "touhou7_render.h"
 #include "config.h"
-#include "player_interpolation.h"
+#include "frame_interpolation/player_interpolation.h"
 
 using namespace Touhou7;
 
@@ -24,13 +26,9 @@ CTextureManager** CTextureManager::InstancePtr = (CTextureManager**)0x004B9E44;
 // on - see the stage 0 comment at the end of this file. These are the parts of it the hook itself
 // needs.
 static bool th7_interpolating;
-static bool th7_drew_frame;
-static void th7_begin_game_draw();
-static void th7_draw_pass();
+bool th7_drew_frame;
+
 static void th7_take_pending_screenshot();
-static void th7_player_measure();
-static void th7_shots_measure();
-static void th7_lasers_measure();
 
 static unsigned int th7_last_extra_presentations;
 
@@ -863,12 +861,6 @@ void th7_install_patches() {
 // game's own pass drew instead of stacking a copy of it on top, which is what th12 to th20 had to
 // deal with here.
 
-// The device the frame is drawn with and presented through. The game reads it from here itself
-// (0x43471A, 0x4345D1): g_Supervisor.d3dDevice
-static IDirect3DDevice8* th7_device() {
-    return *(IDirect3DDevice8**)0x00575958;
-}
-
 // The game's own calls the extra presentations make, at the addresses the game calls them from (see
 // the frame above). The draw chain takes no lock of its own here, so it can be run from inside the
 // frame the same way the game runs it.
@@ -878,7 +870,11 @@ static DWORD* th7_fog_enabled = (DWORD*)0x00575C0C;
 
 static auto th7_game_present = (void(__cdecl*)())0x004345C0; // 0x434A0E / 0x434A18
 
-static void th7_draw_pass() {
+void* th7_texture_manager() {
+    return *CTextureManager::InstancePtr;
+}
+
+void th7_draw_pass() {
     auto engine = CEngine::Instance;
 
     engine->d3d8_device->BeginScene();
@@ -889,192 +885,6 @@ static void th7_draw_pass() {
     CTextureManager__Flush(*CTextureManager::InstancePtr);
     engine->d3d8_device->SetTexture(0, 0);
     engine->d3d8_device->EndScene();
-}
-
-// What the frame's own draw was started with - an extra presentation has to start from the same
-// state, and in this game that state is not all on the device.
-//
-// The important one is g_Supervisor.viewport (0x575A18). The play field is drawn inside a viewport
-// of its own: GameManager::OnUpdate sets it to the arcade region, (32, 16, 384, 448)
-// (GameManager.cpp:143, at calc chain priority 2, so it is set before every draw), the HUD and the
-// full screen effects set it back to (0, 0, 640, 480) (Gui.cpp:1451, ScreenEffect.cpp:167), and the
-// menus set it to the arcade region again (AsciiManager.cpp:800). Two things read it:
-//
-//   - AnmManager::SyncRenderState calls SetViewport with it every time a sprite's camera mode
-//     changes (0x44EE18..0x44EE6C, the mode at AnmManager+0x2E4D4). That is what puts the play
-//     field's draws into the play field's viewport at all.
-//   - Stage::SetupCameraStageBackground builds the stage's camera out of its size
-//     (Stage.cpp:1126: centerX = Width/2, centerY = Height/2, aspectRatio = Width/Height,
-//     eyeZ = centerY / tan(fov/2)).
-//
-// So a pass that starts with the full screen viewport in there draws the whole 3D scene - the stage
-// background, the art around the play field, the bullets - through a camera built for 640x480 and
-// into a 640x480 viewport instead of the play field's. The background jumps, what belongs inside the
-// play field is no longer clipped to it, and the art at its sides is drawn over. That is what the
-// extras did: the value they found there was the one the frame's own pass had *ended* with, which is
-// the full screen one the HUD leaves behind - not the one that pass started with.
-//
-// Two more pieces of the same state: AnmManager's draw offset (AnmManager+0x18, a Float2 that
-// AnmManager.cpp:821 adds to every 2D quad and ScreenEffect.cpp:274 sets for the screen shake) and
-// its cached camera mode (AnmManager+0x2E4D4), which says where the viewport and the camera are set
-// up again - putting it back makes the extra pass run those setups in the same places the frame's
-// own pass ran them.
-//
-// The view and projection matrices are put back as well, off the device like the viewport (the
-// device's own viewport is the full screen one the game sets at 0x434799..0x4347D4 before the
-// calculation chain)).
-//
-// The matrices exist twice, and both have to be put back. g_Supervisor.viewMatrix /
-// projectionMatrix (0x575998 / 0x5759D8) are what the *drawing* projects with:
-// AnmManager::CalcProjectedTransform (0x4501A0) hands them to D3DXVec3Project for every
-// DrawProjected quad (AnmManager.cpp:1349..1366) - which is how the picture that shrinks into the
-// corner at the end of a stage is drawn - and Stage::RenderObjects culls and places the stage with
-// them (0x407CDE..0x407DA4 push all three globals). They are rewritten during a pass: by
-// GameManager::SetupCamera from the calculation chain, and by
-// GameManager::SetupCameraStageBackground from Stage_OnDrawLowPrio. A pass that only restores the
-// device's copies therefore project with the camera the last pass *ended* with, which is not the one
-// the pass it repeats started with whenever the calculation chain changes the camera between frames
-// (a stage transition does). Restoring both copies is the same rule the viewport and the offset
-// follow: an extra presentation starts from the state the game's own pass started from. (th06 needs
-// the same and has it; th08 sets both globals once in main.cpp:729 and never again, so it does not.)
-static D3DVIEWPORT8 th7_scene_device_viewport = {};
-static D3DVIEWPORT8 th7_scene_game_viewport = {};
-static D3DMATRIX th7_scene_view = {};
-static D3DMATRIX th7_scene_projection = {};
-static D3DMATRIX th7_scene_game_view = {};
-static D3DMATRIX th7_scene_game_projection = {};
-static bool th7_scene_captured = false;
-static bool th7_scene_transforms = false;
-static float th7_scene_offset[2] = {};
-static unsigned char th7_scene_camera_mode = 0;
-
-// g_Supervisor.viewport, and the AnmManager fields above
-static D3DVIEWPORT8* th7_game_viewport = (D3DVIEWPORT8*)0x00575A18;
-static D3DMATRIX* th7_game_view_matrix = (D3DMATRIX*)0x00575998;
-static D3DMATRIX* th7_game_projection_matrix = (D3DMATRIX*)0x005759D8;
-static const unsigned int th7_anm_offset = 0x18;
-static const unsigned int th7_anm_camera_mode = 0x2E4D4;
-
-// Where the user's tool builds its frame and where it draws it (see tool_state.h). thprac's th07
-// module hooks the return of Chain::RunCalcChain (0x42FDF8) with its "th07_update" hook to build
-// its overlay frame and the return of Chain::RunDrawChain (0x42FEB9) with its "th07_render" hook to
-// draw it; both are plain `ret`s, so the defaults are right for them.
-static unsigned char* th7_tool_frame_address = (unsigned char*)0x0042FDF8;
-static unsigned char* th7_tool_draw_address = (unsigned char*)0x0042FEB9;
-
-// Runs where the game's own draw starts: remembers what the frame is drawn with, and watches for
-// the tool's frame (its overlay is built by now, from the calculation chain's return, and drawn on
-// the return of the draw chain inside the block below).
-static void th7_begin_game_draw() {
-    IDirect3DDevice8* device = th7_device();
-    th7_scene_captured = device != nullptr;
-
-    if (device != nullptr) {
-        device->GetViewport(&th7_scene_device_viewport);
-        th7_scene_transforms = SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th7_scene_view)) &&
-                               SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th7_scene_projection));
-    }
-
-    // The state that is not on the device (see above)
-    th7_scene_game_viewport = *th7_game_viewport;
-    th7_scene_game_view = *th7_game_view_matrix;
-    th7_scene_game_projection = *th7_game_projection_matrix;
-
-    void* manager = *CTextureManager::InstancePtr;
-    if (manager != nullptr) {
-        th7_scene_offset[0] = *(float*)((char*)manager + th7_anm_offset);
-        th7_scene_offset[1] = *(float*)((char*)manager + th7_anm_offset + 4);
-        th7_scene_camera_mode = *(unsigned char*)((char*)manager + th7_anm_camera_mode);
-    }
-
-    // The frame's own movement of the player, its options and its own shots (see the stage 1
-    // comment below): sampled once a frame, where the calculation chain has already run. (With the
-    // game's own frame skip turned on a frame can run the calculation chain and the draw more than
-    // once; the sample is taken at the first of those, the same way th08 takes it, which leaves the
-    // extras projecting a frame's worth of movement the frame before the last one in that case.)
-    if (!th7_drew_frame) {
-        th7_player_measure();
-        th7_shots_measure();
-        th7_lasers_measure();
-    }
-
-    ToolState::WatchFrameReady(th7_tool_frame_address, th7_tool_draw_address);
-}
-
-// The AnmManager's cached copy of the texture it last bound (AnmManager+0x2E4CC, compared against
-// the sprite's texture at 0x44F3D0 in AnmManager::DrawInner and only re-bound when they differ).
-//
-// An extra presentation draws through the same manager, and the pass it repeats ended by setting
-// the device's texture to NULL (the block's last step) - and, with ShowOverlay on, by the patch's
-// overlay binding its own font texture, which a D3D8 state block does not put back. Either way the
-// device no longer holds what that cache says it holds, and since the manager only calls SetTexture
-// when the cache says it has to, the first sprites an extra draws would come out with whatever was
-// left bound. Forgetting the cache makes the pass bind what it draws, exactly the way the game's
-// own pass does when it starts a frame.
-//
-// (0x4B9E44 holds the manager the game itself draws through - see CTextureManager::InstancePtr.)
-static void th7_forget_anm_texture() {
-    void* manager = *CTextureManager::InstancePtr;
-    if (manager != nullptr)
-        *(void**)((char*)manager + 0x2E4CC) = nullptr;
-}
-
-// The state Supervisor::DrawFpsCounter (0x4390A5) works in. It is called from the draw chain (see
-// the comment above), so every extra presentation runs it once more, and this is what puts the
-// game's accounting back the way its own pass left it:
-//
-//     0x135E1F0  the count of passes since the last window started (0x4390C4..0x4390CE)
-//     0x135E2A0  when the window started, and 0x135E2A4 whether it has one
-//                (the two only exist for the timeGetTime path, 0x4390E0..0x439157; the half
-//                second timing the game uses here goes through the performance counter at
-//                0x135E298 - 0x4392AF..0x439321 - off g_Supervisor.perfFrequency at 0x575BBC)
-//     0x135DFEC  how many 500ms windows have been counted (0x439326..0x43934B)
-//     0x135E0F0  the "%.02ffps" text the count is drawn as (sprintf at 0x43918D)
-//     0x135DFF0  the replay speed text ("%2d", sprintf at 0x43928E)
-//     0x575AD0 / 0x575AD4  Supervisor::framerateMultiplier and fpsAccumulator, the frame rate
-//                correction the count drives (0x4391BB..0x439251); their ratio is the frame rate a
-//                replay is recorded with (ReplayManager.cpp:626, ResultScreen.cpp:1176)
-//     0x575AD8  Supervisor::curFps, the rounded frame rate (0x439274)
-//
-// They are saved and put back as one block, which is what keeps the game's own reading of its frame
-// rate at 60 no matter how many times a frame is presented.
-struct Th7FpsState {
-    unsigned int frames_since_last_time; // 0x135E1F0
-    unsigned int last_time;              // 0x135E2A0
-    unsigned int last_time_valid;        // 0x135E2A4
-    LARGE_INTEGER perf_counter;          // 0x135E298
-    unsigned int update_counter;         // 0x135DFEC
-    char fps_text[256];                  // 0x135E0F0
-    char replay_text[256];               // 0x135DFF0
-    float framerate_multiplier;          // 0x575AD0
-    float fps_accumulator;               // 0x575AD4
-    short cur_fps;                       // 0x575AD8
-};
-
-static void th7_fps_state_save(Th7FpsState* state) {
-    state->frames_since_last_time = *(unsigned int*)0x0135E1F0;
-    state->last_time = *(unsigned int*)0x0135E2A0;
-    state->last_time_valid = *(unsigned int*)0x0135E2A4;
-    state->perf_counter = *(LARGE_INTEGER*)0x0135E298;
-    state->update_counter = *(unsigned int*)0x0135DFEC;
-    memcpy(state->fps_text, (void*)0x0135E0F0, sizeof(state->fps_text));
-    memcpy(state->replay_text, (void*)0x0135DFF0, sizeof(state->replay_text));
-    state->framerate_multiplier = *(float*)0x00575AD0;
-    state->fps_accumulator = *(float*)0x00575AD4;
-    state->cur_fps = *(short*)0x00575AD8;
-}
-
-static void th7_fps_state_restore(const Th7FpsState* state) {
-    *(unsigned int*)0x0135E1F0 = state->frames_since_last_time;
-    *(unsigned int*)0x0135E2A0 = state->last_time;
-    *(unsigned int*)0x0135E2A4 = state->last_time_valid;
-    *(LARGE_INTEGER*)0x0135E298 = state->perf_counter;
-    *(unsigned int*)0x0135DFEC = state->update_counter;
-    memcpy((void*)0x0135E0F0, state->fps_text, sizeof(state->fps_text));
-    memcpy((void*)0x0135DFF0, state->replay_text, sizeof(state->replay_text));
-    *(float*)0x00575AD0 = state->framerate_multiplier;
-    *(float*)0x00575AD4 = state->fps_accumulator;
-    *(short*)0x00575AD8 = state->cur_fps;
 }
 
 // ---------------------------------------------------------------------------
@@ -1303,7 +1113,7 @@ static unsigned int th7_shots_projected;
 static float th7_player_step_length;
 
 // Called once a frame, from the frame's own draw (see th7_begin_game_draw)
-static void th7_player_measure() {
+void th7_player_measure() {
     const float* pos = (const float*)(th7_player + th7_player_pos_offset);
     th7_step(&th7_player_step, pos, 0.0f);
     th7_player_step_length = (float)sqrt((double)(th7_player_step.step[0] * th7_player_step.step[0] +
@@ -1325,7 +1135,7 @@ static void th7_shots_note_spawn_pass() {
     }
 }
 
-static void th7_shots_measure() {
+void th7_shots_measure() {
     th7_shots_in_play = 0;
     th7_shots_flying = 0;
     th7_shots_exploding = 0;
@@ -1553,7 +1363,7 @@ static unsigned int th7_lasers_in_play;
 static unsigned int th7_lasers_angle_jumps;
 
 // Called once a frame, from the frame's own draw, next to th7_shots_measure
-static void th7_lasers_measure() {
+void th7_lasers_measure() {
     th7_lasers_in_play = 0;
     th7_lasers_angle_jumps = 0;
 
@@ -1651,113 +1461,8 @@ static void th7_lasers_undo() {
     th7_lasers_moved_count = 0;
 }
 
-// One extra presentation of the frame: the block the game draws a frame with, once more, so the
-// state the game is in is drawn and presented again.
-//
-// t is where this presentation sits between the game's own one and the next one, i.e. how far the
-// objects it draws are moved forward; t = 0 is the state the game's own presentation showed. The
-// stage 1 code below projects the objects forward by it.
-static void th7_extra_presentation(float t) {
-    IDirect3DDevice8* device = th7_device();
-    if (device == nullptr)
-        return;
-
-    // Put back what the frame's own draw was started with (see th7_begin_game_draw) - the viewport
-    // the game's own drawing reads as well as the one the device has, and the manager's own state
-    if (th7_scene_captured) {
-        *th7_game_viewport = th7_scene_game_viewport;
-        // Both copies of the camera: the game's own, which the drawing projects with, and the device's
-        *th7_game_view_matrix = th7_scene_game_view;
-        *th7_game_projection_matrix = th7_scene_game_projection;
-        device->SetViewport(&th7_scene_device_viewport);
-        if (th7_scene_transforms) {
-            device->SetTransform(D3DTS_VIEW, &th7_scene_view);
-            device->SetTransform(D3DTS_PROJECTION, &th7_scene_projection);
-        }
-
-        void* manager = *CTextureManager::InstancePtr;
-        if (manager != nullptr) {
-            *(float*)((char*)manager + th7_anm_offset) = th7_scene_offset[0];
-            *(float*)((char*)manager + th7_anm_offset + 4) = th7_scene_offset[1];
-            *(unsigned char*)((char*)manager + th7_anm_camera_mode) = th7_scene_camera_mode;
-        }
-    }
-
-    // Whatever was left bound is not what the manager thinks it is (see th7_forget_anm_texture)
-    th7_forget_anm_texture();
-
-    // The tool's overlay is drawn from the return of the draw chain inside this block, so it has to
-    // know its frame is ready to be drawn again
-    ToolState::ReadyToDraw();
-
-    // Where the bullets are a fraction of a frame on from here; put back right after the pass drew
-    // them (see the stage 1 comment above)
-    const bool interpolateBulletsAndLasers = Config::InterpolateBulletsAndLasers != FALSE;
-    const bool interpolatePlayerBody = Config::InterpolatePlayerBody != FALSE;
-    const bool interpolatePlayerShots = Config::InterpolatePlayerShots != FALSE;
-    if (interpolateBulletsAndLasers) {
-        th7_bullets_advance(t);
-    }
-    if (interpolatePlayerBody) {
-        th7_player_advance(t);
-    }
-    if (interpolatePlayerShots) {
-        th7_shots_advance(t);
-    }
-    if (interpolateBulletsAndLasers) {
-        th7_lasers_advance(t);
-    }
-    const bool gameplay = CEngine::Instance->state == 2;
-    const int player_state = *(const signed char*)(th7_player + th7_player_state_offset);
-    const bool options_drawn =
-        *(const signed char*)(th7_player + th7_player_option_state_offset) != 0 &&
-        (player_state == 0 || player_state == 3 || player_state == 4);
-    InterpolationDiag::Report(
-        gameplay && interpolatePlayerBody ? 1u : 0u,
-        gameplay && interpolatePlayerBody && options_drawn ? 2u : 0u,
-        gameplay && interpolatePlayerShots ? th7_shots_projected : 0u,
-        gameplay && interpolateBulletsAndLasers ? th7_bullets_projected : 0u,
-        gameplay && interpolateBulletsAndLasers ? th7_lasers_projected : 0u);
-
-    // The game counts its own frame rate off this pass (see the comment above), so its state is put
-    // back around it: the extras draw the same frame rate text the game's own pass drew, and the
-    // game's own accounting never sees them
-    Th7FpsState fps;
-    th7_fps_state_save(&fps);
-    th7_draw_pass();
-    th7_fps_state_restore(&fps);
-
-    if (interpolateBulletsAndLasers)
-        th7_bullets_undo();
-    if (interpolatePlayerBody) {
-        th7_player_undo();
-    }
-    if (interpolatePlayerShots)
-        th7_shots_undo();
-    if (interpolateBulletsAndLasers)
-        th7_lasers_undo();
-
-    // Presented with the device's own Present, without the hooks other patches and tools put in
-    // front of it (see d3d8_present_bypassing_hooks, the same thing th08, th19 and th20 do): a
-    // tool's present hook measures the input latency from the input poll to the next present, which
-    // only means anything when there is one present per game frame - with the extras it would
-    // report a fraction of a frame and take the extra presentations into the average. The patch's
-    // own overlay is drawn from that path as well, so it stays on every presentation.
-    d3d8_present_bypassing_hooks();
-}
-
 // Diagnostics: press U to write the presentation timing of the last frames to oilp_diag.txt (the
 // same file name and ring buffer shape the th08 to th20 diagnostics use)
-static const unsigned int th7_diag_frames_max = 300;
-
-static const unsigned int th7_diag_presents_max = 8;
-struct Th7DiagFrame {
-    LARGE_INTEGER base;                                 // the game's own present of the frame
-    unsigned int presents;
-    LARGE_INTEGER present_time[th7_diag_presents_max];  // when each presentation happened
-};
-static Th7DiagFrame th7_diag_frames[th7_diag_frames_max];
-static unsigned int th7_diag_count;
 static LARGE_INTEGER th7_diag_perf_freq;
 
 void th7_diag_dump() {
@@ -1773,8 +1478,7 @@ void th7_diag_dump() {
     if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
         return;
 
-    unsigned int count = th7_diag_count < th7_diag_frames_max ? th7_diag_count : th7_diag_frames_max;
-    unsigned int start = th7_diag_count < th7_diag_frames_max ? 0 : th7_diag_count % th7_diag_frames_max;
+    const unsigned int count = InterpolationDiag::HistorySize();
 
     fprintf(file, "oilp frame interpolation diagnostics\n");
     fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f, display refresh: %uHz\n",
@@ -1786,7 +1490,7 @@ void th7_diag_dump() {
         unsigned int gate_calls = 0;
         D3D8Hook::PresentGateStats(&gate_calls);
         fprintf(file, "interpolation gate: %u extra(s) asked, %u dropped; d3d8 presents %u call(s)\n",
-                Limiter::InterpolationExtrasAsked(), Limiter::InterpolationExtrasDropped(),
+                InterpolationDiag::ExtrasAsked(), InterpolationDiag::ExtrasDropped(),
                 gate_calls);
     }
     // The game's own frame rate accounting, from its own side (see Th7FpsState): the rate it last
@@ -1832,9 +1536,9 @@ void th7_diag_dump() {
     double first = 0.0;
     double last = 0.0;
     for (unsigned int i = 0; i < count; ++i) {
-        const Th7DiagFrame& frame = th7_diag_frames[(start + i) % th7_diag_frames_max];
+        const auto& frame = InterpolationDiag::HistoryFrame(i);
         fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-        for (unsigned int p = 0; p < frame.presents && p < th7_diag_presents_max; ++p)
+        for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
             fprintf(file, " [%u] %.2fms", p,
                     (double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 /
                         (double)th7_diag_perf_freq.QuadPart);
@@ -1897,6 +1601,44 @@ static void th7_take_pending_screenshot() {
     th7_game_take_screenshot(*CTextureManager::InstancePtr, nullptr);
 }
 
+void th7_project(float t, bool interpolateBulletsAndLasers, bool interpolatePlayerBody, bool interpolatePlayerShots) {
+    if (interpolateBulletsAndLasers) {
+        th7_bullets_advance(t);
+    }
+    if (interpolatePlayerBody) {
+        th7_player_advance(t);
+    }
+    if (interpolatePlayerShots) {
+        th7_shots_advance(t);
+    }
+    if (interpolateBulletsAndLasers) {
+        th7_lasers_advance(t);
+    }
+    const bool gameplay = CEngine::Instance->state == 2;
+    const int player_state = *(const signed char*)(th7_player + th7_player_state_offset);
+    const bool options_drawn =
+        *(const signed char*)(th7_player + th7_player_option_state_offset) != 0 &&
+        (player_state == 0 || player_state == 3 || player_state == 4);
+    InterpolationDiag::Report(
+        gameplay && interpolatePlayerBody ? 1u : 0u,
+        gameplay && interpolatePlayerBody && options_drawn ? 2u : 0u,
+        gameplay && interpolatePlayerShots ? th7_shots_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th7_bullets_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th7_lasers_projected : 0u);
+}
+
+void th7_restore_positions(bool interpolateBulletsAndLasers, bool interpolatePlayerBody, bool interpolatePlayerShots) {
+    if (interpolateBulletsAndLasers)
+        th7_bullets_undo();
+    if (interpolatePlayerBody) {
+        th7_player_undo();
+    }
+    if (interpolatePlayerShots)
+        th7_shots_undo();
+    if (interpolateBulletsAndLasers)
+        th7_lasers_undo();
+}
+
 // Presents the frame the game just drew, and then the extra presentations the config asked for.
 // The game calls this from the two exits of GameWindow::Render (0x434A0E and 0x434A18); both are
 // plain calls to the static GameWindow::Present (0x4345C0), which takes no arguments.
@@ -1919,80 +1661,18 @@ static void th7_present_hook() {
     // The tool has drawn its frame by now: the other half of watching for its frame state
     ToolState::WatchFrameDrawn();
 
-    LARGE_INTEGER present_time[th7_diag_presents_max] = {};
-    unsigned int presents = 1;
-    present_time[0] = base;
-
     // The extras have nothing to draw in a frame the game didn't (see the frame skip note above),
     // and nothing to add while the presents are being thinned out - that is there to keep a frame
     // rate above the display's from being throttled by its presents, and extras would undo it
-    if (th7_drew_frame && Limiter::InterpolationAllowed()) {
-        double rate = Limiter::PresentRate();
-        if (rate > 0.0) {
-            static bool rate_printed = false;
-            if (!rate_printed) {
-                rate_printed = true;
-                printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-                       rate, rate / Limiter::game_fps);
-            }
-        }
-
-        LARGE_INTEGER spacing;
-        unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-        th7_last_extra_presentations = extras;
-        unsigned int dropped = 0;
-
-        // Where the game's own part of this frame started, so the extras can tell whether they
-        // still fit before the next frame is due
-        LARGE_INTEGER frame_start = Limiter::FrameStart();
-        LARGE_INTEGER frame_wait = Limiter::FrameWait();
-        LARGE_INTEGER game_work;
-        game_work.QuadPart = base.QuadPart - frame_start.QuadPart;
-
-        if (extras > 0 && spacing.QuadPart > 0) {
-            // The presentations can't run past the end of the frame either: the limiter starts the
-            // next frame one frame after this one started, and a frame that overruns it makes it
-            // fall behind (and resync). An extra presentation costs about as much as the game's own
-            // pass did, so the ones that wouldn't fit are dropped - the frame is then presented
-            // fewer times, but never late.
-            const LONGLONG latest_start = frame_start.QuadPart > 0 && game_work.QuadPart > 0
-                ? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
-
-            for (unsigned int k = 1; k <= extras; ++k) {
-                LARGE_INTEGER target;
-                target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-                if (!Limiter::WaitForExtra(target, latest_start)) {
-                    dropped += extras - k + 1;
-                    break;
-                }
-
-                if (presents < th7_diag_presents_max)
-                    QueryPerformanceCounter(&present_time[presents]);
-                ++presents;
-
-                // Where this presentation sits between the game's own one and the next one: the
-                // presentations of one game frame are spread evenly over it, so the k-th of
-                // extras + 1 of them draws the state k/(extras + 1) frames along
-                th7_extra_presentation((float)k / (float)(extras + 1));
-            }
-        }
-        Limiter::NoteInterpolationExtras(extras, dropped);
-    }
+    using FrameInterpolation::Result;
+    th7_last_extra_presentations = FrameInterpolation::Run(th7_drew_frame, base, base.QuadPart - Limiter::FrameStart().QuadPart, [&](float t) {
+        FullRedraw::Present8(t);
+        return Result::Presented;
+    });
 
     th7_drew_frame = false;
 
-    // Record the frame for the diagnostics
-    {
-        Th7DiagFrame& frame = th7_diag_frames[th7_diag_count % th7_diag_frames_max];
-        frame.base = base;
-        frame.presents = presents;
-        for (unsigned int p = 0; p < th7_diag_presents_max; ++p)
-            frame.present_time[p] = p < presents ? present_time[p] : present_time[0];
-        ++th7_diag_count;
-    }
-
 }    
-
 
 // Takes over the two present calls the frame ends with
 static void th7_install_interpolation() {

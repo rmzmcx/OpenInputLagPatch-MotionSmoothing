@@ -107,6 +107,7 @@ namespace OilpImgui {
 	};
 
 	static const OptionName kOptionName[] = {
+		{ "InterpolationMethod", "Interpolation method", "补帧方案", "補間方式" },
 		{ "UseInGameImguiOverlay", "In-game settings", "游戏内设置界面", "ゲーム内設定画面" },
 		{ "ShowPatchAppliedMessage", "Startup notice", "启动提示", "起動時の通知" },
 		{ "ShowInterpolationDiagnostics", "Interpolation diagnostics", "显示补帧诊断数据", "補間診断を表示" },
@@ -169,6 +170,7 @@ namespace OilpImgui {
 	};
 
 	static const OptionHelp kOptionHelp[] = {
+		{ "InterpolationMethod", "A redraws the scene. B caches layers and redraws moving objects. Restart TH15 to apply.", "A 完整重绘场景。B 缓存图层并重绘补帧对象。重启 th15 后生效。", "A は画面全体を再描画します。B はレイヤーを保存し、補間対象を再描画します。th15 の再起動後に反映されます。" },
 		{ "UseInGameImguiOverlay", "0 turns the in-game settings window off completely.", "关闭后游戏内设置界面完全不可用。", "0 でゲーム内設定画面を完全に無効にします。" },
 		{ "ShowPatchAppliedMessage", "Whether the short notice that the patch is running is shown on startup.", "启动时是否在右下角显示补丁已生效的提示。", "起動時にパッチが動作中であることを右下に表示するかどうか。" },
 		{ "ShowInterpolationDiagnostics", "Shows the current interpolation object counts in the information tab. Only the information page changes.", "在信息页显示当前补帧对象的数量。只影响信息页的显示。", "情報タブに現在の補間対象の数を表示します。表示のみに影響します。" },
@@ -229,6 +231,10 @@ namespace OilpImgui {
 	static const char* const kSleepChoices[2][3] = {
 		{ "High-precision wait", "高精度等待", "高精度待機" },
 		{ "vpatch's wait", "vpatch 的等待方式", "vpatch の待機方式" },
+	};
+	static const char* const kMethodChoices[2][3] = {
+		{ "A - Full redraw", "A - 完整重绘", "A - 全体再描画" },
+		{ "B - Layer cache", "B - 图层缓存", "B - レイヤーキャッシュ" },
 	};
 	static const char* const kRefreshChoices[3][3] = {
 		{ "Display rate", "显示器刷新率", "ディスプレイ" },
@@ -308,6 +314,7 @@ namespace OilpImgui {
 		}
 
 		RegisterChoices("Interpolation", kInterpolationForms, 5);
+		RegisterChoices("InterpolationMethod", kMethodChoices, 2);
 		RegisterChoices("Sleep", kSleepChoices, 2);
 		RegisterChoices("FullscreenRefreshRate", kRefreshChoices, 3);
 		RegisterChoices("ShowOverlay", kOverlayChoices, 4);
@@ -1256,6 +1263,9 @@ namespace OilpImgui {
 		if (Config::JuNOwenInstalled)
 			ImGui::TextWrapped("%s", T("config.junowen"));
 		ImGui::BeginDisabled(Config::JuNOwenInstalled);
+		if (detect_game() == TouhouGame::Th15)
+			OptionChoice("InterpolationMethod", &Config::InterpolationMethod,
+				L"Rendering", L"InterpolationMethod", kMethodChoices, 2, true);
 		{
 			int form = 3;
 			if (Config::InterpolationFPS > 0)

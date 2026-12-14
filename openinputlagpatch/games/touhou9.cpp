@@ -4,12 +4,14 @@
 #include <string.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d8_hook.h"
 #include "tool_state.h"
 #include "touhou9.h"
+#include "touhou9_render.h"
 #include "config.h"
-#include "player_interpolation.h"
-#include "interpolation_diag.h"
+#include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/interpolation_diag.h"
 
 using namespace Touhou9;
 
@@ -17,15 +19,14 @@ CEngine* CEngine::Instance = (CEngine*)0x004B3100;
 CGame* CGame::Instance = (CGame*)0x004A7D90;
 
 static unsigned int th9_window_update_calls;
-static unsigned int th9_diag_draw_calls;
+unsigned int th9_diag_draw_calls;
 static unsigned int th9_diag_extra_presentations;
 static unsigned int th9_diag_last_extras;
-static unsigned int th9_d3d_state_failures;
-static bool th9_drew_frame;
-static bool th9_interpolation_installed;
-static bool th9_in_extra_draw;
+unsigned int th9_d3d_state_failures;
+bool th9_drew_frame;
+bool th9_interpolation_installed;
+bool th9_in_extra_draw;
 
-int __fastcall th9_render_hook(void* chain);
 char th9_present_hook();
 static bool th9_paused();
 
@@ -52,182 +53,21 @@ static unsigned char* th9_side_slot(unsigned int player_offset, int side) {
     return *(unsigned char**)(player_offset + (unsigned int)side * 0x38);
 }
 
-static unsigned char* th9_player(int side) {
+unsigned char* th9_player(int side) {
     return th9_side_slot(0x004A7D94, side);
 }
 
-static unsigned char* th9_bullet_manager(int side) {
+unsigned char* th9_bullet_manager(int side) {
     return th9_side_slot(0x004A7D98, side);
 }
 
-static unsigned char* th9_bgscroll(int side) {
+unsigned char* th9_bgscroll(int side) {
     return th9_side_slot(0x004A7D90, side);
 }
 
-static void* th9_bgscroll_data(int side) {
+void* th9_bgscroll_data(int side) {
     unsigned char* background = th9_bgscroll(side);
     return background != nullptr ? *(void**)(background + 2096) : nullptr;
-}
-
-static unsigned char* th9_anm_manager() {
-    return *(unsigned char**)0x004DC550;
-}
-
-static IDirect3DDevice8* th9_device() {
-    return *(IDirect3DDevice8**)0x004B3108;
-}
-
-static const unsigned int th9_engine = 0x004B3100;
-static const unsigned int th9_engine_size = 0x7B0;
-static const unsigned int th9_effect_vms = 0x004B38B0;
-static const unsigned int th9_effect_vm_size = 0x2A4;
-static const unsigned int th9_effect_vm_count = 3;
-static const unsigned int th9_text_manager = 0x004CE458;
-static const unsigned int th9_text_manager_size = 0xC900;
-static const unsigned int th9_bgscroll_size = 0x65C4;
-static const unsigned int th9_anm_texture = 0x12880;
-static const unsigned int th9_anm_counters = 0x14;
-static const unsigned int th9_anm_vertex_count = 0x128E4;
-static const unsigned int th9_anm_vertex_pointer1 = 0x2B28E8;
-static const unsigned int th9_anm_vertex_pointer2 = 0x2B28EC;
-
-struct Th9AnmState {
-    unsigned int texture;
-    unsigned int counter14;
-    unsigned int counter18;
-    unsigned char blend_caches[4];
-    unsigned int vertex_count;
-    unsigned int vertex_pointer1;
-    unsigned int vertex_pointer2;
-    float shake_x;
-    float shake_y;
-};
-
-struct Th9FpsState {
-    unsigned int draw_count;       // 0x4B42CC
-    unsigned int window_ms;        // 0x4B42C4
-    unsigned int window_valid;     // 0x4B42C8
-    unsigned int qpc_frequency;    // 0x4B3844
-    unsigned int measured_count;   // 0x4B42B8
-    unsigned int perf_low;         // 0x4B42BC
-    unsigned int perf_high;        // 0x4B42C0
-    float lag_amount;              // 0x4B36C4
-    float lag_total;               // 0x4B36C0
-    short rounded_rate;            // 0x4B36C8
-    unsigned char fps_text[0x100];  // 0x4B40B8
-    unsigned char text_buffer[0x100]; // 0x4B41B8
-};
-
-struct Th9DrawState {
-    // The three per-field shake offsets live at 0x4B3260 + side * 0xF0, inside the
-    // engine object this block already covers. AnmManager's global shake offset is
-    // outside that object and is stored in Th9AnmState.
-    unsigned char engine[th9_engine_size];
-    unsigned char effects[th9_effect_vm_count * th9_effect_vm_size];
-    unsigned char text[th9_text_manager_size];
-    unsigned char bgscroll[2][th9_bgscroll_size];
-    void* bgscroll_object[2];
-    void* bgscroll_data[2];
-    void* player_object[2];
-    void* bullet_object[2];
-    Th9AnmState anm;
-    Th9FpsState fps;
-};
-
-static Th9DrawState th9_draw_state;
-static Th9DrawState th9_live_state;
-
-static void th9_fps_state_save(Th9FpsState* state) {
-    state->draw_count = *(unsigned int*)0x004B42CC;
-    state->window_ms = *(unsigned int*)0x004B42C4;
-    state->window_valid = *(unsigned int*)0x004B42C8;
-    state->qpc_frequency = *(unsigned int*)0x004B3844;
-    state->measured_count = *(unsigned int*)0x004B42B8;
-    state->perf_low = *(unsigned int*)0x004B42BC;
-    state->perf_high = *(unsigned int*)0x004B42C0;
-    state->lag_amount = *(float*)0x004B36C4;
-    state->lag_total = *(float*)0x004B36C0;
-    state->rounded_rate = *(short*)0x004B36C8;
-    memcpy(state->fps_text, (void*)0x004B40B8, sizeof(state->fps_text));
-    memcpy(state->text_buffer, (void*)0x004B41B8, sizeof(state->text_buffer));
-}
-
-static void th9_fps_state_restore(const Th9FpsState* state) {
-    *(unsigned int*)0x004B42CC = state->draw_count;
-    *(unsigned int*)0x004B42C4 = state->window_ms;
-    *(unsigned int*)0x004B42C8 = state->window_valid;
-    *(unsigned int*)0x004B3844 = state->qpc_frequency;
-    *(unsigned int*)0x004B42B8 = state->measured_count;
-    *(unsigned int*)0x004B42BC = state->perf_low;
-    *(unsigned int*)0x004B42C0 = state->perf_high;
-    *(float*)0x004B36C4 = state->lag_amount;
-    *(float*)0x004B36C0 = state->lag_total;
-    *(short*)0x004B36C8 = state->rounded_rate;
-    memcpy((void*)0x004B40B8, state->fps_text, sizeof(state->fps_text));
-    memcpy((void*)0x004B41B8, state->text_buffer, sizeof(state->text_buffer));
-}
-
-static void th9_snapshot_save(Th9DrawState* state) {
-    memcpy(state->engine, (void*)th9_engine, sizeof(state->engine));
-    memcpy(state->effects, (void*)th9_effect_vms, sizeof(state->effects));
-    memcpy(state->text, (void*)th9_text_manager, sizeof(state->text));
-    for (int side = 0; side < 2; side++) {
-        unsigned char* background = th9_bgscroll(side);
-        state->bgscroll_object[side] = background;
-        state->bgscroll_data[side] = th9_bgscroll_data(side);
-        state->player_object[side] = th9_player(side);
-        state->bullet_object[side] = th9_bullet_manager(side);
-        if (background != nullptr)
-            memcpy(state->bgscroll[side], background, th9_bgscroll_size);
-        else
-            memset(state->bgscroll[side], 0, th9_bgscroll_size);
-    }
-
-    unsigned char* anm = th9_anm_manager();
-    if (anm != nullptr) {
-        state->anm.texture = *(unsigned int*)(anm + th9_anm_texture);
-        state->anm.counter14 = *(unsigned int*)(anm + th9_anm_counters);
-        state->anm.counter18 = *(unsigned int*)(anm + th9_anm_counters + 4);
-        memcpy(state->anm.blend_caches, anm + 0x12884, sizeof(state->anm.blend_caches));
-        state->anm.vertex_count = *(unsigned int*)(anm + th9_anm_vertex_count);
-        state->anm.vertex_pointer1 = *(unsigned int*)(anm + th9_anm_vertex_pointer1);
-        state->anm.vertex_pointer2 = *(unsigned int*)(anm + th9_anm_vertex_pointer2);
-        state->anm.shake_x = *(float*)(anm + 0x1C);
-        state->anm.shake_y = *(float*)(anm + 0x20);
-    } else {
-        memset(&state->anm, 0, sizeof(state->anm));
-    }
-
-    th9_fps_state_save(&state->fps);
-}
-
-static void th9_snapshot_restore(const Th9DrawState* state) {
-    memcpy((void*)th9_engine, state->engine, sizeof(state->engine));
-    memcpy((void*)th9_effect_vms, state->effects, sizeof(state->effects));
-    memcpy((void*)th9_text_manager, state->text, sizeof(state->text));
-    for (int side = 0; side < 2; side++) {
-        unsigned char* background = th9_bgscroll(side);
-        if (background != nullptr &&
-            background == state->bgscroll_object[side] &&
-            th9_bgscroll_data(side) == state->bgscroll_data[side] &&
-            state->bgscroll_data[side] != nullptr)
-            memcpy(background, state->bgscroll[side], th9_bgscroll_size);
-    }
-
-    unsigned char* anm = th9_anm_manager();
-    if (anm != nullptr) {
-        *(unsigned int*)(anm + th9_anm_texture) = state->anm.texture;
-        *(unsigned int*)(anm + th9_anm_counters) = state->anm.counter14;
-        *(unsigned int*)(anm + th9_anm_counters + 4) = state->anm.counter18;
-        memcpy(anm + 0x12884, state->anm.blend_caches, sizeof(state->anm.blend_caches));
-        *(unsigned int*)(anm + th9_anm_vertex_count) = state->anm.vertex_count;
-        *(unsigned int*)(anm + th9_anm_vertex_pointer1) = state->anm.vertex_pointer1;
-        *(unsigned int*)(anm + th9_anm_vertex_pointer2) = state->anm.vertex_pointer2;
-        *(float*)(anm + 0x1C) = state->anm.shake_x;
-        *(float*)(anm + 0x20) = state->anm.shake_y;
-    }
-
-    th9_fps_state_restore(&state->fps);
 }
 
 struct Th9MotionSample {
@@ -396,7 +236,7 @@ struct Th9PlayerSaved {
     float shots[128][2];
 };
 
-static Th9PlayerSaved th9_player_saved[2];
+Th9PlayerSaved th9_player_saved[2];
 
 static void th9_advance_players(float t) {
     const bool body = Config::InterpolatePlayerBody != FALSE;
@@ -575,7 +415,7 @@ static void th9_undo_lasers() {
     }
 }
 
-static void th9_advance_objects(float t) {
+void th9_advance_objects(float t) {
     if (Config::InterpolatePlayerBody != FALSE || Config::InterpolatePlayerShots != FALSE)
         th9_advance_players(t);
     if (Config::InterpolateBulletsAndLasers != FALSE) {
@@ -604,7 +444,7 @@ static void th9_advance_objects(float t) {
         gameplay && Config::InterpolateBulletsAndLasers ? th9_lasers_projected : 0u);
 }
 
-static void th9_undo_objects() {
+void th9_undo_objects() {
     if (Config::InterpolatePlayerBody != FALSE || Config::InterpolatePlayerShots != FALSE)
         th9_undo_players();
     if (Config::InterpolateBulletsAndLasers != FALSE) {
@@ -613,57 +453,7 @@ static void th9_undo_objects() {
     }
 }
 
-static auto th9_run_draw_chain = (int(__thiscall*)(void*))0x0042C7E0;
-static auto th9_reset_vertex_buffer = (void(__thiscall*)(void*))0x00439680;
-static auto th9_flush_vertex_buffer = (int(__thiscall*)(void*))0x004396A0;
-static auto th9_reset_render_state = (int(__thiscall*)(void*))0x0042FF00;
-static auto th9_select_view = (int(__thiscall*)(void*, int))0x00403D90;
 static auto th9_game_present = (char(__cdecl*)())0x0042DB50;
-
-struct Th9D3DState {
-    DWORD block;
-    bool has_block;
-    D3DVIEWPORT8 viewport;
-    bool has_viewport;
-};
-
-static void th9_d3d_state_save(IDirect3DDevice8* device, Th9D3DState* state) {
-    state->block = 0;
-    state->has_block = false;
-    if (SUCCEEDED(device->CreateStateBlock(D3DSBT_ALL, &state->block))) {
-        if (SUCCEEDED(device->CaptureStateBlock(state->block)))
-            state->has_block = true;
-        else
-            device->DeleteStateBlock(state->block);
-    }
-    if (!state->has_block)
-        ++th9_d3d_state_failures;
-    state->has_viewport = SUCCEEDED(device->GetViewport(&state->viewport));
-}
-
-static void th9_d3d_state_restore(IDirect3DDevice8* device, const Th9D3DState* state) {
-    if (state->has_block) {
-        device->ApplyStateBlock(state->block);
-        device->DeleteStateBlock(state->block);
-    }
-    if (state->has_viewport)
-        device->SetViewport(&state->viewport);
-}
-
-// sub_4316B0 both measures the frame rate and draws the FPS text. An extra pass may not skip
-// the whole function: doing that leaves the text out of the extra presentations and the line
-// looks faded. Hold the measurement window at zero instead, so the function still draws the
-// text the game frame just produced.
-static void th9_fps_window_hold() {
-    if (*(unsigned int*)0x004B3844 != 0) {
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        *(LARGE_INTEGER*)0x004B42BC = now;
-    } else {
-        *(unsigned int*)0x004B42C4 = timeGetTime();
-        *(unsigned int*)0x004B42C8 |= 1;
-    }
-}
 
 static unsigned int th9_fps_next_update;
 
@@ -703,134 +493,6 @@ static __declspec(naked) void th9_fps_hook() {
         mov eax, 004318E5h
         jmp eax
     }
-}
-
-static int* th9_thprac_progress;
-static void* th9_thprac_render;
-static DWORD th9_thprac_next_lookup;
-static bool th9_thprac_unsupported;
-static bool th9_thprac_frame_ready;
-
-static bool th9_resolve_thprac() {
-    if (th9_thprac_progress != nullptr)
-        return true;
-    if (th9_thprac_unsupported)
-        return false;
-
-    const DWORD now = GetTickCount();
-    if (th9_thprac_next_lookup != 0 && (LONG)(now - th9_thprac_next_lookup) < 0)
-        return false;
-    th9_thprac_next_lookup = now + 1000;
-
-    unsigned char* base = (unsigned char*)ToolState::ModuleBase();
-    if (base == nullptr)
-        return false;
-
-    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) {
-        th9_thprac_unsupported = true;
-        return false;
-    }
-    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) {
-        th9_thprac_unsupported = true;
-        return false;
-    }
-
-    // The two layouts are the rueee thprac.exe and the twc thprac32.dll built from the same
-    // source. Their GameGuiProgress / GameGuiRender offsets are PDB symbols, not disassembly.
-    switch (nt->OptionalHeader.SizeOfImage) {
-    case 0x2B0000:
-        th9_thprac_progress = (int*)(base + 0x284C48);
-        th9_thprac_render = base + 0x067FA0;
-        break;
-    case 0x4CF000:
-        th9_thprac_progress = (int*)(base + 0x395728);
-        th9_thprac_render = base + 0x075290;
-        break;
-    default:
-        th9_thprac_unsupported = true;
-        printf("th09 thprac build is not a supported thprac.exe or thprac32.dll; overlay redraw is left alone\n");
-        return false;
-    }
-    return true;
-}
-
-static void th9_draw_thprac_overlay() {
-    if (!th9_thprac_frame_ready || !th9_resolve_thprac())
-        return;
-
-    // GameGuiRender only draws when GameGuiProgress is 2, and clears it afterwards.
-    *th9_thprac_progress = 2;
-    ((void(__cdecl*)(int))th9_thprac_render)(0);
-}
-
-static bool th9_draw_state_is_current() {
-    for (int side = 0; side < 2; side++) {
-        unsigned char* background = th9_bgscroll(side);
-        if (background != th9_draw_state.bgscroll_object[side])
-            return false;
-        if (th9_player(side) != th9_draw_state.player_object[side] ||
-            th9_bullet_manager(side) != th9_draw_state.bullet_object[side])
-            return false;
-        if (background == nullptr ||
-            th9_bgscroll_data(side) != th9_draw_state.bgscroll_data[side])
-            return false;
-    }
-    return true;
-}
-
-static bool th9_extra_draw_pass(float t) {
-    IDirect3DDevice8* device = th9_device();
-    unsigned char* anm = th9_anm_manager();
-    if (device == nullptr || anm == nullptr)
-        return false;
-
-    // A stage change can replace the background object between the game's draw and this
-    // presentation. Never restore an older scene into the new object.
-    if (!th9_draw_state_is_current())
-        th9_snapshot_save(&th9_draw_state);
-
-    // The game's own pass has already ended. Start the repeat from the state captured immediately
-    // before its draw chain, then put the live state back afterwards.
-    th9_snapshot_save(&th9_live_state);
-    th9_snapshot_restore(&th9_draw_state);
-    th9_fps_state_restore(&th9_live_state.fps);
-    th9_fps_window_hold();
-
-    Th9D3DState d3d_state;
-    th9_d3d_state_save(device, &d3d_state);
-
-    device->BeginScene();
-    th9_reset_vertex_buffer(anm);
-    *(unsigned int*)0x004B3894 = 0xFF;
-    th9_select_view((void*)th9_engine, 2);
-    th9_reset_render_state((void*)th9_engine);
-    ToolState::ReadyToDraw();
-
-    th9_advance_objects(t);
-    th9_in_extra_draw = true;
-    th9_run_draw_chain((void*)0x004ACFC8);
-    th9_in_extra_draw = false;
-    th9_undo_objects();
-
-    th9_flush_vertex_buffer(anm);
-    device->SetTexture(0, nullptr);
-    if (Config::THPGuiUpdateFunc != nullptr)
-        Config::THPGuiUpdateFunc();
-    else
-        th9_draw_thprac_overlay();
-    device->EndScene();
-
-    th9_d3d_state_restore(device, &d3d_state);
-    th9_snapshot_restore(&th9_live_state);
-    return true;
-}
-
-static void th9_extra_presentation(float t) {
-    if (th9_interpolation_installed)
-        th9_extra_draw_pass(t);
-    d3d8_present_bypassing_hooks();
 }
 
 // ---------------------------------------------------------------------------
@@ -1112,17 +774,6 @@ static void th9_install_bullet_pixel_snapping() {
     printf("th09 sprites drawn at their fractional position (rounding dropped, one texture per sprite)\n");
 }
 
-int __fastcall th9_render_hook(void* chain) {
-    if (th9_resolve_thprac())
-        th9_thprac_frame_ready = *th9_thprac_progress == 2;
-    if (!th9_drew_frame)
-        th9_snapshot_save(&th9_draw_state);
-    const int result = th9_run_draw_chain(chain);
-    ++th9_diag_draw_calls;
-    th9_drew_frame = true;
-    return result;
-}
-
 char th9_present_hook() {
     if ((*(unsigned int*)0x004A7EC4 & 4) != 0 && !th9_paused() &&
         th9_bgscroll_data(0) != nullptr && th9_bgscroll_data(1) != nullptr)
@@ -1135,32 +786,13 @@ char th9_present_hook() {
     Limiter::MarkFrameWorkEnd();
     ToolState::WatchFrameDrawn();
 
-    if (th9_drew_frame && Limiter::InterpolationAllowed()) {
-        const double rate = Limiter::PresentRate();
-        LARGE_INTEGER spacing;
-        const unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-        unsigned int dropped = 0;
-
-        LARGE_INTEGER frame_start = Limiter::FrameStart();
-        LARGE_INTEGER frame_wait = Limiter::FrameWait();
-        LARGE_INTEGER game_work;
-        game_work.QuadPart = base.QuadPart - frame_start.QuadPart;
-        const LONGLONG latest_start = frame_start.QuadPart > 0 && game_work.QuadPart > 0
-            ? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
-
-        for (unsigned int k = 1; k <= extras && spacing.QuadPart > 0; ++k) {
-            LARGE_INTEGER target;
-            target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-            if (!Limiter::WaitForExtra(target, latest_start)) {
-                dropped += extras - k + 1;
-                break;
-            }
-            th9_extra_presentation((float)k / (float)(extras + 1));
-            ++th9_diag_extra_presentations;
-        }
-        th9_diag_last_extras = extras;
-        Limiter::NoteInterpolationExtras(extras, dropped);
-    }
+    using FrameInterpolation::Result;
+    unsigned int presents = 1;
+    th9_diag_last_extras = FrameInterpolation::Run(th9_drew_frame, base, base.QuadPart - Limiter::FrameStart().QuadPart, [&](float t) {
+        FullRedraw::Present8(t);
+        return Result::Presented;
+    }, presents, nullptr, 0);
+    th9_diag_extra_presentations += presents - 1;
 
     th9_drew_frame = false;
     return result;
@@ -1173,7 +805,7 @@ static void th9_install_interpolation() {
         BYTE* site = (BYTE*)0x0042DD2F;
         if (site[0] == 0xE8 &&
             *(DWORD*)(site + 1) == 0x0042C7E0 - (0x0042DD2F + 5)) {
-            patch_call(0x0042DD2F, th9_render_hook);
+            patch_call(0x0042DD2F, Th9FullRedraw::Render);
             drew = true;
         } else {
             printf("th09 draw chain call at 0x42DD2F doesn't look like a known one, skipping!\n");

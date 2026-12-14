@@ -1,6 +1,11 @@
 #pragma once
 #include <d3d9.h>
 
+namespace D3D9Hook {
+	using DeviceResetCallback = void (*)();
+	void SetDeviceResetCallback(DeviceResetCallback callback);
+}
+
 IDirect3D9* WINAPI Direct3DCreate9_hook(UINT SDKVersion);
 void hook_d3d9();
 

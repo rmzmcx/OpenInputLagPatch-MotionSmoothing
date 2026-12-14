@@ -136,3 +136,26 @@ inline void extra_range_states_restore(ExtraRangeState (&states)[N]) {
     for (auto& state : states)
         extra_range_state_restore(&state);
 }
+
+// The original draw appends text records. Every repeat starts at the same
+// count, but a manager replaced during a scene change owns a new list.
+struct ExtraTextState {
+    void** slot;
+    size_t offset;
+    void* owner;
+    unsigned int saved;
+
+    unsigned int Count() const {
+        return *slot ? *(unsigned int*)((char*)*slot + offset) : 0;
+    }
+
+    void Save() {
+        owner = *slot;
+        saved = Count();
+    }
+
+    void Restore() const {
+        if (owner && owner == *slot)
+            *(unsigned int*)((char*)owner + offset) = saved;
+    }
+};

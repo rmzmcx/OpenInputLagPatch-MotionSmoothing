@@ -7,13 +7,15 @@
 #include "d3d8/d3d8.h"
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d8_hook.h"
 #include "tool_state.h"
 #include "window_mode.h"
 #include "config.h"
 #include "touhou95.h"
-#include "player_interpolation.h"
-#include "interpolation_diag.h"
+#include "touhou95_render.h"
+#include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/interpolation_diag.h"
 
 using namespace Touhou95;
 
@@ -32,21 +34,16 @@ static unsigned int th95_projected_player_count;
 // 418DA0 is a plain-ret thiscall function. Every draw callback reachable from it was checked for
 // calls to the game's animation ticker, 43A600; none of them calls it. Repeating the chain therefore
 // does not advance sprite scripts, game timers, input or random state.
-static unsigned char* th95_game_window = (unsigned char*)0x004C4670;
-static void** th95_anm_manager = (void**)0x004CA1B8;
-static unsigned char* th95_chain = (unsigned char*)0x004BE3C8;
+unsigned char* th95_game_window = (unsigned char*)0x004C4670;
+void** th95_anm_manager = (void**)0x004CA1B8;
 
-static IDirect3DDevice8* th95_device() {
+IDirect3DDevice8* th95_device() {
     return *(IDirect3DDevice8**)0x004C4678;
 }
 
-static auto th95_reset_vertex_buffer = (void(__fastcall*)(void*))0x0043F2B0;
-static auto th95_flush_vertex_buffer = (void(__fastcall*)(void*))0x0043F2F0;
-static auto th95_disable_fog = (int(__fastcall*)(void*))0x00425520;
-static auto th95_run_draw_chain = (int(__fastcall*)(void*))0x00418DA0;
 static auto th95_game_present = (int(__cdecl*)())0x00420920;
 static auto th95_fps_update = (void(__thiscall*)(void*))0x00424720;
-static bool th95_in_extra_draw;
+bool th95_in_extra_draw;
 
 static void __fastcall th95_fps_update_gate(void* self) {
     if (th95_in_extra_draw)
@@ -106,21 +103,21 @@ static __declspec(naked) void th95_fps_rate_hook() {
 // just before the game's own RunDrawChain and put back only inside a repeated draw. Input, timers,
 // random state and photo scoring only run in the game's own frame. Enemy bullets and lasers receive
 // the measured visual step between frames, and every changed field is restored after the repeat.
-static bool th95_drew_frame;
+bool th95_drew_frame;
 static bool th95_in_extra_presentation;
 static unsigned int th95_extra_game_present_calls;
 static unsigned int th95_photo_request_changes;
-static unsigned int th95_thprac_redraws;
+unsigned int th95_thprac_redraws;
 static unsigned int th95_thprac_module_misses;
-static unsigned int th95_thprac_get_draw_signature_mismatches;
-static unsigned int th95_thprac_dx8_signature_mismatches;
-static unsigned int th95_thprac_dx9_signature_mismatches;
-static unsigned int th95_thprac_device_null;
-static unsigned int th95_thprac_draw_data_null;
+unsigned int th95_thprac_get_draw_signature_mismatches;
+unsigned int th95_thprac_dx8_signature_mismatches;
+unsigned int th95_thprac_dx9_signature_mismatches;
+unsigned int th95_thprac_device_null;
+unsigned int th95_thprac_draw_data_null;
 static unsigned int th95_thprac_guireinit_count;
 static unsigned int th95_thprac_guireinit_signature_mismatches;
 static bool th95_thprac_guireinit_pending;
-static unsigned int th95_device_reset_count;
+unsigned int th95_device_reset_count;
 static void* th95_last_device_reset_caller;
 static int th95_startup_chain_result;
 static int th95_startup_chain_first_result;
@@ -138,268 +135,13 @@ static unsigned int th95_window_update_calls;
 static int th95_pixel_snapping_patched;
 
 static bool th95_interpolation_install_attempted;
-static void th95_capture_game_draw_state();
-static void th95_bullets_measure();
+
 static void th95_bullets_advance(float t);
 static void th95_bullets_undo();
-static void th95_lasers_measure();
 static void th95_lasers_advance(float t);
 static void th95_lasers_undo();
-static void th95_player_measure();
 static void th95_player_advance(float t);
 static void th95_player_undo();
-static bool th95_has_interpolated_objects();
-
-struct Th95SceneState {
-    struct BackgroundVmDrawState {
-        float position[3];
-        float scale[2];
-    };
-
-    D3DVIEWPORT8 device_viewport;
-    D3DMATRIX device_view;
-    D3DMATRIX device_projection;
-    D3DMATRIX device_world[4];
-    D3DMATRIX device_texture[8];
-    bool has_transforms;
-    bool has_world[4];
-    bool has_texture[8];
-
-    // 423440, the first calc callback, resets AnmManager's currentTexture at +0x1760, the draw
-    // cache bytes at +0x1764..+0x1768, the colour fields below, and the camera translation used by
-    // 43ECD0 at +0x20/+0x24. The vertex-buffer cache is at +0x17C4.
-    //
-    // The screenshot request ids at +0x08/+0x0C are deliberately not part of this snapshot.
-    // 421D00 consumes those two ids immediately after the game's Present and writes -1 to both.
-    // Putting the pre-Present values back for an extra would make the next game Present copy the
-    // live screen into the same photo slots again. The draw itself never changes these ids.
-    unsigned char anm_head_before_requests[0x08];
-    unsigned char anm_head_after_requests[0x18];
-    unsigned char anm_draw_cache[0x10];
-    unsigned int anm_vertex_buffer_cache;
-
-    // Screen shake output from the ScreenInf effects (436DD0, kinds 1 and 7).
-    float shake_x;
-    float shake_y;
-
-    // BackGroundInf is the 0x201C-byte object allocated by 4020C0 at 0x4BDD90. Do not copy the
-    // whole object: its head contains the stage-data allocation and layer pointers, and its tail
-    // contains Anm resources and chain nodes. Restoring those stale pointers crashes the next stage
-    // load. The draw callback 402F60 writes only these fields in each of the eight VMs at +0xF8.
-    unsigned char background_state[0x20];
-    BackgroundVmDrawState background_vm[8];
-
-    // 404B10 selects one of the 0xF0-byte viewport/camera layers, stores its pointer at window+0x3C4
-    // and its index at +0x3C8, then calls 425910 to build the matrices and call SetViewport.
-    void* view_layer;
-    unsigned int view_layer_index;
-
-    // 4235D0 advances the "Press Shot Button" HUD counter at window+0x714 and changes the text
-    // pipeline globals at 0x4B1FE4..0x4B1FF4. An extra draw has to start from the same values as
-    // the game's own draw and put the live values back afterwards.
-    int shutter_prompt_frame;
-    int shutter_text_colour;
-    float shutter_text_scale_x;
-    float shutter_text_scale_y;
-    unsigned int shutter_text_x;
-    unsigned int shutter_text_y;
-
-    bool captured;
-};
-
-static Th95SceneState th95_scene;
-
-static void th95_capture_scene_state(Th95SceneState* state) {
-    IDirect3DDevice8* device = th95_device();
-    void* anm = th95_anm_manager != nullptr ? *th95_anm_manager : nullptr;
-    unsigned char* background = *(unsigned char**)0x004BDD90;
-
-    state->captured = device != nullptr;
-    state->has_transforms = false;
-    memset(state->has_world, 0, sizeof(state->has_world));
-    memset(state->has_texture, 0, sizeof(state->has_texture));
-    if (device != nullptr) {
-        device->GetViewport(&state->device_viewport);
-        state->has_transforms =
-            SUCCEEDED(device->GetTransform(D3DTS_VIEW, &state->device_view)) &&
-            SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &state->device_projection));
-        for (unsigned int i = 0; i < 4; ++i) {
-            state->has_world[i] = SUCCEEDED(
-                device->GetTransform(D3DTS_WORLDMATRIX(i), &state->device_world[i]));
-        }
-        for (unsigned int i = 0; i < 8; ++i) {
-            state->has_texture[i] = SUCCEEDED(
-                device->GetTransform((D3DTRANSFORMSTATETYPE)(D3DTS_TEXTURE0 + i),
-                                     &state->device_texture[i]));
-        }
-
-    }
-
-    if (anm != nullptr) {
-        memcpy(state->anm_head_before_requests, anm,
-               sizeof(state->anm_head_before_requests));
-        memcpy(state->anm_head_after_requests, (unsigned char*)anm + 0x10,
-               sizeof(state->anm_head_after_requests));
-        memcpy(state->anm_draw_cache, (unsigned char*)anm + 0x1760,
-               sizeof(state->anm_draw_cache));
-        state->anm_vertex_buffer_cache =
-            *(unsigned int*)((unsigned char*)anm + 0x17C4);
-    }
-
-    state->shake_x = *(float*)0x004C493C;
-    state->shake_y = *(float*)0x004C4940;
-
-    if (background != nullptr)
-    {
-        memcpy(state->background_state, background + 0x175C,
-               sizeof(state->background_state));
-        for (unsigned int i = 0; i < 8; ++i) {
-            unsigned char* vm = background + 0xF8 + i * 0x2CC;
-            memcpy(state->background_vm[i].position, vm + 0x154, sizeof(float) * 3);
-            memcpy(state->background_vm[i].scale, vm + 0x30, sizeof(float) * 2);
-        }
-    }
-
-    state->view_layer = *(void**)(th95_game_window + 0x3C4);
-    state->view_layer_index = *(unsigned int*)(th95_game_window + 0x3C8);
-    state->shutter_prompt_frame = *(int*)(th95_game_window + 0x714);
-    state->shutter_text_colour = *(int*)0x004B1FEC;
-    state->shutter_text_scale_x = *(float*)0x004B1FF0;
-    state->shutter_text_scale_y = *(float*)0x004B1FF4;
-    state->shutter_text_x = *(unsigned int*)0x004B1FE4;
-    state->shutter_text_y = *(unsigned int*)0x004B1FE8;
-}
-
-static void th95_restore_scene_state(const Th95SceneState* state) {
-    IDirect3DDevice8* device = th95_device();
-    void* anm = th95_anm_manager != nullptr ? *th95_anm_manager : nullptr;
-    unsigned char* background = *(unsigned char**)0x004BDD90;
-
-    if (state->captured && device != nullptr) {
-        device->SetViewport(&state->device_viewport);
-        if (state->has_transforms) {
-            device->SetTransform(D3DTS_VIEW, &state->device_view);
-            device->SetTransform(D3DTS_PROJECTION, &state->device_projection);
-        }
-        for (unsigned int i = 0; i < 4; ++i) {
-            if (state->has_world[i])
-                device->SetTransform(D3DTS_WORLDMATRIX(i), &state->device_world[i]);
-        }
-        for (unsigned int i = 0; i < 8; ++i) {
-            if (state->has_texture[i]) {
-                device->SetTransform((D3DTRANSFORMSTATETYPE)(D3DTS_TEXTURE0 + i),
-                                     &state->device_texture[i]);
-            }
-        }
-    }
-
-    if (anm != nullptr) {
-        memcpy(anm, state->anm_head_before_requests,
-               sizeof(state->anm_head_before_requests));
-        memcpy((unsigned char*)anm + 0x10, state->anm_head_after_requests,
-               sizeof(state->anm_head_after_requests));
-        memcpy((unsigned char*)anm + 0x1760, state->anm_draw_cache,
-               sizeof(state->anm_draw_cache));
-        *(unsigned int*)((unsigned char*)anm + 0x17C4) =
-            state->anm_vertex_buffer_cache;
-    }
-
-    if (background != nullptr)
-    {
-        memcpy(background + 0x175C, state->background_state,
-               sizeof(state->background_state));
-        for (unsigned int i = 0; i < 8; ++i) {
-            unsigned char* vm = background + 0xF8 + i * 0x2CC;
-            memcpy(vm + 0x154, state->background_vm[i].position, sizeof(float) * 3);
-            memcpy(vm + 0x30, state->background_vm[i].scale, sizeof(float) * 2);
-        }
-    }
-
-    *(float*)0x004C493C = state->shake_x;
-    *(float*)0x004C4940 = state->shake_y;
-
-    *(void**)(th95_game_window + 0x3C4) = state->view_layer;
-    *(unsigned int*)(th95_game_window + 0x3C8) = state->view_layer_index;
-    *(int*)(th95_game_window + 0x714) = state->shutter_prompt_frame;
-    *(int*)0x004B1FEC = state->shutter_text_colour;
-    *(float*)0x004B1FF0 = state->shutter_text_scale_x;
-    *(float*)0x004B1FF4 = state->shutter_text_scale_y;
-    *(unsigned int*)0x004B1FE4 = state->shutter_text_x;
-    *(unsigned int*)0x004B1FE8 = state->shutter_text_y;
-}
-
-// The game's own frame rate is counted from the draw chain:
-//
-//     423840 (draw priority 30) increments window+0x788
-//     423790 (draw priority 23) calls 424720 and formats "%2.1ffps"
-//
-// 424720 works over +0x788, the lag numerator/denominator at +0x78C/+0x794, the value at +0x79C,
-// dbl_4C4E30/dword_4C4E2C, the frame markers at 4C461C..4C4634, Frequency and game flags. PhotoInf
-// records 100 - numerator/denominator*100 at 42B6F5..42B714, so a corrupted denominator changes the
-// slow rate stored with a photo as well as the game's own FPS text. This state is saved around each
-// extra pass and restored bit for bit.
-struct Th95FpsState {
-    unsigned int draw_pass_count;   // 0x4C4DF8, window+0x788
-    double lag_numerator;           // 0x4C4DFC, window+0x78C
-    double lag_denominator;         // 0x4C4E04, window+0x794
-    float frame_rate;               // 0x4C4E0C, window+0x79C
-
-    double fps_window_start;        // dbl_4C4E30
-    unsigned int over_65_windows;   // dword_4C4E2C
-    double frame_marker_base;       // dbl_4C4634
-    double frame_marker_a;          // dbl_4C462C
-    double frame_marker_b;          // dbl_4C461C
-    double frame_marker_c;          // dbl_4C4624
-    LARGE_INTEGER frequency;        // Frequency, 0x4C45FC
-    unsigned int game_manager_flags;
-    int text_colour;                // dword_4B1FEC
-};
-
-static void th95_fps_state_save(Th95FpsState* state) {
-    unsigned char* game_manager = *(unsigned char**)0x004BDEC8;
-
-    state->draw_pass_count = *(unsigned int*)0x004C4DF8;
-    state->lag_numerator = *(double*)0x004C4DFC;
-    state->lag_denominator = *(double*)0x004C4E04;
-    state->frame_rate = *(float*)0x004C4E0C;
-
-    state->fps_window_start = *(double*)0x004C4E30;
-    state->over_65_windows = *(unsigned int*)0x004C4E2C;
-    state->frame_marker_base = *(double*)0x004C4634;
-    state->frame_marker_a = *(double*)0x004C462C;
-    state->frame_marker_b = *(double*)0x004C461C;
-    state->frame_marker_c = *(double*)0x004C4624;
-    state->frequency = *(LARGE_INTEGER*)0x004C45FC;
-    state->game_manager_flags = game_manager != nullptr ? *(unsigned int*)(game_manager + 0xFC) : 0;
-    state->text_colour = *(int*)0x004B1FEC;
-}
-
-static void th95_fps_state_restore(const Th95FpsState* state) {
-    unsigned char* game_manager = *(unsigned char**)0x004BDEC8;
-
-    *(unsigned int*)0x004C4DF8 = state->draw_pass_count;
-    *(double*)0x004C4DFC = state->lag_numerator;
-    *(double*)0x004C4E04 = state->lag_denominator;
-    *(float*)0x004C4E0C = state->frame_rate;
-
-    *(double*)0x004C4E30 = state->fps_window_start;
-    *(unsigned int*)0x004C4E2C = state->over_65_windows;
-    *(double*)0x004C4634 = state->frame_marker_base;
-    *(double*)0x004C462C = state->frame_marker_a;
-    *(double*)0x004C461C = state->frame_marker_b;
-    *(double*)0x004C4624 = state->frame_marker_c;
-    *(LARGE_INTEGER*)0x004C45FC = state->frequency;
-    if (game_manager != nullptr)
-        *(unsigned int*)(game_manager + 0xFC) = state->game_manager_flags;
-    *(int*)0x004B1FEC = state->text_colour;
-}
-
-static void th95_capture_game_draw_state() {
-    th95_capture_scene_state(&th95_scene);
-    th95_bullets_measure();
-    th95_lasers_measure();
-    th95_player_measure();
-}
 
 // These two values are AnmManager's screenshot texture requests. 421D00 consumes them immediately
 // after the game's Present. Drawing itself never consumes them, so a change around an extra pass
@@ -444,18 +186,6 @@ static int __cdecl th95_startup_chain_hook() {
     return th95_startup_chain_result;
 }
 
-// The game's RunDrawChain call. This is the first point in a game frame after the calculation
-// chain and before any draw callback, so it is also where the measured bullet/laser step and the
-// state the scene is about to be drawn with are sampled.
-static int __fastcall th95_render_hook(void* chain) {
-    if (!th95_drew_frame)
-        th95_capture_game_draw_state();
-
-    int result = th95_run_draw_chain(chain);
-    th95_drew_frame = true;
-    return result;
-}
-
 // thprac's th095 module uses one hook, at 0x4208D6, for GameGuiBegin, the UI update, GameGuiEnd
 // and GameGuiRender. Running that hook again would advance the tool's UI at presentation rate, while
 // skipping it leaves the tool out of two of every three presentations and makes it flicker.
@@ -498,7 +228,7 @@ static bool th95_module_name_contains(const wchar_t* name, const wchar_t* needle
 // thprac is injected after the game has already started, so a failed lookup is retried rather than
 // cached forever. The launcher can be built under several names; the module name is what the
 // shared ToolState module finder uses as well.
-static unsigned char* th95_find_thprac_module() {
+unsigned char* th95_find_thprac_module() {
     static unsigned char* cached;
     static DWORD next_lookup;
     if (cached != nullptr)
@@ -584,160 +314,6 @@ static void th95_before_direct3d_create() {
     *(unsigned int*)0x004C4A9C = 1;
 }
 
-static bool th95_draw_thprac_overlay(IDirect3DDevice8* device) {
-    (void)device;
-    unsigned char* base = th95_find_thprac_module();
-    if (base == nullptr)
-        return false;
-
-    // mov eax, [base+0x395670]
-    if (base[0x02A4C0] != 0xA1 ||
-        *(DWORD*)(base + 0x02A4C1) != (DWORD)(size_t)(base + 0x395670)) {
-        ++th95_thprac_get_draw_signature_mismatches;
-        return false;
-    }
-    void* thprac_device8 = *(void**)(base + 0x4470C0);
-    void* thprac_device9 = *(void**)(base + 0x446F90);
-    if (thprac_device8 == nullptr && thprac_device9 == nullptr) {
-        ++th95_thprac_device_null;
-        return false;
-    }
-
-    auto get_draw_data = (void*(__cdecl*)())(base + 0x02A4C0);
-
-    void* draw_data = get_draw_data();
-    if (draw_data == nullptr) {
-        ++th95_thprac_draw_data_null;
-        return false;
-    }
-
-    if (thprac_device8 != nullptr) {
-        // sub esp, 28h; mov eax, [base+0x38CAC0]
-        if (base[0x08CDB0] != 0x83 || base[0x08CDB1] != 0xEC ||
-            base[0x08CDB2] != 0x28 || base[0x08CDB3] != 0xA1 ||
-            *(DWORD*)(base + 0x08CDB4) != (DWORD)(size_t)(base + 0x38CAC0) ||
-            // sub esp, 30h; mov eax, [base+0x38CAC0]
-            base[0x08D200] != 0x83 || base[0x08D201] != 0xEC ||
-            base[0x08D202] != 0x30 || base[0x08D203] != 0xA1 ||
-            *(DWORD*)(base + 0x08D204) != (DWORD)(size_t)(base + 0x38CAC0)) {
-            ++th95_thprac_dx8_signature_mismatches;
-            return false;
-        }
-
-        auto check_device = (void(__cdecl*)(IDirect3DDevice8*))(base + 0x08CDB0);
-        auto render_draw_data = (void(__cdecl*)(void*))(base + 0x08D200);
-        check_device(device);
-        render_draw_data(draw_data);
-    } else {
-        // mov eax, [base+0x446F90] at ImplDX9Check
-        if (base[0x089640] != 0xA1 ||
-            *(DWORD*)(base + 0x089641) != (DWORD)(size_t)(base + 0x446F90) ||
-            // sub esp, 7Ch; mov eax, [base+0x38CAC0] at ImplDX9RenderDrawData
-            base[0x0898C0] != 0x83 || base[0x0898C1] != 0xEC ||
-            base[0x0898C2] != 0x7C || base[0x0898C3] != 0xA1 ||
-            *(DWORD*)(base + 0x0898C4) != (DWORD)(size_t)(base + 0x38CAC0)) {
-            ++th95_thprac_dx9_signature_mismatches;
-            return false;
-        }
-
-        auto check_device = (void(__cdecl*)(void*))(base + 0x089640);
-        auto render_draw_data = (void(__cdecl*)(void*))(base + 0x0898C0);
-        check_device(thprac_device9);
-        render_draw_data(draw_data);
-    }
-    ++th95_thprac_redraws;
-    return true;
-}
-
-static bool th95_extra_draw_pass(float t) {
-    IDirect3DDevice8* device = th95_device();
-    if (device == nullptr || th95_anm_manager == nullptr || *th95_anm_manager == nullptr)
-        return false;
-
-    void* anm = *th95_anm_manager;
-
-    // Keep the live post-Present state. The extra pass starts from the state captured immediately
-    // before the game's own draw, so the same callbacks produce the same background and HUD, and
-    // puts the live state back afterwards.
-    Th95SceneState live_scene;
-    th95_capture_scene_state(&live_scene);
-    Th95FpsState live_fps;
-    th95_fps_state_save(&live_fps);
-    th95_restore_scene_state(&th95_scene);
-    th95_fps_state_restore(&live_fps);
-
-    device->BeginScene();
-    th95_reset_vertex_buffer(anm);
-    *(unsigned int*)0x004C4DD8 = 0xFF;
-    th95_disable_fog(th95_game_window);
-
-    // The scene's original pass finished with its depth buffer populated. A repeated background
-    // draw at equal depth can be rejected and leave the previous menu frame visible, so begin the
-    // extra pass from the same empty depth buffer the game's own pass started with.
-    device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0, 1.0f, 0);
-
-    ToolState::ReadyToDraw();
-
-    const bool interpolatePlayerBody = Config::InterpolatePlayerBody != FALSE;
-    const bool interpolateBulletsAndLasers =
-        Config::InterpolateBulletsAndLasers != FALSE;
-    if (interpolatePlayerBody)
-        th95_player_advance(t);
-    if (interpolateBulletsAndLasers) {
-        th95_bullets_advance(t);
-        th95_lasers_advance(t);
-    }
-    InterpolationDiag::Report(
-        interpolatePlayerBody && th95_projected_player_count != 0 ? 1u : 0u,
-        interpolatePlayerBody && th95_projected_player_count > 1
-            ? th95_projected_player_count - 1
-            : 0u,
-        0u,
-        interpolateBulletsAndLasers ? th95_projected_bullet_count : 0u,
-        interpolateBulletsAndLasers ? th95_projected_laser_count : 0u);
-
-    th95_in_extra_draw = true;
-    th95_run_draw_chain(th95_chain);
-    th95_in_extra_draw = false;
-
-    if (interpolatePlayerBody)
-        th95_player_undo();
-    if (interpolateBulletsAndLasers) {
-        th95_bullets_undo();
-        th95_lasers_undo();
-    }
-
-    th95_flush_vertex_buffer(anm);
-    device->SetTexture(0, nullptr);
-
-    // New thprac builds register a renderer through oilp_set_renderer. Older builds use the
-    // checked draw-only path below.
-    if (Config::THPGuiUpdateFunc != nullptr)
-        Config::THPGuiUpdateFunc();
-    else
-        th95_draw_thprac_overlay(device);
-
-    device->EndScene();
-
-    th95_fps_state_restore(&live_fps);
-    th95_restore_scene_state(&live_scene);
-    return true;
-}
-
-static void th95_extra_presentation(float t) {
-    unsigned char* game_manager = *(unsigned char**)0x004BDEC8;
-    const bool paused =
-        game_manager != nullptr && (*(unsigned int*)(game_manager + 0xFC) & 4) != 0;
-    if (!paused && th95_has_interpolated_objects()) {
-        th95_extra_draw_pass(t);
-    }
-
-    // With no eligible moving object this is the exact back buffer the game presented, so a
-    // repeated Present is enough. Extra frames never call the game Present wrapper, calculation
-    // chain, input, timers, photo scoring or the screenshot helpers.
-    d3d8_present_bypassing_hooks();
-}
-
 // Diagnostics. U writes oilp_diag.txt. The file uses the same 300-frame ring as the other games.
 static const unsigned int th95_diag_frames_max = 300;
 static const unsigned int th95_diag_presents_max = 8;
@@ -820,7 +396,7 @@ static unsigned int th95_bullets_in_play;
 static unsigned int th95_bullets_projected;
 static unsigned int th95_bullets_managers_say;
 
-static void th95_bullets_measure() {
+void th95_bullets_measure() {
     unsigned char* manager = *(unsigned char**)0x004BDD98;
     if (manager == nullptr) {
         memset(th95_bullet_motion, 0, sizeof(th95_bullet_motion));
@@ -962,7 +538,7 @@ static Th95LaserMotion* th95_find_laser_motion(unsigned char* laser) {
     return reusable;
 }
 
-static void th95_lasers_measure() {
+void th95_lasers_measure() {
     unsigned char* manager = *(unsigned char**)0x004C45E0;
     ++th95_laser_generation;
     if (th95_laser_generation == 0)
@@ -1102,7 +678,7 @@ static bool th95_player_motion_active;
 static float th95_player_delta_x;
 static float th95_player_delta_y;
 
-static void th95_player_measure() {
+void th95_player_measure() {
     unsigned char* player = *(unsigned char**)0x004C4E70;
     th95_player_motion_active = false;
     th95_player_delta_x = 0.0f;
@@ -1250,7 +826,7 @@ static void th95_player_undo() {
     th95_projected_player_count = 0;
 }
 
-static bool th95_has_interpolated_objects() {
+bool th95_has_interpolated_objects() {
     if (Config::InterpolatePlayerBody && th95_player_motion_active)
         return true;
     return Config::InterpolateBulletsAndLasers &&
@@ -1287,7 +863,7 @@ void th95_diag_dump() {
         unsigned int gate_calls = 0;
         D3D8Hook::PresentGateStats(&gate_calls);
         fprintf(file, "interpolation gate: %u extra(s) asked, %u dropped; d3d8 presents %u call(s)\n",
-                Limiter::InterpolationExtrasAsked(), Limiter::InterpolationExtrasDropped(),
+                InterpolationDiag::ExtrasAsked(), InterpolationDiag::ExtrasDropped(),
                 gate_calls);
     }
     // Whether the rounding was dropped: 90 90 and DD 04 24 mean the draw really runs at the
@@ -1426,6 +1002,32 @@ void th95_diag_dump() {
     printf("Wrote oilp_diag.txt\n");
 }
 
+void th95_project(float t, bool interpolatePlayerBody, bool interpolateBulletsAndLasers) {
+    if (interpolatePlayerBody)
+        th95_player_advance(t);
+    if (interpolateBulletsAndLasers) {
+        th95_bullets_advance(t);
+        th95_lasers_advance(t);
+    }
+    InterpolationDiag::Report(
+        interpolatePlayerBody && th95_projected_player_count != 0 ? 1u : 0u,
+        interpolatePlayerBody && th95_projected_player_count > 1
+            ? th95_projected_player_count - 1
+            : 0u,
+        0u,
+        interpolateBulletsAndLasers ? th95_projected_bullet_count : 0u,
+        interpolateBulletsAndLasers ? th95_projected_laser_count : 0u);
+}
+
+void th95_restore_positions(bool interpolatePlayerBody, bool interpolateBulletsAndLasers) {
+    if (interpolatePlayerBody)
+        th95_player_undo();
+    if (interpolateBulletsAndLasers) {
+        th95_bullets_undo();
+        th95_lasers_undo();
+    }
+}
+
 // 4208FF calls the game's complete present wrapper. Running that wrapper first keeps the shutter,
 // snapshot file and photo texture copies ahead of every extra pass. All extras then use the D3D8
 // bypass present so tools that measure one Present per game frame do not see the interpolated
@@ -1452,38 +1054,12 @@ static int th95_present_hook() {
     unsigned int presents = 1;
     present_time[0] = base;
 
-    if (th95_drew_frame && Limiter::InterpolationAllowed()) {
-        const double rate = Limiter::PresentRate();
-        LARGE_INTEGER spacing;
-        const unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-        unsigned int dropped = 0;
-
-        LARGE_INTEGER frame_start = Limiter::FrameStart();
-        LARGE_INTEGER frame_wait = Limiter::FrameWait();
-        LARGE_INTEGER game_work;
-        game_work.QuadPart = base.QuadPart - frame_start.QuadPart;
-
-        if (extras > 0 && spacing.QuadPart > 0) {
-            const LONGLONG latest_start = frame_start.QuadPart > 0 && game_work.QuadPart > 0
-                ? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
-
-            for (unsigned int k = 1; k <= extras; ++k) {
-                LARGE_INTEGER target;
-                target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-                if (!Limiter::WaitForExtra(target, latest_start)) {
-                    dropped += extras - k + 1;
-                    break;
-                }
-                if (presents < th95_diag_presents_max)
-                    QueryPerformanceCounter(&present_time[presents]);
-                ++presents;
-                ++th95_extra_presentations;
-
-                th95_extra_presentation((float)k / (float)(extras + 1));
-            }
-        }
-        Limiter::NoteInterpolationExtras(extras, dropped);
-    }
+    using FrameInterpolation::Result;
+    FrameInterpolation::Run(th95_drew_frame, base, base.QuadPart - Limiter::FrameStart().QuadPart, [&](float t) {
+        FullRedraw::Present8(t);
+        return Result::Presented;
+    }, presents, present_time);
+    th95_extra_presentations += presents - 1;
 
     const unsigned int backbuffer_after_extras = th95_backbuffer_identity();
     th95_drew_frame = false;
@@ -1510,7 +1086,7 @@ static void th95_install_interpolation() {
         BYTE* site = (BYTE*)0x004208AE;
         if (site[0] == 0xE8 &&
             *(DWORD*)(site + 1) == 0x00418DA0 - (0x004208AE + 5)) {
-            patch_call(0x004208AE, th95_render_hook);
+            patch_call(0x004208AE, Th95FullRedraw::Render);
         } else {
             printf("th95 draw chain call at 0x4208AE doesn't look like a known one, skipping!\n");
         }

@@ -5,14 +5,17 @@
 #include <string.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d9_hook.h"
-#include "extra_state.h"
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "pixel_snapping.h"
 #include "touhou13.h"
-#include "player_interpolation.h"
+#include "touhou13_render.h"
+#include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/projectile_motion.h"
+#include "frame_interpolation/sprite_motion.h"
 #include "replay_practice_end.h"
 
 using namespace Touhou13;
@@ -69,196 +72,16 @@ int __stdcall th13_window_update_hook(void* self) {
 // The extra presentations draw the state the game is already in, which is the "moved forward by
 // zero frames" case; stage 1 is what puts anything of the game's own in motion inside them.
 
-// The plain calls the render block makes into the game
-static auto th13_reset_sprite_queue = (void(*)())0x00467960;
-static auto th13_render_objects = (int(*)())0x00470C30;
-static void* const th13_prepare_render_address = (void*)0x0043B080;
-static void* const th13_draw_sprite_queue_address = (void*)0x004679A0;
-
-// The two helpers that want their object in a register (see the top of this file). Both registers
-// are callee-saved, so the value the caller had in them is put back before returning - leaving
-// them holding the object would hand the caller something else than what it had (the game's own
-// call sites simply never used those registers again, which is why the game gets away with it).
-static void __declspec(naked) th13_prepare_render() {
-	__asm {
-		push edi
-		mov edi, 0x004DC6A0
-		call dword ptr [th13_prepare_render_address]
-		pop edi
-		ret
-	}
-}
-
-static void __declspec(naked) th13_draw_sprite_queue() {
-	__asm {
-		push esi
-		mov esi, dword ptr ds:[0x004DC688]
-		call dword ptr [th13_draw_sprite_queue_address]
-		pop esi
-		ret
-	}
-}
-
-// Where the user's tool builds its frame and where it draws it. thprac's th13 module starts its
-// frame from a hook on the return of the scene update at 0x470C04 and draws the overlay it built
-// from a hook on the return of the object render at 0x470D27 (see tool_state.h).
-static unsigned char* const th13_tool_frame_address = (unsigned char*)0x00470C04;
-static unsigned char* const th13_tool_draw_address = (unsigned char*)0x00470D27;
-
-// The viewport the scene is drawn with, taken from the frame the game's own render ran in
-static D3DVIEWPORT9 th13_scene_viewport = {};
-
-// The two transforms the game sets before its render block (its camera setup, 0x43B900, calls
-// SetTransform with D3DTS_VIEW and D3DTS_PROJECTION from the matrices it keeps in the object at
-// 0x4DC9D0), taken from the frame the game's own render ran in. An extra presentation runs after the
-// whole frame has been drawn and a menu sets up a camera of its own, so these are put back before the
-// frame is drawn again (see th13_extra_presentation).
-static D3DMATRIX th13_scene_view = {};
-static D3DMATRIX th13_scene_projection = {};
-static bool th13_scene_transforms = false;
-
 // The device the game draws with. The present sites load it from the game's own global, so that is
 // the device that has to present the frame - not the one the patch's D3D9 hook captured, which is
 // the same object while that hook is in place and nothing at all if the game got its device in a
 // way the hook doesn't see. Reporting a failed present to the game ends it (its device-lost
 // handling takes over), so the device the game itself would have presented with comes first.
-static IDirect3DDevice9* th13_device() {
+IDirect3DDevice9* th13_device() {
 	IDirect3DDevice9* device = *(IDirect3DDevice9**)0x004DC6A8;
 	if (device != nullptr)
 		return device;
 	return d3d9_hooked_device();
-}
-
-// The text the game's screens draw (the pause menu, the replay screens and the small line of replay
-// information the save replay screen shows) is laid out through a pool of per character records in the
-// text object the game keeps at [0x4C2160]. Drawing a line walks that pool, and the game rewinds it
-// once per frame - that is part of what the update walk does, which an extra presentation does not
-// run. An extra frame that draws the same line without rewinding the pool first takes the slice after
-// the one the game's own frame took (the counter at +0x1915C goes 0 -> 0x6B -> 0xD6, so it is the
-// next 107 characters each time), and every character then comes out with the animation state those
-// records were left in by the frame before: the line is drawn a second time, offset more and more
-// along it. This is what the game's own run of the walk starts from, saved in the render hook and put
-// back before every extra presentation, so each one draws the line exactly the way that frame did.
-// The fields are the ones the game's own walk was measured to change, no more.
-struct Th13TextPool {
-	unsigned int write;      // +0x040: where the next character's record is taken from
-	float left_off_x;        // +0x050: where the text was left off
-	float left_off_y;        // +0x054
-	float tail[8];           // +0x3CC: what the characters drawn last left behind
-	unsigned int counter;    // +0x1915C: how far into the pool this frame's text has got
-};
-static Th13TextPool th13_text_pool = {};
-
-static void th13_text_pool_save() {
-	void* text = *(void**)0x004C2160;
-	if (text == nullptr)
-		return;
-	th13_text_pool.write = *(unsigned int*)((char*)text + 0x040);
-	th13_text_pool.left_off_x = *(float*)((char*)text + 0x050);
-	th13_text_pool.left_off_y = *(float*)((char*)text + 0x054);
-	for (int i = 0; i < 8; ++i)
-		th13_text_pool.tail[i] = *(float*)((char*)text + 0x3CC + i * 4);
-	th13_text_pool.counter = *(unsigned int*)((char*)text + 0x1915C);
-}
-
-static void th13_text_pool_restore() {
-	void* text = *(void**)0x004C2160;
-	if (text == nullptr)
-		return;
-	*(unsigned int*)((char*)text + 0x040) = th13_text_pool.write;
-	*(float*)((char*)text + 0x050) = th13_text_pool.left_off_x;
-	*(float*)((char*)text + 0x054) = th13_text_pool.left_off_y;
-	for (int i = 0; i < 8; ++i)
-		*(float*)((char*)text + 0x3CC + i * 4) = th13_text_pool.tail[i];
-	*(unsigned int*)((char*)text + 0x1915C) = th13_text_pool.counter;
-}
-
-// Remembers the viewport the scene is about to be drawn with, then lets the game's own render run
-// exactly as it always did (see th13_extra_presentation for what it's for)
-//
-// The screen shake: the game keeps the offset it shakes the picture by in the Float2 at 0x4DCBE8 and
-// zeroes it inside its own draw pass, once it has been applied (the diagnostics showed it going from
-// the shake offset to 0 while the frame was drawn, and the picture an extra pass drew came out that
-// many pixels away from the one the game's own pass drew - the same pattern as th08's and th20's
-// shake). The value the game's pass started with is therefore put back around every extra pass.
-static ExtraFloatState th13_shake = { (float*)0x004DCBE8, 2 };
-
-// ---------------------------------------------------------------------------
-// Frame interpolation: the stage object's transition state
-// ---------------------------------------------------------------------------
-//
-// The stage object at [0x4C216C] (and the second slot at [0x4C2168], 0x41C0 bytes) has an update
-// task (0x407680 -> 0x406680) and two draw tasks (0x407690 -> 0x406D90 and 0x4076A0 -> 0x407310).
-// The draw ones change the object:
-//
-//   0x4075B4 (FUN_00407310): if ([stage+0x4054] > 0) FUN_004732C0(&[stage+0x4050], -1.0f), which
-//                            subtracts one from the stage clear timer
-//   0x406F99 (FUN_00406D90): if ([stage+0x404C] & 4 and [stage+0x4054] < 30) it allocates the
-//                            0x44 byte fade object (0x406FA8 -> operator new) and registers its
-//                            tasks with callbacks 0x45EF50/0x45F4C0
-//
-// The game draws once a frame, so those callbacks run once a frame. An extra presentation runs the
-// render chain again, which subtracts the timer two or three times per game frame and can create
-// more than one fade for the same frame. The fade object itself is fine: its own timer runs on the
-// update chain, once a frame.
-//
-// Unlike th10-th12 the fade object is built inline instead of through a factory, so the allocation
-// call at 0x406FA8 is what is guarded: returning nullptr there makes the callback take its own
-// "allocation failed" path (0x407055) and skip the fade, while the rest of the draw runs normally.
-// Only the fields the callbacks change are copied. The first range is the fade counter, colour and
-// terminal flag at +0x2F34. The second is the render counters, stage flags and stage timer scalars
-// at +0x4040, stopping before the timer's static speed pointer at +0x405C. The last range holds the
-// two stage shake values.
-static const ExtraByteRange th13_stage_ranges[] = {
-	{ 0x2F34, 0x08 },
-	{ 0x4040, 0x1C },
-	{ 0x4190, 0x08 },
-};
-static const size_t th13_stage_range_count =
-	sizeof(th13_stage_ranges) / sizeof(th13_stage_ranges[0]);
-static ExtraRangeState th13_stage_states[2] = {
-	{ (void**)0x004C2168, th13_stage_ranges, th13_stage_range_count, 0x41C0 },
-	{ (void**)0x004C216C, th13_stage_ranges, th13_stage_range_count, 0x41C0 },
-};
-static bool th13_in_extra;
-
-static void th13_stage_save() {
-	for (int i = 0; i < 2; ++i)
-		extra_range_state_save(&th13_stage_states[i]);
-}
-
-static void th13_stage_restore() {
-	for (int i = 0; i < 2; ++i)
-		extra_range_state_restore(&th13_stage_states[i]);
-}
-
-// The fade object is allocated inline by FUN_00406D90 (0x406FA8). While an extra is drawing, the
-// call returns nullptr, which is exactly what the callback checks before building the fade
-// (see the comment above). Everything else goes to the game's own operator new.
-static void* (__cdecl* th13_operator_new)(size_t size) = (void*(__cdecl*)(size_t))0x0047A1E1;
-
-static void* __cdecl th13_fade_alloc_guard(size_t size) {
-	if (th13_in_extra)
-		return nullptr;
-	return th13_operator_new(size);
-}
-
-static void th13_render_hook() {
-	IDirect3DDevice9* device = th13_device();
-	if (device != nullptr) {
-		device->GetViewport(&th13_scene_viewport);
-		th13_scene_transforms = SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th13_scene_view)) &&
-			SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th13_scene_projection));
-	}
-
-	ToolState::WatchFrameReady(th13_tool_frame_address, th13_tool_draw_address);
-
-	// What the game's own run of the walk finds the text pool at, for the extra presentations to put
-	// back (see Th13TextPool)
-	th13_text_pool_save();
-	extra_float_state_save(&th13_shake);
-
-	th13_render_objects();
 }
 
 // Diagnostics: press U to write the presentation timing of the last frames to oilp_diag.txt
@@ -274,16 +97,6 @@ static unsigned int th13_shot_sprites;
 static unsigned int th13_options_live;
 static unsigned int th13_lasers_seen;
 static unsigned int th13_lasers_projected;
-
-static const unsigned int th13_diag_frames_max = 300;
-static const unsigned int th13_diag_presents_max = 8;
-struct Th13DiagFrame {
-	LARGE_INTEGER base;
-	unsigned int presents;
-	LARGE_INTEGER present_time[th13_diag_presents_max];
-};
-static Th13DiagFrame th13_diag_frames[th13_diag_frames_max];
-static unsigned int th13_diag_count;
 
 static LARGE_INTEGER th13_perf_freq;
 
@@ -304,8 +117,7 @@ void th13_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	unsigned int count = th13_diag_count < th13_diag_frames_max ? th13_diag_count : th13_diag_frames_max;
-	unsigned int start = th13_diag_count < th13_diag_frames_max ? 0 : th13_diag_count % th13_diag_frames_max;
+	const unsigned int count = InterpolationDiag::HistorySize();
 
 	fprintf(file, "oilp frame interpolation diagnostics\n");
 	fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f\n",
@@ -328,9 +140,9 @@ void th13_diag_dump() {
 	double first = 0.0;
 	double last = 0.0;
 	for (unsigned int i = 0; i < count; ++i) {
-		const Th13DiagFrame& frame = th13_diag_frames[(start + i) % th13_diag_frames_max];
+		const auto& frame = InterpolationDiag::HistoryFrame(i);
 		fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-		for (unsigned int p = 0; p < frame.presents && p < th13_diag_presents_max; ++p)
+		for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
 			fprintf(file, " [%u] %.2fms", p,
 				(double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 / (double)th13_perf_freq.QuadPart);
 		fprintf(file, "\n");
@@ -438,15 +250,7 @@ static void th13_bullets_advance(float t) {
 	if (manager == nullptr || th13_bullets_held())
 		return;
 
-	unsigned int frames_per_render = *th13_frames_per_render;
-	if (frames_per_render > 2) // the game's own setting only goes to 2
-		frames_per_render = 2;
-
-	float scale = *th13_time_scale;
-	if (!(scale > 0.0f) || scale > 2.0f)
-		scale = 1.0f;
-
-	const float step = t * (float)(frames_per_render + 1) * scale;
+	const float step = FrameInterpolation::ProjectileStep(t, *th13_frames_per_render, *th13_time_scale);
 
 	void* node = *(void**)((char*)manager + th13_bullet_list_head);
 	for (size_t guard = 0; node != nullptr && guard < th13_bullets_saved_max * 4; ++guard) {
@@ -542,20 +346,13 @@ static const unsigned int th13_kind_shot = 2;
 static const size_t th13_tracked_max =
 	2 + th13_player_option_count * 2 + th13_player_shot_count;
 
-struct Th13SpriteMotion {
-	void* sprite;
-	unsigned int frame;
-	float last_x, last_y;
-	float delta_x, delta_y;
-};
-
 struct Th13Tracked {
 	float* shift;
-	Th13SpriteMotion* motion;
+	FrameInterpolation::SpriteMotion* motion;
 	unsigned int kind;
 };
 
-static Th13SpriteMotion th13_motions[th13_tracked_max];
+static FrameInterpolation::SpriteMotion th13_motions[th13_tracked_max];
 static unsigned int th13_motion_frame = 1;
 static Th13Tracked th13_tracked[th13_tracked_max];
 static float th13_tracked_saved[th13_tracked_max][3];
@@ -582,34 +379,8 @@ static void* th13_object_by_id(unsigned int id) {
 	return object;
 }
 
-static Th13SpriteMotion* th13_sprite_motion(void* sprite) {
-	Th13SpriteMotion* empty = nullptr;
-	Th13SpriteMotion* oldest = nullptr;
-	for (size_t i = 0; i < th13_tracked_max; ++i) {
-		Th13SpriteMotion& motion = th13_motions[i];
-		if (motion.sprite == sprite)
-			return &motion;
-		if (motion.sprite == nullptr) {
-			if (empty == nullptr)
-				empty = &motion;
-			continue;
-		}
-		if (motion.frame == th13_motion_frame)
-			continue;
-		if (oldest == nullptr || motion.frame < oldest->frame)
-			oldest = &motion;
-	}
-
-	Th13SpriteMotion* motion = empty != nullptr ? empty : oldest;
-	if (motion == nullptr)
-		return nullptr;
-	motion->sprite = sprite;
-	motion->frame = 0;
-	motion->last_x = 0.0f;
-	motion->last_y = 0.0f;
-	motion->delta_x = 0.0f;
-	motion->delta_y = 0.0f;
-	return motion;
+static FrameInterpolation::SpriteMotion* th13_sprite_motion(void* sprite) {
+	return FrameInterpolation::FindMotion(th13_motions, sprite, th13_motion_frame);
 }
 
 // Adds a position to what this frame moves, and works out what it moved by since the frame before.
@@ -622,7 +393,7 @@ static void th13_track(float* position, unsigned int kind) {
 		if (th13_tracked[i].shift == position)
 			return;
 	}
-	Th13SpriteMotion* motion = th13_sprite_motion(position);
+	FrameInterpolation::SpriteMotion* motion = th13_sprite_motion(position);
 	if (motion == nullptr) {
 		++th13_sprites_untracked;
 		return;
@@ -630,23 +401,7 @@ static void th13_track(float* position, unsigned int kind) {
 
 	const float x = position[0];
 	const float y = position[1];
-	if (motion->frame + 1 == th13_motion_frame) {
-		const float dx = x - motion->last_x;
-		const float dy = y - motion->last_y;
-		if (dx > -th13_max_step && dx < th13_max_step && dy > -th13_max_step && dy < th13_max_step) {
-			motion->delta_x = dx;
-			motion->delta_y = dy;
-		} else {
-			motion->delta_x = 0.0f;
-			motion->delta_y = 0.0f;
-		}
-	} else {
-		motion->delta_x = 0.0f;
-		motion->delta_y = 0.0f;
-	}
-	motion->frame = th13_motion_frame;
-	motion->last_x = x;
-	motion->last_y = y;
+	motion->Measure(th13_motion_frame, x, y, th13_max_step);
 
 	Th13Tracked& tracked = th13_tracked[th13_tracked_count++];
 	tracked.shift = position;
@@ -678,7 +433,7 @@ static void th13_player_measure() {
 	// where that position ends up on screen
 	th13_track((float*)((char*)player + th13_player_position), th13_kind_body);
 	if (th13_tracked_count > 0) {
-		const Th13SpriteMotion* motion = th13_tracked[0].motion;
+		const FrameInterpolation::SpriteMotion* motion = th13_tracked[0].motion;
 		const float x = motion->delta_x < 0.0f ? -motion->delta_x : motion->delta_x;
 		const float y = motion->delta_y < 0.0f ? -motion->delta_y : motion->delta_y;
 		const float magnitude = x > y ? x : y;
@@ -889,15 +644,7 @@ static void th13_lasers_advance(float t) {
 	if (manager == nullptr || th13_bullets_held())
 		return;
 
-	unsigned int frames_per_render = *th13_frames_per_render;
-	if (frames_per_render > 2) // the game's own setting only goes to 2
-		frames_per_render = 2;
-
-	float scale = *th13_time_scale;
-	if (!(scale > 0.0f) || scale > 2.0f)
-		scale = 1.0f;
-
-	const float step = t * (float)(frames_per_render + 1) * scale;
+	const float step = FrameInterpolation::ProjectileStep(t, *th13_frames_per_render, *th13_time_scale);
 
 	void* laser = *(void**)((char*)manager + th13_laser_list);
 	// The list is the game's own and this runs where nothing can change it; the bound is only so a
@@ -960,47 +707,7 @@ static void th13_lasers_undo() {
 	th13_lasers_moved_count = 0;
 }
 
-// The camera setup (0x43B900) takes its object - the one the game keeps at 0x4DC9D0 - in EDI, which a
-// plain call cannot set, so it goes through this. EDI is callee-saved, so the caller's value is put
-// back before returning.
-static void* const th13_camera_setup_address = (void*)0x0043B900;
-
-static void __declspec(naked) th13_camera_setup() {
-	__asm {
-		push edi
-		mov edi, 0x004DC9D0
-		call dword ptr [th13_camera_setup_address]
-		pop edi
-		ret
-	}
-}
-
-// One extra presentation of the frame: the same render block the game runs, once more, so the state
-// the game is in is drawn and presented again, with the bullets, the player and the lasers projected
-// t frames ahead of it. The tool's frame is readied again, so the object render below draws its
-// overlay into this presentation the same way it does in the game's own one.
-static void th13_extra_presentation(IDirect3DDevice9* device, float t) {
-	device->BeginScene();
-	if (th13_scene_transforms) {
-		device->SetTransform(D3DTS_VIEW, &th13_scene_view);
-		device->SetTransform(D3DTS_PROJECTION, &th13_scene_projection);
-	}
-	if (th13_scene_viewport.Width != 0)
-		device->SetViewport(&th13_scene_viewport);
-	// The game sets its camera up before its render block and a menu sets those up differently for
-	// itself, so an extra presentation calls the game's own setup again to get the transforms above
-	// plus the two values it leaves in the sprite manager that place the queue on screen.
-	//
-	// The queue is emptied first: the setup draws the queue once on its way in, and with nothing
-	// queued that draw does nothing. The render block below empties it again anyway.
-	th13_reset_sprite_queue();
-	th13_camera_setup();
-	th13_reset_sprite_queue();
-	*(DWORD*)0x004DCF30 = 0xFF;
-	th13_prepare_render();
-	ToolState::ReadyToDraw();
-	// Everything is drawn where it will be t frames from now; the render bakes those positions into
-	// what it draws, so they can all go back right after it
+void th13_project(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th13_bullets_advance(t);
 	}
@@ -1014,34 +721,12 @@ static void th13_extra_presentation(IDirect3DDevice9* device, float t) {
 		Config::InterpolatePlayerShots ? th13_shot_sprites : 0u,
 		Config::InterpolateBulletsAndLasers ? th13_bullets_moved : 0u,
 		Config::InterpolateBulletsAndLasers ? th13_lasers_projected : 0u);
-	// The pool the text is laid out in goes back to what the game's own run of the walk started with,
-	// so this presentation draws the same line the way that one did (see Th13TextPool)
-	th13_text_pool_restore();
-	// The stage's draw callbacks advance its transition (see th13_stage_save); put the object back
-	// afterwards so an extra pass cannot move the transition a second or third time
-	th13_stage_save();
-	th13_in_extra = true;
-	// Put the shake back for this pass (see the comment above)
-	extra_float_state_begin(&th13_shake);
-	th13_render_objects();
-	extra_float_state_end(&th13_shake);
-	th13_in_extra = false;
-	th13_stage_restore();
+}
+
+void th13_restore_positions() {
 	th13_player_undo();
 	th13_bullets_undo();
 	th13_lasers_undo();
-	th13_draw_sprite_queue();
-	device->SetTexture(0, nullptr);
-	device->EndScene();
-
-	// The extras go through the device's own Present, without the hooks a tool put in front of it
-	// (see d3d9_present_bypassing_hooks). If the patch's D3D9 hook isn't on this device there is no
-	// saved original to use, and the game's own present call is what is left.
-	if (d3d9_hooked_device() == device)
-		d3d9_present_bypassing_hooks();
-	else
-		d3d9_present_frame(device);
-	overlay_mark_presentation();
 }
 
 // Presents the frame the game just drew, and then the extra presentations the config asked for.
@@ -1068,57 +753,11 @@ static HRESULT th13_present_hook() {
 	Limiter::MarkFrameWorkEnd();
 	ToolState::WatchFrameDrawn();
 
-	unsigned int presents = 1;
-	LARGE_INTEGER present_time[th13_diag_presents_max];
-	present_time[0] = base;
-
-	double rate = Limiter::PresentRate();
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
-		static bool rate_printed = false;
-		if (!rate_printed) {
-			rate_printed = true;
-			printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-				rate, rate / Limiter::game_fps);
-		}
-
-		// How many presentations this frame gets, and how far apart they sit: the limiter works
-		// both out (see Limiter::ExtraPresentations), carrying a rate that is not a multiple of
-		// the game's frame rate over from frame to frame, so every game behaves the same way here
-		LARGE_INTEGER spacing;
-		unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-		LARGE_INTEGER frame_wait = Limiter::FrameWait();
-		if (extras > 0 && spacing.QuadPart > 0) {
-			LARGE_INTEGER frame_start = Limiter::FrameStart();
-			LARGE_INTEGER frame_work = Limiter::FrameWork();
-			const LONGLONG latest_start = frame_start.QuadPart > 0 && frame_work.QuadPart > 0
-				? frame_start.QuadPart + frame_wait.QuadPart - frame_work.QuadPart : 0;
-
-			for (unsigned int k = 1; k <= extras; ++k) {
-				LARGE_INTEGER target;
-				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (!Limiter::WaitForExtra(target, latest_start))
-					break;
-
-				if (presents < th13_diag_presents_max)
-					QueryPerformanceCounter(&present_time[presents]);
-				++presents;
-
-				// Where this presentation sits between the game's own one and the next one:
-				// the frames of one game frame are spread evenly over it, so the k-th of
-				// extras + 1 of them draws the state k/(extras + 1) frames along
-				th13_extra_presentation(device, (float)k / (float)(extras + 1));
-			}
-		}
-	}
-
-	{
-		Th13DiagFrame& frame = th13_diag_frames[th13_diag_count % th13_diag_frames_max];
-		frame.base = base;
-		frame.presents = presents;
-		for (unsigned int p = 0; p < th13_diag_presents_max; ++p)
-			frame.present_time[p] = p < presents ? present_time[p] : base;
-		++th13_diag_count;
-	}
+	using FrameInterpolation::Result;
+	FrameInterpolation::Run(SUCCEEDED(result), base, Limiter::FrameWork().QuadPart, [&](float t) {
+		FullRedraw::Present9(t, device);
+		return Result::Presented;
+	});
 
 	return result;
 }
@@ -1248,13 +887,13 @@ void th13_install_patches() {
 	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
 	{
 		// Take over the object render, only to remember the viewport the scene is drawn with (see
-		// th13_render_hook); the render itself runs exactly the way it always did
+		// FullRedraw::Render9); the render itself runs exactly the way it always did
 		static const DWORD render_calls[] = { 0x0045CFFF, 0x0045D452, 0x0045D637 };
 		unsigned int render_patched = 0;
 		for (DWORD address : render_calls) {
 			BYTE* render_call = (BYTE*)address;
 			if (render_call[0] == 0xE8) {
-				patch_call(address, (void*)th13_render_hook);
+				patch_call(address, (void*)FullRedraw::Render9);
 				++render_patched;
 			} else {
 				printf("th13 render call at 0x%x doesn't look like a known one, skipping!\n", address);

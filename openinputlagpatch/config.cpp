@@ -40,6 +40,7 @@ BOOL Config::FixBulletPixelSnapping = TRUE;
 BOOL Config::CalcFPS = TRUE;
 bool Config::JuNOwenInstalled = false;
 int Config::Interpolation = 1;
+int Config::InterpolationMethod = 0;
 UINT Config::InterpolationFPS = 0;
 BOOL Config::BetterRenderPipeline = TRUE;
 BOOL Config::InterpolatePlayerBody = TRUE;
@@ -83,6 +84,8 @@ static const char default_global_ini[] =
     "BetterRenderPipeline = 1\r\n"
     "FixBulletPixelSnapping = 1\r\n"
     "Interpolation = 1\r\n"
+    "; TH15 only, restart required. 0 = Method A (full redraw), 1 = Method B (layer cache)\r\n"
+    "InterpolationMethod = 0\r\n"
     "    PlayerBody = 1\r\n"
     "    PlayerShots = 1\r\n"
     "    BulletsAndLasers = 1\r\n"
@@ -328,6 +331,9 @@ static void load_config_file(const wchar_t* config_path) {
 			Config::InterpolationFPS = 60;
 	}
 
+	LOAD_RENDERING_SETTING(InterpolationMethod, "InterpolationMethod");
+	if (Config::InterpolationMethod != 1)
+		Config::InterpolationMethod = 0;
 	LOAD_RENDERING_SETTING(InterpolatePlayerBody, "PlayerBody");
 	LOAD_RENDERING_SETTING(InterpolatePlayerShots, "PlayerShots");
 	LOAD_RENDERING_SETTING(InterpolateBulletsAndLasers, "BulletsAndLasers");
@@ -367,6 +373,7 @@ static void reset_config_defaults() {
 	Config::FixBulletPixelSnapping = TRUE;
 	Config::CalcFPS = TRUE;
 	Config::Interpolation = 1;
+	Config::InterpolationMethod = 0;
 	Config::InterpolationFPS = 0;
 	Config::BetterRenderPipeline = TRUE;
 	Config::InterpolatePlayerBody = TRUE;

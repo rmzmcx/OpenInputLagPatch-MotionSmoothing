@@ -6,13 +6,14 @@
 #include <string.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d9_hook.h"
-#include "extra_state.h"
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
-#include "player_interpolation.h"
+#include "frame_interpolation/player_interpolation.h"
 #include "touhou20.h"
+#include "touhou20_render.h"
 #include "anm_layer_index.h"
 
 using namespace Touhou20;
@@ -20,7 +21,7 @@ using namespace Touhou20;
 // th20 is built with ASLR enabled, like th19, so the addresses from the disassembly (which all
 // assume the default 0x400000 image base) have to be rebased onto the base the executable
 // actually got loaded at
-static DWORD rebase(DWORD address) {
+DWORD th20_rebase(DWORD address) {
 	static DWORD image_base = (DWORD)GetModuleHandleW(nullptr);
 	return image_base + (address - 0x400000);
 }
@@ -46,13 +47,13 @@ static const DWORD fps_references[] = {
 };
 
 static void patch_fps_reference(DWORD address) {
-	DWORD location = rebase(address);
+	DWORD location = th20_rebase(address);
 
 	// Only patch if the instruction still reads the engine's frame rate: an unknown build
 	// shouldn't get random data written into the middle of its code. The address in the
 	// instruction is an absolute one, so it gets relocated along with the executable and has
 	// to be rebased before it can be compared
-	DWORD frame_rate = rebase(0x0056C470);
+	DWORD frame_rate = th20_rebase(0x0056C470);
 	if (*(DWORD*)location != frame_rate) {
 		printf("Frame rate reference at 0x%x doesn't look like a known one (found 0x%x), skipping!\n",
 			address, *(DWORD*)location);
@@ -98,7 +99,7 @@ void th20_frame_wait_impl() {
 }
 
 static void patch_frame_wait(DWORD address) {
-	BYTE* sequence = (BYTE*)rebase(address);
+	BYTE* sequence = (BYTE*)th20_rebase(address);
 
 	// push 1 / call dword ptr [Sleep]
 	if (sequence[0] != 0x6A || sequence[1] != 0x01 || sequence[2] != 0xFF || sequence[3] != 0x15) {
@@ -121,7 +122,7 @@ static void th20_install_anm_layer_index();
 // ReplaySkipFPS/ReplaySlowFPS target must be the only replay speed control when this option is on,
 // so force that test to take the normal branch. The caller still runs its normal input update.
 static void th20_disable_native_replay_speed() {
-	BYTE* site = (BYTE*)rebase(0x0050828E);
+	BYTE* site = (BYTE*)th20_rebase(0x0050828E);
 	if (site[0] != 0x74 || site[1] != 0x2C) {
 		printf("th20 native replay speed branch at 0x50828E doesn't look like the known one, skipping!\n");
 		return;
@@ -140,28 +141,28 @@ struct Th20InputMethodPatch {
 };
 
 static auto th20_config_load_original =
-	(int(__fastcall*)(void* self, void* unused, const char* path))rebase(0x004DC1C0);
+	(int(__fastcall*)(void* self, void* unused, const char* path))th20_rebase(0x004DC1C0);
 static auto th20_config_write_original =
-	(int(__cdecl*)(const char* path, void* data, size_t size))rebase(0x00410E70);
+	(int(__cdecl*)(const char* path, void* data, size_t size))th20_rebase(0x00410E70);
 static const DWORD th20_config_base = 0x005C4F08;
 static const DWORD th20_input_method_offset = 0x81;
 
 static int __fastcall th20_config_load_hook(void* self, void* unused, const char* path) {
 	int result = th20_config_load_original(self, unused, path);
-	*((BYTE*)rebase(th20_config_base) + th20_input_method_offset) = 3;
+	*((BYTE*)th20_rebase(th20_config_base) + th20_input_method_offset) = 3;
 	return result;
 }
 
 static int __cdecl th20_config_write_hook(const char* path, void* data, size_t size) {
-	if (size == 0xB0 && data == (void*)rebase(th20_config_base))
+	if (size == 0xB0 && data == (void*)th20_rebase(th20_config_base))
 		*((BYTE*)data + th20_input_method_offset) = 3;
 	return th20_config_write_original(path, data, size);
 }
 
 static bool th20_is_call_to(DWORD site_address, DWORD target_address) {
-	const BYTE* site = (const BYTE*)rebase(site_address);
-	const DWORD site_runtime = rebase(site_address);
-	const DWORD target_runtime = rebase(target_address);
+	const BYTE* site = (const BYTE*)th20_rebase(site_address);
+	const DWORD site_runtime = th20_rebase(site_address);
+	const DWORD target_runtime = th20_rebase(target_address);
 	return site[0] == 0xE8 && *(const DWORD*)(site + 1) == target_runtime - site_runtime - 5;
 }
 
@@ -186,9 +187,9 @@ static void th20_install_config_persistence() {
 		}
 	}
 
-	patch_call(rebase(load_call), (void*)&th20_config_load_hook);
+	patch_call(th20_rebase(load_call), (void*)&th20_config_load_hook);
 	for (DWORD call : write_calls)
-		patch_call(rebase(call), (void*)&th20_config_write_hook);
+		patch_call(th20_rebase(call), (void*)&th20_config_write_hook);
 }
 
 // th20 chooses its input method in the automatic path, both windowed and fullscreen device
@@ -218,7 +219,7 @@ static void th20_force_fast_input_method() {
 	};
 
 	for (const Th20InputMethodPatch& patch : patches) {
-		if (memcmp((void*)rebase(patch.address), patch.expected, patch.size) != 0) {
+		if (memcmp((void*)th20_rebase(patch.address), patch.expected, patch.size) != 0) {
 			printf("th20 input latency branch at 0x%x doesn't look like the known one, skipping forced fast mode!\n",
 				patch.address);
 			return;
@@ -226,7 +227,7 @@ static void th20_force_fast_input_method() {
 	}
 
 	for (const Th20InputMethodPatch& patch : patches)
-		patch_bytes(rebase(patch.address), (void*)patch.replacement, patch.size);
+		patch_bytes(th20_rebase(patch.address), (void*)patch.replacement, patch.size);
 }
 
 void th20_install_patches() {
@@ -237,7 +238,7 @@ void th20_install_patches() {
 		// from the update paths that render, and our limiter (ticked from the wait the game
 		// itself would sleep in, at 0x00419E66) takes over its job
 		BYTE patch[] = { 0xC3 };
-		patch_bytes(rebase(0x004193E0), patch, sizeof(patch));
+		patch_bytes(th20_rebase(0x004193E0), patch, sizeof(patch));
 	}
 	{
 		// The engine starts reading its frame rate long before the limiter is ticked for the
@@ -256,7 +257,7 @@ void th20_install_patches() {
 		// Redirect the Direct3DCreate9 call (0x0041C335 calls the d3d9.dll import thunk).
 		// The IAT is being hooked as well, but thcrap hooks Direct3DCreate9 in the same place,
 		// so this makes sure our hook is the one that gets called
-		patch_call(rebase(0x0041C335), Direct3DCreate9_hook);
+		patch_call(th20_rebase(0x0041C335), Direct3DCreate9_hook);
 	}
 	if (Config::ReplaySpeedControl)
 		th20_disable_native_replay_speed();
@@ -275,7 +276,7 @@ static const int replay_state = 2;
 static bool th20_paused();
 
 FPSTarget th20_replay_callback() {
-	if (*(int*)rebase(0x005C6128) != replay_state || *(DWORD*)rebase(0x005C60FC) == 0)
+	if (*(int*)th20_rebase(0x005C6128) != replay_state || *(DWORD*)th20_rebase(0x005C60FC) == 0)
 		return FPSTarget::Game;
 
 	if (th20_paused())
@@ -284,7 +285,7 @@ FPSTarget th20_replay_callback() {
 	// While a replay plays back, the input state holds the recorded inputs, which is exactly
 	// what the game's own fast forward and slow down go by: the shoot key skips ahead (like on
 	// th17 and th18, holding ctrl does nothing in these games) and the focus key slows down
-	auto input = *(DWORD*)rebase(0x005B88B4);
+	auto input = *(DWORD*)th20_rebase(0x005B88B4);
 	if (input & InputState::Focus)
 		return FPSTarget::ReplaySlow;
 	else if (input & InputState::Shoot)
@@ -350,18 +351,12 @@ FPSTarget th20_replay_callback() {
 // leaves the stack the way the game expects, and the hook's return value lands in eax - which is
 // exactly where the `test eax, eax` right after the call reads it, to notice a lost device.
 
-// The plain calls the render block makes into the game
-static auto th20_reset_sprite_queue = (void(__fastcall*)(void*))rebase(0x00445A40); // ECX = the sprite manager
-static auto th20_draw_sprite_queue = (void(__fastcall*)(void*))rebase(0x004455C0);  // ECX = the sprite manager
-static auto th20_flush_sprite_queue = (void(__fastcall*)(void*))rebase(0x004DDA60); // ECX = the renderer (0x5C4D40)
-static auto th20_render_objects = (void(__fastcall*)(void*))rebase(0x00412AA0);     // ECX = the scene ([0x5B66D8])
+void (__fastcall* th20_render_objects)(void*) = (void(__fastcall*)(void*))th20_rebase(0x00412AA0);     // ECX = the scene ([0x5B66D8])
 
 // The manager whose queue the block resets and draws, the renderer it asks for the device, the
 // scene the render walk draws, and the dword the block raises
-static void** th20_sprite_manager = (void**)rebase(0x005C0028);
-static void* th20_renderer = (void*)rebase(0x005C4D40);
-static void** th20_scene = (void**)rebase(0x005B66D8);
-static DWORD* th20_render_flag = (DWORD*)rebase(0x005C5AF8);
+void** th20_sprite_manager = (void**)th20_rebase(0x005C0028);
+void* th20_renderer = (void*)th20_rebase(0x005C4D40);
 
 // The three calls that run the scene's draw walk, one for each frame function
 static const DWORD th20_render_call_sites[] = {
@@ -370,23 +365,11 @@ static const DWORD th20_render_call_sites[] = {
 	0x0041A10C, // FUN_0041A030
 };
 
-// What the scene is drawn with, taken off the device in the render hook (the frame functions never
-// set it, but the menus do, so an extra presentation has to put back whatever the scene that was
-// just drawn used)
-static D3DVIEWPORT9 th20_scene_viewport = {};
-static D3DMATRIX th20_scene_view = {};
-static D3DMATRIX th20_scene_projection = {};
-static bool th20_scene_transforms = false;
-
-// Where the user's tool builds its frame and where it draws it (see the comment above)
-static unsigned char* th20_tool_frame_address = (unsigned char*)rebase(0x00412A72);
-static unsigned char* th20_tool_draw_address = (unsigned char*)rebase(0x00412CEA);
-
 // The device the frame is drawn with. That is the one the patch hooked, and the game's own device
 // is the same object (the renderer's +8, the pointer thprac's D3D_DEVICE names) - so if the
 // patch's own D3D9 hook isn't in (Config::D3D9Ex is off), the game's is used instead and the frame
 // is still presented, just without the extra presentations.
-static IDirect3DDevice9* th20_device() {
+IDirect3DDevice9* th20_device() {
 	IDirect3DDevice9* device = d3d9_hooked_device();
 	if (device == nullptr && th20_renderer != nullptr)
 		device = *(IDirect3DDevice9**)((char*)th20_renderer + 8);
@@ -429,11 +412,11 @@ static const unsigned int th20_anm_layer_count = 56;
 // The original scratch-list helpers. These are the same calls the game makes from
 // sub_44A090/sub_44A210, so the temporary list and the links it uses keep their original shape.
 static auto th20_anm_initialize_list =
-	(void*(__fastcall*)(void*, void*, int))rebase(0x0044A640);
+	(void*(__fastcall*)(void*, void*, int))th20_rebase(0x0044A640);
 static auto th20_anm_initialize_link =
-	(void*(__fastcall*)(void*, void*, void*))rebase(0x0044A670);
+	(void*(__fastcall*)(void*, void*, void*))th20_rebase(0x0044A670);
 static auto th20_anm_append_link =
-	(int(__fastcall*)(void*, void*, void*))rebase(0x00411EA0);
+	(int(__fastcall*)(void*, void*, void*))th20_rebase(0x00411EA0);
 
 static AnmLayerSortedIndex th20_anm_primary;
 static AnmLayerSortedIndex th20_anm_secondary;
@@ -580,7 +563,7 @@ static int __fastcall th20_anm_select_secondary(void* group, void*, int layer) {
 	return th20_anm_select_index((Th20AnimationList*)group, layer, true);
 }
 
-static void th20_anm_mark_layers_dirty() {
+void th20_anm_mark_layers_dirty() {
 	th20_anm_layers_dirty = true;
 }
 
@@ -591,125 +574,11 @@ static void __fastcall th20_anm_render_hook(void* scene) {
 
 // The menus' text manager and its record count (defined below, after the comment that explains
 // what they are); the render hook needs them before the game's own pass of the walk
-static void* th20_text_object;
-static const size_t th20_text_record_count = 0x1A1BC;
-static unsigned int th20_text_records;        // when the game's own pass of the walk started
-static unsigned int th20_text_records_after;  // ...and what that pass left behind
-static unsigned int th20_text_records_end;    // ...and what the whole frame left behind
-static unsigned int th20_text_count();
-static void th20_text_records_save();
-
-// ---------------------------------------------------------------------------
-// The screen shake
-// ---------------------------------------------------------------------------
-// The game shakes the screen by adding a pair of offsets to what the stage's background layers draw
-// with: two Float2s, one per layer, at 0xE950E4 and 0xE95250. They were found by diffing the
-// process's writable data around a shaking spell - each pair goes from (+-6,+-6) to (0,0) inside the
-// game's own draw pass, and the first vertex of the sprite queue moves by exactly that much in the
-// pass that loses it.
-//
-// The clear is deliberate on the game's part: a pass applies the offset and then zeroes it, so the
-// next pass does not apply it twice. That is fine for a game that draws once per frame, but an extra
-// presentation starts from the cleared value and draws the frame without any shake - one shaken
-// picture and two still ones per frame, which is what made the shake read as weaker.
-//
-// The values are therefore taken where the game's own pass starts and put back around every extra
-// pass, the same way th08's AnmManager::screenShakeOffset is handled (games/touhou8.cpp,
-// th8_scene_shake). They are plain struct fields in the object heap, so there is no vtable in front
-// of them to walk from; the addresses are checked before use (committed, writable, small finite
-// values) and nothing is written when they do not look right, so a build where the layout moved
-// loses the shake instead of corrupting something.
-static ExtraFloatState th20_shake_back = { (float*)0x00E950E4, 2 };
-static ExtraFloatState th20_shake_front = { (float*)0x00E95250, 2 };
-static bool th20_shake_fields_ok;
-
-static bool th20_shake_fields_readable() {
-	ExtraFloatState* const states[2] = { &th20_shake_back, &th20_shake_front };
-	for (int s = 0; s < 2; ++s) {
-		for (int i = 0; i < states[s]->count; ++i) {
-			MEMORY_BASIC_INFORMATION info = {};
-			if (VirtualQuery(states[s]->address + i, &info, sizeof(info)) != sizeof(info))
-				return false;
-			if (info.State != MEM_COMMIT || (info.Protect & (PAGE_READWRITE | PAGE_WRITECOPY)) == 0)
-				return false;
-			const float value = states[s]->address[i];
-			if (!(value > -100.0f && value < 100.0f))
-				return false;
-		}
-	}
-	return true;
-}
-
-// ---------------------------------------------------------------------------
-// Frame interpolation: the stage object's transition state
-// ---------------------------------------------------------------------------
-//
-// The stage object is at [0x5C06A0] (and the second slot at [0x5C069C], 0x336C bytes). Two of its
-// tasks are on the render chain (FUN_00473160 registers them with FUN_004123B0):
-//
-//   FUN_00474860 -> FUN_00472A30 (key 6): at 0x472C57, while the stage clear timer at
-//                           [stage+0x3348] is above zero, FUN_00429420(0) subtracts one per
-//                           render pass
-//   FUN_00474870 -> FUN_00472D10 (key 3): at 0x472FE8, when that timer is below 30,
-//                           FUN_004250C0(3, 30, 0, 0, 0, 10) creates the 30 frame fade
-//
-// The game draws once a frame, so those run once a frame; an extra presentation runs the render
-// chain again and advances the transition two or three times per game frame. The fade object's own
-// timer runs on the update chain, once a frame, so only the stage's transition fields and the
-// extra creations matter.
-//
-// An extra pass puts the transition fields back afterwards, and the fade creation call at
-// 0x472FE8 is skipped while an extra is drawing. Only those fields are copied, not the whole
-// object: the draw pass may replace pointers the object holds, and putting those back left the
-// next stage loading with stale handles.
-static const ExtraByteRange th20_stage_ranges[] = {
-	{ 0x331C, 0x04 },
-	{ 0x3338, 0x20 },
-};
-static ExtraRangeState th20_stage_states[] = {
-	{ (void**)rebase(0x005C069C), th20_stage_ranges, _countof(th20_stage_ranges), 0x336C },
-	{ (void**)rebase(0x005C06A0), th20_stage_ranges, _countof(th20_stage_ranges), 0x336C },
-};
-static bool th20_in_extra;
-
-static void (__cdecl* th20_fade_create)(int mode, int duration, int a3, int a4, int a5, int a6) =
-	(void(__cdecl*)(int, int, int, int, int, int))rebase(0x004250C0);
-
-static void __cdecl th20_fade_create_extra_guard(int mode, int duration, int a3, int a4, int a5, int a6) {
-	if (th20_in_extra)
-		return;
-	th20_fade_create(mode, duration, a3, a4, a5, a6);
-}
-
-// Remembers what the scene is about to be drawn with, then lets the game's own render run exactly
-// as it always did
-static void __fastcall th20_render_hook(void* scene) {
-	th20_anm_mark_layers_dirty();
-
-	IDirect3DDevice9* device = th20_device();
-	if (device != nullptr) {
-		device->GetViewport(&th20_scene_viewport);
-		th20_scene_transforms = SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th20_scene_view)) &&
-			SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th20_scene_projection));
-	}
-
-	// The tool's frame is built by now (it runs from the update walk's return, before this) but not
-	// drawn yet (that happens on the return of the render below): the point to watch it from
-	ToolState::WatchFrameReady(th20_tool_frame_address, th20_tool_draw_address);
-
-	// How much text the manager holds before the game's own pass of the walk appends anything, and
-	// what it holds once that pass has run - the extra presentations put the first back and have to
-	// come out at the second (see the menus' text above)
-	th20_text_records_save();
-	// The shake the game's own pass is about to apply and clear (see the screen shake comment above)
-	th20_shake_fields_ok = th20_shake_fields_readable();
-	if (th20_shake_fields_ok) {
-		extra_float_state_save(&th20_shake_back);
-		extra_float_state_save(&th20_shake_front);
-	}
-	th20_render_objects(scene);
-	th20_text_records_after = th20_text_count();
-}
+void* th20_text_object;
+const size_t th20_text_record_count = 0x1A1BC;
+unsigned int th20_text_records;        // when the game's own pass of the walk started
+unsigned int th20_text_records_after;  // ...and what that pass left behind
+unsigned int th20_text_records_end;    // ...and what the whole frame left behind
 
 // ---------------------------------------------------------------------------
 // Frame interpolation, stage 1: project the bullets forward
@@ -754,7 +623,7 @@ static void __fastcall th20_render_hook(void* scene) {
 // In the side table: how far apart its records are. The table has two records; reading further runs
 // into unrelated globals, and some of their readable fields look enough like a bullet manager for
 // the walk below to follow them into code.
-static char* th20_side_table = (char*)rebase(0x005BA568);
+static char* th20_side_table = (char*)th20_rebase(0x005BA568);
 static const size_t th20_side_stride = 0x30;
 static const size_t th20_side_max = 2;
 
@@ -776,14 +645,14 @@ static const size_t th20_bullet_scale_b = 0x4E8;  // global scale before it move
 static const size_t th20_bullet_pool_max = 2000;  // the pool FUN_00480FA0 makes
 
 // How many of the game's updates it runs per rendered frame, minus one (the game never writes it)
-static unsigned char* th20_frames_per_render = (unsigned char*)rebase(0x005C4F84);
+static unsigned char* th20_frames_per_render = (unsigned char*)th20_rebase(0x005C4F84);
 // The game's own thread/state object, whose flags say whether the picture is held
-static void** th20_game_thread = (void**)rebase(0x005BA828);
+static void** th20_game_thread = (void**)th20_rebase(0x005BA828);
 static const size_t th20_thread_flags = 0xE8;
 
 // Whether a pointer looks like something that can be read, so a read that has gone stale can't
 // take the game down
-static bool th20_readable(const void* pointer, size_t size) {
+bool th20_readable(const void* pointer, size_t size) {
 	const DWORD address = (DWORD)pointer;
 	return address > 0x10000 && address < 0x7FFF0000 && !IsBadReadPtr(pointer, size);
 }
@@ -913,10 +782,10 @@ static void th20_options_advance(float t);
 static void th20_options_undo();
 
 using Th20InputPoll = unsigned int(__fastcall*)(void*);
-static char** const th20_input_manager = (char**)rebase(0x005B8898);
-static void* const* const th20_input_states = (void* const*)rebase(0x005B889C);
-static Th20InputPoll const th20_input_poll = (Th20InputPoll)rebase(0x00421B00);
-static float* const th20_time_scale = (float*)rebase(0x005AEFE4);
+static char** const th20_input_manager = (char**)th20_rebase(0x005B8898);
+static void* const* const th20_input_states = (void* const*)th20_rebase(0x005B889C);
+static Th20InputPoll const th20_input_poll = (Th20InputPoll)th20_rebase(0x00421B00);
+static float* const th20_time_scale = (float*)th20_rebase(0x005AEFE4);
 
 // The player object, or null while there is none
 static void* th20_player() {
@@ -993,8 +862,8 @@ static unsigned int th20_fresh_input(int index) {
 
 static PlayerInterpolation::Step th20_player_predicted_step(const Th20PlayerMotion& motion) {
 	PlayerInterpolation::Step step = { 0.0f, 0.0f };
-	const bool replay = *(const int*)rebase(0x005C6128) == replay_state &&
-		*(const DWORD*)rebase(0x005C60FC) != 0;
+	const bool replay = *(const int*)th20_rebase(0x005C6128) == replay_state &&
+		*(const DWORD*)th20_rebase(0x005C60FC) != 0;
 	if (motion.player == nullptr || th20_bullets_held())
 		return step;
 
@@ -1003,7 +872,7 @@ static PlayerInterpolation::Step th20_player_predicted_step(const Th20PlayerMoti
 		return step;
 	unsigned int fresh_input;
 	if (replay) {
-		const unsigned char* manager = *(unsigned char* const*)rebase(0x005C60FC);
+		const unsigned char* manager = *(unsigned char* const*)th20_rebase(0x005C60FC);
 		const int stage = manager == nullptr ? -1 : *(const int*)(manager + 0x258);
 		const unsigned char* stage_data =
 			manager != nullptr && stage >= 0 && stage < 8
@@ -1401,28 +1270,18 @@ static void th20_shots_undo() {
 // game builds it on its loading thread (FUN_00471060 makes the object and calls the constructor at
 // 0x471084, and nothing stores the result - the loader only tests it), so it is caught where it is
 // constructed instead, by taking over that one call.
-static auto th20_text_constructor = (int(__fastcall*)(void*))rebase(0x0046C080);
+static auto th20_text_constructor = (int(__fastcall*)(void*))th20_rebase(0x0046C080);
 
 static int __fastcall th20_text_constructor_hook(void* text) {
 	th20_text_object = text;
 	return th20_text_constructor(text);
 }
 
-static unsigned int th20_text_count() {
+unsigned int th20_text_count() {
 	if (th20_text_object == nullptr ||
 		!th20_readable((char*)th20_text_object + th20_text_record_count, 4))
 		return 0;
 	return *(unsigned int*)((char*)th20_text_object + th20_text_record_count);
-}
-
-static void th20_text_records_save() {
-	th20_text_records = th20_text_count();
-}
-
-static void th20_text_records_restore() {
-	if (th20_text_object != nullptr &&
-		th20_readable((char*)th20_text_object + th20_text_record_count, 4))
-		*(unsigned int*)((char*)th20_text_object + th20_text_record_count) = th20_text_records;
 }
 
 // ---------------------------------------------------------------------------
@@ -1497,7 +1356,7 @@ static bool th20_laser_straight(const void* object) {
 	if (object == nullptr)
 		return false;
 	const DWORD vtable = *(const DWORD*)object;
-	return vtable == rebase(0x00571148) || vtable == rebase(0x005712E8);
+	return vtable == th20_rebase(0x00571148) || vtable == th20_rebase(0x005712E8);
 }
 
 // One entry per laser in play: where the game's own presentation showed it and how far the game's
@@ -1664,7 +1523,7 @@ static void th20_lasers_advance(float t) {
 
 		motion.written = true;
 		++th20_lasers_projected;
-		if (*(const DWORD*)motion.object == rebase(0x00571148))
+		if (*(const DWORD*)motion.object == th20_rebase(0x00571148))
 			++th20_lasers_line;
 		else
 			++th20_lasers_infinite;
@@ -1694,7 +1553,7 @@ static void th20_lasers_undo() {
 // to end at (see the menus' text above), so a bigger number than that is the extra presentations
 // having appended on top of the game's records instead of in their place, which is the text being
 // drawn twice.
-static void th20_text_records_end_check() {
+void th20_text_records_end_check() {
 	th20_text_records_end = th20_text_count();
 }
 
@@ -1775,15 +1634,6 @@ static void th20_bullet_find_managers() {
 }
 
 // Diagnostics: press U to write the presentation timing of the last frames to oilp_diag.txt
-static const unsigned int th20_diag_frames_max = 300;
-static const unsigned int th20_diag_presents_max = 8;
-struct Th20DiagFrame {
-	LARGE_INTEGER base;                                 // the game's own present of the frame
-	unsigned int presents;
-	LARGE_INTEGER present_time[th20_diag_presents_max]; // when each presentation happened
-};
-static Th20DiagFrame th20_diag_frames[th20_diag_frames_max];
-static unsigned int th20_diag_count;
 
 static LARGE_INTEGER th20_perf_freq;
 
@@ -1808,8 +1658,7 @@ void th20_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	unsigned int count = th20_diag_count < th20_diag_frames_max ? th20_diag_count : th20_diag_frames_max;
-	unsigned int start = th20_diag_count < th20_diag_frames_max ? 0 : th20_diag_count % th20_diag_frames_max;
+	const unsigned int count = InterpolationDiag::HistorySize();
 
 	fprintf(file, "oilp frame interpolation diagnostics\n");
 	fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f\n",
@@ -1820,7 +1669,7 @@ void th20_diag_dump() {
 	// what paces it. The input latency setting is what decides between the two: 0x41C535 reads it
 	// and picks D3DPRESENT_INTERVAL_IMMEDIATE (0x80000000) only for the fastest setting, 3.
 	fprintf(file, "input latency setting: %u (the fastest is 3), limiter ticked: %s\n",
-		*(unsigned char*)rebase(0x005C4F89), th20_limiter_ticked ? "yes" : "no");
+		*(unsigned char*)th20_rebase(0x005C4F89), th20_limiter_ticked ? "yes" : "no");
 	fprintf(file, "configured game frame rate: %u, current limiter target: %.2f\n",
 		Config::GameFPS, Limiter::game_fps);
 	fprintf(file, "taken over: %u of %u render call(s), %u of %u present call(s)\n",
@@ -1869,9 +1718,9 @@ void th20_diag_dump() {
 	double first = 0.0;
 	double last = 0.0;
 	for (unsigned int i = 0; i < count; ++i) {
-		const Th20DiagFrame& frame = th20_diag_frames[(start + i) % th20_diag_frames_max];
+		const auto& frame = InterpolationDiag::HistoryFrame(i);
 		fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-		for (unsigned int p = 0; p < frame.presents && p < th20_diag_presents_max; ++p)
+		for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
 			fprintf(file, " [%u] %.2fms", p,
 				(double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 / (double)th20_perf_freq.QuadPart);
 		fprintf(file, "\n");
@@ -1888,35 +1737,7 @@ void th20_diag_dump() {
 	printf("Wrote oilp_diag.txt\n");
 }
 
-// One extra presentation of the frame: the render block the game runs, once more, so the state the
-// game is in is drawn and presented again. The game's own presentation is the first one of a frame
-// and the extras are spread over the rest of it, right where the game would otherwise sit and wait
-// for the next one, so they land on the display's refresh evenly.
-//
-// t is where this presentation sits between the game's own one and the next one, i.e. how far the
-// objects it draws are moved forward; t = 0 is the state the game's own presentation showed.
-static void th20_extra_presentation(float t) {
-	IDirect3DDevice9* device = th20_device();
-	if (device == nullptr)
-		return;
-
-	device->BeginScene();
-	// Put back whatever the scene was drawn with (see th20_render_hook)
-	if (th20_scene_transforms) {
-		device->SetTransform(D3DTS_VIEW, &th20_scene_view);
-		device->SetTransform(D3DTS_PROJECTION, &th20_scene_projection);
-	}
-	if (th20_scene_viewport.Width != 0)
-		device->SetViewport(&th20_scene_viewport);
-
-	// The block itself, in the order the game runs it
-	th20_reset_sprite_queue(*th20_sprite_manager);
-	*th20_render_flag = 0xFF;
-	th20_flush_sprite_queue(th20_renderer);
-
-	// The reset above emptied the queue, exactly the way the game's own block empties it right
-	// before it draws the objects into it - so the objects are drawn again here to fill it
-	ToolState::ReadyToDraw();
+void th20_project(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th20_bullets_advance(t);
 	}
@@ -1936,45 +1757,14 @@ static void th20_extra_presentation(float t) {
 		Config::InterpolatePlayerShots ? th20_shots_in_play : 0u,
 		Config::InterpolateBulletsAndLasers ? th20_bullets_moved : 0u,
 		Config::InterpolateBulletsAndLasers ? th20_lasers_projected : 0u);
-	// The text list goes back to how the game's own pass of the walk found it, so this
-	// presentation appends its records where that pass put its own and draws the same text it drew
-	th20_text_records_restore();
-	// The stage's draw callbacks advance its transition (see th20_stage_save); put the object back
-	// afterwards so an extra pass cannot move the transition a second or third time
-	extra_range_states_save(th20_stage_states);
-	th20_in_extra = true;
-	// Put the shake back around this pass, so it draws the same offset the game's own pass did (see
-	// the screen shake comment above)
-	if (th20_shake_fields_ok) {
-		extra_float_state_begin(&th20_shake_back);
-		extra_float_state_begin(&th20_shake_front);
-	}
-	th20_anm_mark_layers_dirty();
-	th20_render_objects(*th20_scene);
-	if (th20_shake_fields_ok) {
-		extra_float_state_end(&th20_shake_front);
-		extra_float_state_end(&th20_shake_back);
-	}
-	th20_in_extra = false;
-	extra_range_states_restore(th20_stage_states);
+}
+
+void th20_restore_positions() {
 	th20_lasers_undo();
 	th20_shots_undo();
 	th20_options_undo();
 	th20_player_undo();
 	th20_bullets_undo();
-	th20_draw_sprite_queue(*th20_sprite_manager);
-
-	device->SetTexture(0, nullptr);
-	device->EndScene();
-
-	// The extras are presented with the device's own Present, without the hooks the tools put in
-	// front of it (see d3d9_present_bypassing_hooks) - unless the patch didn't hook D3D9 at all,
-	// and then there is only the device's own Present to use
-	if (d3d9_hooked_device() != nullptr)
-		d3d9_present_bypassing_hooks();
-	else
-		d3d9_present_frame(device);
-	overlay_mark_presentation();
 }
 
 // Presents the frame the game just drew, and then the extra presentations the config asked for.
@@ -2016,7 +1806,7 @@ static HRESULT th20_present_hook() {
 	static bool pacing_checked = false;
 	if (!pacing_checked) {
 		pacing_checked = true;
-		unsigned char latency = *(unsigned char*)rebase(0x005C4F89);
+		unsigned char latency = *(unsigned char*)th20_rebase(0x005C4F89);
 		if (!th20_limiter_ticked || latency != 3) {
 			printf("th20 is presenting with vsync (input latency setting %u, limiter ticked: %s):\n"
 				"set the game's input latency setting to the fastest one, or the frame interpolation has no pacing to follow!\n",
@@ -2052,58 +1842,11 @@ static HRESULT th20_present_hook() {
 	// The tool has drawn its frame by now: the other half of watching for its frame state
 	ToolState::WatchFrameDrawn();
 
-	unsigned int presents = 1;
-	LARGE_INTEGER present_time[th20_diag_presents_max];
-	present_time[0] = base;
-
-	double rate = Limiter::PresentRate();
-	// Nothing more to present if the presentation that just happened failed (a lost device, for
-	// example) - the game's own code right after this handles that
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
-		static bool rate_printed = false;
-		if (!rate_printed) {
-			rate_printed = true;
-			printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-				rate, rate / Limiter::game_fps);
-		}
-
-		// How many presentations this frame gets. The game's own present is one of them, and the
-		// fraction is carried over to the next frame, so a rate that isn't a multiple of the
-		// game's frame rate still averages out ("*144" with 60fps logic presents 2 and 3
-		// alternately).
-		// How many presentations this frame gets, and how far apart they sit: the limiter works
-		// both out (see Limiter::ExtraPresentations), carrying a rate that is not a multiple of
-		// the game's frame rate over from frame to frame, so every game behaves the same way here
-		LARGE_INTEGER spacing;
-		unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-		LARGE_INTEGER frame_wait = Limiter::FrameWait();
-		if (extras > 0 && spacing.QuadPart > 0) {
-			// The presentations can't run past the end of the frame either - the game's own
-			// clock is what decides when the next frame is due, and a frame that overruns it
-			// makes the game's catch up run twice. An extra presentation costs about as much
-			// as the game's own pass did, so if the last ones wouldn't fit before the next
-			// frame starts they're dropped (the frame is then presented fewer times, but
-			// never late).
-			const LONGLONG latest_start = frame_start.QuadPart > 0 && game_work.QuadPart > 0
-				? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
-
-			for (unsigned int k = 1; k <= extras; ++k) {
-				LARGE_INTEGER target;
-				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (!Limiter::WaitForExtra(target, latest_start))
-					break;
-
-				if (presents < th20_diag_presents_max)
-					QueryPerformanceCounter(&present_time[presents]);
-				++presents;
-
-				// Where this presentation sits between the game's own one and the next one:
-				// the frames of one game frame are spread evenly over it, so the k-th of
-				// extras + 1 of them draws the state k/(extras + 1) frames along
-				th20_extra_presentation((float)k / (float)(extras + 1));
-			}
-		}
-	}
+	using FrameInterpolation::Result;
+	FrameInterpolation::Run(SUCCEEDED(result), base, game_work.QuadPart, [&](float t) {
+		FullRedraw::Present9(t);
+		return Result::Presented;
+	});
 
 	if (interpolating) {
 		// What the frame's presentations left the text list at (see the menus' text above)
@@ -2119,16 +1862,6 @@ static HRESULT th20_present_hook() {
 			Config::InterpolatePlayerShots && gameplay ? th20_shots_in_play : 0u,
 			Config::InterpolateBulletsAndLasers && gameplay ? th20_bullets_moved : 0u,
 			Config::InterpolateBulletsAndLasers && gameplay ? th20_lasers_projected : 0u);
-	}
-
-	// Record the frame for the diagnostics
-	{
-		Th20DiagFrame& frame = th20_diag_frames[th20_diag_count % th20_diag_frames_max];
-		frame.base = base;
-		frame.presents = presents;
-		for (unsigned int p = 0; p < th20_diag_presents_max; ++p)
-			frame.present_time[p] = p < presents ? present_time[p] : base;
-		++th20_diag_count;
 	}
 
 	// U dumps the diagnostics
@@ -2149,13 +1882,13 @@ static const DWORD th20_present_call_sites[] = {
 // follow are jumped over - all five arguments are pushed inside them, so skipping them leaves the
 // stack the way the game expects.
 static bool th20_hook_present(DWORD address, DWORD hook_address) {
-	BYTE* site = (BYTE*)rebase(address);
-	DWORD renderer = rebase(0x005C4D40);
+	BYTE* site = (BYTE*)th20_rebase(address);
+	DWORD renderer = th20_rebase(0x005C4D40);
 
 	// mov ecx, 005C4D40h : B9 40 4D 5C 00
 	if (site[0] != 0xB9 || *(DWORD*)(site + 1) != renderer ||
 		// call 00412730 : E8 <rel32>
-		site[5] != 0xE8 || *(DWORD*)(site + 6) != rebase(0x00412730) - (rebase(address) + 10) ||
+		site[5] != 0xE8 || *(DWORD*)(site + 6) != th20_rebase(0x00412730) - (th20_rebase(address) + 10) ||
 		// mov [ebp+?], eax / mov ?, [ebp+?] / mov ?, [?] / mov ?, [?+44h] / mov [ebp+?], ?
 		site[10] != 0x89 || site[11] != 0x45 ||
 		site[13] != 0x8B || (site[14] & 0xC7) != 0x45 || site[15] != site[12] ||
@@ -2197,11 +1930,11 @@ static bool th20_hook_present(DWORD address, DWORD hook_address) {
 static unsigned int th20_patch_render_calls(void* hook) {
 	unsigned int patched = 0;
 	for (DWORD address : th20_render_call_sites) {
-		BYTE* render_call = (BYTE*)rebase(address);
+		BYTE* render_call = (BYTE*)th20_rebase(address);
 		// call 00412AA0
 		if (render_call[0] == 0xE8 &&
-			*(DWORD*)(render_call + 1) == rebase(0x00412AA0) - (rebase(address) + 5)) {
-			patch_call(rebase(address), hook);
+			*(DWORD*)(render_call + 1) == th20_rebase(0x00412AA0) - (th20_rebase(address) + 5)) {
+			patch_call(th20_rebase(address), hook);
 			++patched;
 		} else {
 			printf("th20 render call at 0x%x doesn't look like a known one, skipping!\n", address);
@@ -2216,17 +1949,17 @@ static unsigned int th20_patch_render_calls(void* hook) {
 static void th20_install_anm_layer_index() {
 	unsigned int patched = 0;
 
-	BYTE* primary = (BYTE*)rebase(0x0044A090);
+	BYTE* primary = (BYTE*)th20_rebase(0x0044A090);
 	if (primary[0] == 0x55 && primary[1] == 0x8B && primary[2] == 0xEC) {
-		patch_jmp(rebase(0x0044A090), (void*)th20_anm_select_primary);
+		patch_jmp(th20_rebase(0x0044A090), (void*)th20_anm_select_primary);
 		++patched;
 	} else {
 		printf("th20 primary layer select at 0x44A090 doesn't look like the known one, skipping!\n");
 	}
 
-	BYTE* secondary = (BYTE*)rebase(0x0044A210);
+	BYTE* secondary = (BYTE*)th20_rebase(0x0044A210);
 	if (secondary[0] == 0x55 && secondary[1] == 0x8B && secondary[2] == 0xEC) {
-		patch_jmp(rebase(0x0044A210), (void*)th20_anm_select_secondary);
+		patch_jmp(th20_rebase(0x0044A210), (void*)th20_anm_select_secondary);
 		++patched;
 	} else {
 		printf("th20 secondary layer select at 0x44A210 doesn't look like the known one, skipping!\n");
@@ -2240,18 +1973,18 @@ static void th20_install_anm_layer_index() {
 // frame is) and the three presents
 static void th20_install_interpolation() {
 	// Take over the object render, only to remember what the scene is drawn with (see
-	// th20_render_hook); the render itself runs exactly the way it always did
-	th20_render_patched = th20_patch_render_calls((void*)th20_render_hook);
+	// Th20FullRedraw::Render); the render itself runs exactly the way it always did
+	th20_render_patched = th20_patch_render_calls((void*)Th20FullRedraw::Render);
 	if (Config::BetterRenderPipeline)
 		th20_anm_index_reuse = th20_render_patched == th20_render_sites;
 
 	{
 		// The stage's draw callback creates the stage clear fade at 0x472FE8; an extra
 		// presentation must skip that (see th20_fade_create_extra_guard)
-		BYTE* fade_call = (BYTE*)rebase(0x00472FE8);
+		BYTE* fade_call = (BYTE*)th20_rebase(0x00472FE8);
 		if (fade_call[0] == 0xE8 &&
-			*(DWORD*)(fade_call + 1) == rebase(0x004250C0) - (rebase(0x00472FE8) + 5)) {
-			patch_call(rebase(0x00472FE8), (void*)th20_fade_create_extra_guard);
+			*(DWORD*)(fade_call + 1) == th20_rebase(0x004250C0) - (th20_rebase(0x00472FE8) + 5)) {
+			patch_call(th20_rebase(0x00472FE8), (void*)th20_fade_create_extra_guard);
 		} else {
 			printf("th20 fade creation call at 0x472FE8 doesn't look like the known one, skipping!\n");
 		}
@@ -2261,10 +1994,10 @@ static void th20_install_interpolation() {
 	// call at 0x471084 is the one that hands the new object to FUN_0046C080, so taking that over is
 	// what puts the object somewhere this can reach it
 	{
-		BYTE* site = (BYTE*)rebase(0x00471084);
+		BYTE* site = (BYTE*)th20_rebase(0x00471084);
 		if (site[0] == 0xE8 &&
-			*(DWORD*)(site + 1) == rebase(0x0046C080) - (rebase(0x00471084) + 5))
-			patch_call(rebase(0x00471084), (void*)th20_text_constructor_hook);
+			*(DWORD*)(site + 1) == th20_rebase(0x0046C080) - (th20_rebase(0x00471084) + 5))
+			patch_call(th20_rebase(0x00471084), (void*)th20_text_constructor_hook);
 		else
 			printf("th20 text constructor call at 0x471084 doesn't look like a known one, skipping!\n");
 	}

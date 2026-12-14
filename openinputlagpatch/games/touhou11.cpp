@@ -5,14 +5,16 @@
 #include <string.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d9_hook.h"
-#include "extra_state.h"
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "pixel_snapping.h"
 #include "touhou11.h"
-#include "player_interpolation.h"
+#include "touhou11_render.h"
+#include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/projectile_motion.h"
 
 using namespace Touhou11;
 
@@ -133,15 +135,7 @@ static void th11_bullets_advance(float t) {
 	if (manager == nullptr || th11_bullets_held())
 		return;
 
-	unsigned int frames_per_render = *th11_frames_per_render;
-	if (frames_per_render > 2) // the game's own setting only goes to 2
-		frames_per_render = 2;
-
-	float scale = *th11_time_scale;
-	if (!(scale > 0.0f) || scale > 2.0f)
-		scale = 1.0f;
-
-	const float step = t * (float)(frames_per_render + 1) * scale;
+	const float step = FrameInterpolation::ProjectileStep(t, *th11_frames_per_render, *th11_time_scale);
 
 	for (size_t column = 0; column < th11_bullet_columns; ++column) {
 		void* bullet = *(void**)((char*)manager + th11_bullet_lists + column * 4);
@@ -637,15 +631,7 @@ static void th11_lasers_advance(float t) {
 	if (manager == nullptr || th11_bullets_held())
 		return;
 
-	unsigned int frames_per_render = *th11_frames_per_render;
-	if (frames_per_render > 2) // the game's own setting only goes to 2
-		frames_per_render = 2;
-
-	float scale = *th11_time_scale;
-	if (!(scale > 0.0f) || scale > 2.0f)
-		scale = 1.0f;
-
-	const float step = t * (float)(frames_per_render + 1) * scale;
+	const float step = FrameInterpolation::ProjectileStep(t, *th11_frames_per_render, *th11_time_scale);
 
 	void* laser = *(void**)((char*)manager + th11_laser_list);
 	// The list is the game's own and this runs where nothing can change it; the bound is only so a
@@ -750,210 +736,19 @@ static void th11_lasers_undo() {
 // The extra presentations draw the state the game is already in, which is the "moved forward by
 // zero frames" case; stage 1 is what puts anything of the game's own in motion inside them.
 
-static void* const th11_prepare_render_address = (void*)0x0042A300;
-static void* const th11_draw_sprite_queue_address = (void*)0x0044FD10;
-
-static void __declspec(naked) th11_prepare_render() {
-	__asm {
-		push edi
-		mov edi, 0x004C3280
-		call dword ptr [th11_prepare_render_address]
-		pop edi
-		ret
-	}
-}
-
-static void __declspec(naked) th11_draw_sprite_queue() {
-	__asm {
-		push esi
-		mov esi, dword ptr ds:[0x004C3268]
-		call dword ptr [th11_draw_sprite_queue_address]
-		pop esi
-		ret
-	}
-}
-
-// The plain calls the render block makes into the game
-static auto th11_reset_sprite_queue = (void(*)())0x0044FCE0;
-static auto th11_render_objects = (int(*)())0x00456E10;
-
-// Where the user's tool builds its frame and where it draws it. thprac's th11 module starts its
-// frame from a hook on the return of the scene update at 0x456DEB and draws the overlay it built
-// from a hook on the return of the object render at 0x456F12 (see tool_state.h); both are the ret
-// of the walk the render block above calls into.
-static unsigned char* const th11_tool_frame_address = (unsigned char*)0x00456DEB;
-static unsigned char* const th11_tool_draw_address = (unsigned char*)0x00456F12;
-
-// What the scene is drawn with, taken from the frame the game's own render ran in. Each of the
-// three frame functions, right before it renders, makes its 2D context the current one (0x4C359C
-// into [0x4C37CC]), sets the viewport from it (FUN_00446080 at 0x4460D6 to 0x4460F1) and calls
-// FUN_0042A810 on it, which builds the view and projection matrices in the context (at +0x4C and
-// +0x8C) and hands them to SetTransform, and copies the two values at +0xE8/+0xEC of it into the
-// sprite manager (at +0xB0/+0xB4) - those are what places the sprite queue on screen. So what an
-// extra presentation has to put back is whatever the game's frame left: the user's tool draws its
-// overlay with a viewport, a projection and a screen placement of its own, and an extra
-// presentation runs after that.
-static D3DVIEWPORT9 th11_scene_viewport = {};
-static D3DMATRIX th11_scene_view = {};
-static D3DMATRIX th11_scene_projection = {};
-static bool th11_scene_transforms = false;
-static void* const th11_render_context = (void*)0x004C37CC;  // the current 2D context
-static void* const th11_sprite_manager = (void*)0x004C3268;
-static DWORD th11_scene_context;
-static DWORD th11_scene_sprite_offset[2];
-static const size_t th11_sprite_screen_offset = 0xB0;        // in the sprite manager
-
 // The device the game draws with. The present sites load it from the game's own global, so that is
 // the device that has to present the frame - not the one the patch's D3D9 hook captured, which is
 // the same object while that hook is in place and nothing at all if the game got its device in a
 // way the hook doesn't see. Reporting a failed present to the game ends it (its device-lost
 // handling takes over), so the device the game itself would have presented with comes first.
-static IDirect3DDevice9* th11_device() {
+IDirect3DDevice9* th11_device() {
 	IDirect3DDevice9* device = *(IDirect3DDevice9**)0x004C3288;
 	if (device != nullptr)
 		return device;
 	return d3d9_hooked_device();
 }
 
-// The menus draw their text through a list of records the game keeps in the text object it holds at
-// [0x4A8D58]: the game's own printf-for-text call appends a record (0x130 bytes each, at +0x87C -
-// FUN_004014E0 does that, and FUN_004015A0 is the vsprintf wrapper in front of it) and bumps the
-// frame's count of them (+0x1847C), and the drawing then walks the records that count covers
-// (FUN_00401670, whose loop at 0x401C56 compares its index with that count). The list is worked
-// over once per frame - FUN_004014A0, the compaction that drops the records whose timer ran out, is
-// part of what the update walk does, which an extra presentation does not run - so an extra frame
-// that draws the same screen while the list still holds the records the game's own frame appended
-// draws that text a second time on top of itself, which the alpha blending these screens use turns
-// into text that looks a little denser than the game's own frame shows.
-//
-// So the count the game's own run of the walk started from is kept here and put back before every
-// extra presentation: each one then appends its own records from the start of the list, exactly the
-// way the game's own frame did.
-static const size_t th11_text_record_count = 0x1847C;
-static void* const th11_text_object = (void*)0x004A8D58;
-static unsigned int th11_text_records;
-
-static unsigned int th11_text_count() {
-	void* text = *(void**)th11_text_object;
-	return text != nullptr ? *(unsigned int*)((char*)text + th11_text_record_count) : 0;
-}
-
-static void th11_text_records_save() {
-	th11_text_records = th11_text_count();
-}
-
-static void th11_text_records_restore() {
-	void* text = *(void**)th11_text_object;
-	if (text != nullptr)
-		*(unsigned int*)((char*)text + th11_text_record_count) = th11_text_records;
-}
-
-// Remembers the viewport the scene is about to be drawn with, then lets the game's own render run
-// exactly as it always did (see th11_extra_presentation for what it's for)
-//
-// The screen shake: the game writes the offset it shakes the picture by into the Float2 at 0x4C379C
-// (x) and 0x4C37A0 (y) while the stage is drawn (0x4487B4 and 0x455327) and clears it inside the
-// same pass - the diagnostics caught 0x4C379C going from -3.0 to 0 and 0x4C37A0 from 2.0 to 0, and
-// the drawing paths read them at 0x403173 and 0x4035D4. An extra pass that starts after that clear
-// draws the frame unshaken, so the values the game's own pass started with are put back around every
-// extra pass (0x4C37A4 is the third float of the same vector).
-static ExtraFloatState th11_shake = { (float*)0x004C379C, 3 };
-
-// ---------------------------------------------------------------------------
-// Frame interpolation: the stage object's transition state
-// ---------------------------------------------------------------------------
-//
-// As in th10, part of the stage's transition is driven from its draw callbacks. FUN_004026xx
-// registers three tasks on the stage object at [0x4A8D60] (and its second slot [0x4A8D5C]): the
-// update one (0x403900, key 0xC) through FUN_00456B70, and two draw ones (0x403910 at key 2 and
-// 0x403920 at key 5) through FUN_00456C10. The draw ones change the object:
-//
-//   0x40383D (FUN_004035A0): if ([stage+0x2FF8] > 0) FUN_00459210(&[stage+0x2FF4], -1.0f), which
-//                            subtracts one from the stage clear timer
-//   0x40335B (FUN_00403130): if ([stage+0x2FF0] & 4 and [stage+0x2FF8] < 30)
-//                            FUN_004489E0(3, 30, 0, 0, 0x0A), which creates a 30 frame fade
-//
-// The game draws once a frame, so those callbacks run once a frame. An extra presentation runs the
-// render chain again, which subtracts the timer two or three times per game frame and can create
-// more than one fade for the same frame - the same bug th10 had. The fade object itself is fine:
-// its own timer runs on the update chain, once a frame.
-//
-// So an extra pass puts the fields those callbacks change back after its render walk, and the fade
-// factory call at 0x40335B is skipped while an extra is drawing. The first range is the fade
-// counter, colour and terminal flag at +0x2324. The second is the three render counters, the stage
-// flags and the three scalar fields of the stage timer at +0x2FE4. It stops before the timer's
-// static speed pointer at +0x3000. The last range holds the two stage shake values.
-static const ExtraByteRange th11_stage_ranges[] = {
-	{ 0x2324, 0x0C },
-	{ 0x2FE4, 0x1C },
-	{ 0x3128, 0x08 },
-};
-static const size_t th11_stage_range_count =
-	sizeof(th11_stage_ranges) / sizeof(th11_stage_ranges[0]);
-static ExtraRangeState th11_stage_states[2] = {
-	{ (void**)0x004A8D5C, th11_stage_ranges, th11_stage_range_count, 0x3158 },
-	{ (void**)0x004A8D60, th11_stage_ranges, th11_stage_range_count, 0x3158 },
-};
-static bool th11_in_extra;
-
-static void th11_stage_save() {
-	for (int i = 0; i < 2; ++i)
-		extra_range_state_save(&th11_stage_states[i]);
-}
-
-static void th11_stage_restore() {
-	for (int i = 0; i < 2; ++i)
-		extra_range_state_restore(&th11_stage_states[i]);
-}
-
-// FUN_004489E0 builds a fade object and puts its tasks on the chains. The call from the stage's
-// draw callback at 0x40335B is the one that creates the stage clear fade; an extra presentation
-// must not create another one, which is what this wrapper does while th11_in_extra is set. The
-// callers ignore the return value, so nullptr is safe; everything else goes to the game's factory.
-static void* (__stdcall* th11_fade_create)(int mode, int duration, int a3, int a4, int a5) =
-	(void*(__stdcall*)(int, int, int, int, int))0x004489E0;
-
-static void* __stdcall th11_fade_create_extra_guard(int mode, int duration, int a3, int a4, int a5) {
-	if (th11_in_extra)
-		return nullptr;
-	return th11_fade_create(mode, duration, a3, a4, a5);
-}
-
-static void th11_render_hook() {
-	IDirect3DDevice9* device = th11_device();
-	if (device != nullptr) {
-		device->GetViewport(&th11_scene_viewport);
-		th11_scene_transforms = SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th11_scene_view)) &&
-			SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th11_scene_projection));
-	}
-	th11_scene_context = *(DWORD*)th11_render_context;
-	void* manager = *(void**)th11_sprite_manager;
-	if (manager != nullptr) {
-		th11_scene_sprite_offset[0] = *(DWORD*)((char*)manager + th11_sprite_screen_offset);
-		th11_scene_sprite_offset[1] = *(DWORD*)((char*)manager + th11_sprite_screen_offset + 4);
-	}
-
-	ToolState::WatchFrameReady(th11_tool_frame_address, th11_tool_draw_address);
-
-	// What the game's own run of the walk finds the text list at, for the extra presentations to put
-	// back (see th11_text_record_count)
-	th11_text_records_save();
-
-	extra_float_state_save(&th11_shake);
-
-	th11_render_objects();
-}
-
 // Diagnostics: press U to write the presentation timing of the last frames to oilp_diag.txt
-static const unsigned int th11_diag_frames_max = 300;
-static const unsigned int th11_diag_presents_max = 8;
-struct Th11DiagFrame {
-	LARGE_INTEGER base;
-	unsigned int presents;
-	LARGE_INTEGER present_time[th11_diag_presents_max];
-};
-static Th11DiagFrame th11_diag_frames[th11_diag_frames_max];
-static unsigned int th11_diag_count;
 
 static LARGE_INTEGER th11_perf_freq;
 
@@ -974,8 +769,7 @@ void th11_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	unsigned int count = th11_diag_count < th11_diag_frames_max ? th11_diag_count : th11_diag_frames_max;
-	unsigned int start = th11_diag_count < th11_diag_frames_max ? 0 : th11_diag_count % th11_diag_frames_max;
+	const unsigned int count = InterpolationDiag::HistorySize();
 
 	fprintf(file, "oilp frame interpolation diagnostics\n");
 	fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f\n",
@@ -1000,9 +794,9 @@ void th11_diag_dump() {
 	double first = 0.0;
 	double last = 0.0;
 	for (unsigned int i = 0; i < count; ++i) {
-		const Th11DiagFrame& frame = th11_diag_frames[(start + i) % th11_diag_frames_max];
+		const auto& frame = InterpolationDiag::HistoryFrame(i);
 		fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-		for (unsigned int p = 0; p < frame.presents && p < th11_diag_presents_max; ++p)
+		for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
 			fprintf(file, " [%u] %.2fms", p,
 				(double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 / (double)th11_perf_freq.QuadPart);
 		fprintf(file, "\n");
@@ -1019,36 +813,7 @@ void th11_diag_dump() {
 	printf("Wrote oilp_diag.txt\n");
 }
 
-// One extra presentation of the frame: the same render block the game runs, once more, so the state
-// the game is in is drawn and presented again. The tool's frame is readied again, so the object
-// render below draws its overlay into this presentation the same way it does in the game's own one.
-static void th11_extra_presentation(IDirect3DDevice9* device, float t) {
-	device->BeginScene();
-	if (th11_scene_transforms) {
-		device->SetTransform(D3DTS_VIEW, &th11_scene_view);
-		device->SetTransform(D3DTS_PROJECTION, &th11_scene_projection);
-	}
-	if (th11_scene_viewport.Width != 0)
-		device->SetViewport(&th11_scene_viewport);
-	// The 2D context the game's own frame rendered with, and the screen placement it left in the
-	// sprite queue (see th11_scene_viewport)
-	*(DWORD*)th11_render_context = th11_scene_context;
-	{
-		void* manager = *(void**)th11_sprite_manager;
-		if (manager != nullptr) {
-			*(DWORD*)((char*)manager + th11_sprite_screen_offset) = th11_scene_sprite_offset[0];
-			*(DWORD*)((char*)manager + th11_sprite_screen_offset + 4) = th11_scene_sprite_offset[1];
-		}
-	}
-	th11_reset_sprite_queue();
-	*(DWORD*)0x004C3C10 = 0xFF;
-	th11_prepare_render();
-	ToolState::ReadyToDraw();
-	// The text list goes back to how the game's own run of the walk found it, so this presentation
-	// draws the same text that one drew (see th11_text_record_count above)
-	th11_text_records_restore();
-	// Everything is drawn where it will be t frames from now; the render bakes those positions into
-	// what it draws, so they can all go back right after it
+void th11_project(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th11_bullets_advance(t);
 	}
@@ -1062,31 +827,12 @@ static void th11_extra_presentation(IDirect3DDevice9* device, float t) {
 		Config::InterpolatePlayerShots ? th11_shots_projected : 0u,
 		Config::InterpolateBulletsAndLasers ? th11_bullets_moved : 0u,
 		Config::InterpolateBulletsAndLasers ? th11_lasers_projected : 0u);
-	// The stage's draw callbacks advance its transition (see th11_stage_save); put the object back
-	// afterwards so an extra pass cannot move the transition a second or third time
-	th11_stage_save();
-	th11_in_extra = true;
-	// Put the shake back for this pass (see the comment above)
-	extra_float_state_begin(&th11_shake);
-	th11_render_objects();
-	extra_float_state_end(&th11_shake);
-	th11_in_extra = false;
-	th11_stage_restore();
+}
+
+void th11_restore_positions() {
 	th11_lasers_undo();
 	th11_bullets_undo();
 	th11_undo_shifts();
-	th11_draw_sprite_queue();
-	device->SetTexture(0, nullptr);
-	device->EndScene();
-
-	// The extras go through the device's own Present, without the hooks a tool put in front of it
-	// (see d3d9_present_bypassing_hooks). If the patch's D3D9 hook isn't on this device there is no
-	// saved original to use, and the game's own present call is what is left.
-	if (d3d9_hooked_device() == device)
-		d3d9_present_bypassing_hooks();
-	else
-		d3d9_present_frame(device);
-	overlay_mark_presentation();
 }
 
 // Presents the frame the game just drew, and then the extra presentations the config asked for.
@@ -1113,57 +859,11 @@ static HRESULT th11_present_hook() {
 	Limiter::MarkFrameWorkEnd();
 	ToolState::WatchFrameDrawn();
 
-	unsigned int presents = 1;
-	LARGE_INTEGER present_time[th11_diag_presents_max];
-	present_time[0] = base;
-
-	double rate = Limiter::PresentRate();
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
-		static bool rate_printed = false;
-		if (!rate_printed) {
-			rate_printed = true;
-			printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-				rate, rate / Limiter::game_fps);
-		}
-
-		// How many presentations this frame gets, and how far apart they sit: the limiter works
-		// both out (see Limiter::ExtraPresentations), carrying a rate that is not a multiple of
-		// the game's frame rate over from frame to frame, so every game behaves the same way here
-		LARGE_INTEGER spacing;
-		unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-		LARGE_INTEGER frame_wait = Limiter::FrameWait();
-		if (extras > 0 && spacing.QuadPart > 0) {
-			LARGE_INTEGER frame_start = Limiter::FrameStart();
-			LARGE_INTEGER frame_work = Limiter::FrameWork();
-			const LONGLONG latest_start = frame_start.QuadPart > 0 && frame_work.QuadPart > 0
-				? frame_start.QuadPart + frame_wait.QuadPart - frame_work.QuadPart : 0;
-
-			for (unsigned int k = 1; k <= extras; ++k) {
-				LARGE_INTEGER target;
-				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (!Limiter::WaitForExtra(target, latest_start))
-					break;
-
-				if (presents < th11_diag_presents_max)
-					QueryPerformanceCounter(&present_time[presents]);
-				++presents;
-
-				// Where this presentation sits between the game's own one and the next one:
-				// the frames of one game frame are spread evenly over it, so the k-th of
-				// extras + 1 of them draws the state k/(extras + 1) frames along
-				th11_extra_presentation(device, (float)k / (float)(extras + 1));
-			}
-		}
-	}
-
-	{
-		Th11DiagFrame& frame = th11_diag_frames[th11_diag_count % th11_diag_frames_max];
-		frame.base = base;
-		frame.presents = presents;
-		for (unsigned int p = 0; p < th11_diag_presents_max; ++p)
-			frame.present_time[p] = p < presents ? present_time[p] : base;
-		++th11_diag_count;
-	}
+	using FrameInterpolation::Result;
+	FrameInterpolation::Run(SUCCEEDED(result), base, Limiter::FrameWork().QuadPart, [&](float t) {
+		FullRedraw::Present9(t, device);
+		return Result::Presented;
+	});
 
 	return result;
 }
@@ -1309,13 +1009,13 @@ void th11_install_patches() {
 	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
 	{
 		// Take over the object render, only to remember the viewport the scene is drawn with (see
-		// th11_render_hook); the render itself runs exactly the way it always did
+		// FullRedraw::Render9); the render itself runs exactly the way it always did
 		static const DWORD render_calls[] = { 0x00446193, 0x00446571, 0x00446730 };
 		unsigned int render_patched = 0;
 		for (DWORD address : render_calls) {
 			BYTE* render_call = (BYTE*)address;
 			if (render_call[0] == 0xE8) {
-				patch_call(address, (void*)th11_render_hook);
+				patch_call(address, (void*)FullRedraw::Render9);
 				++render_patched;
 			} else {
 				printf("th11 render call at 0x%x doesn't look like a known one, skipping!\n", address);

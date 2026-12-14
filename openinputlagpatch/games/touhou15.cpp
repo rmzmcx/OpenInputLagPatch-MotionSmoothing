@@ -5,17 +5,23 @@
 #include <string.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d9_hook.h"
-#include "extra_state.h"
+#include "touhou15_render.h"
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "pixel_snapping.h"
 #include "touhou15.h"
-#include "player_interpolation.h"
+#include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/projectile_motion.h"
+#include "frame_interpolation/sprite_motion.h"
 #include "replay_practice_end.h"
 
 using namespace Touhou15;
+
+// The method owns its hooks until the game restarts, even after an INI reload.
+static bool th15_cached;
 
 CReplayManager** CReplayManager::InstancePtr = (CReplayManager**)0x004E9BC4;
 
@@ -59,20 +65,8 @@ int __fastcall th15_window_update_hook(void* self) {
 // and 0x472B5C, and each present is laid out identically (the device is loaded into eax, the
 // arguments are pushed, then the present is called).
 //
-// zun's engine separates the game's logic from its rendering, so the same state can be drawn again
-// by running the render block again - that's what the extra presentations are. The game's own
-// present is the first one, and the extra ones are spread evenly over the rest of the frame, right
-// where the game would otherwise sit and wait for the next one, so the presents land on the
-// display's refresh evenly:
-//
-//     |-----------------------|-----------------------|-----------------------|
-//     present                 present                 present                 present
-//     (the game's own)        (extra)                 (extra)                 (the next frame's)
-//
-// The projection of the drawn objects - moving them forward in time before the extra presentations
-// - comes with stage 1. With stage 0 the extra presentations draw the state the game is already in,
-// which is the "moved forward by zero frames" case, and is what the infrastructure - the pacing,
-// the re-rendering, the overlays of the user's tools, the diagnostics - is validated with.
+// Method A repeats the render walk with rollback. Method B captures it once and
+// replays the recorded layers. Both share the same motion sample and Present hook.
 
 // ---------------------------------------------------------------------------
 // Frame interpolation, stage 1: project the bullets forward
@@ -111,10 +105,7 @@ int __fastcall th15_window_update_hook(void* self) {
 static void** const th15_bullet_manager = (void**)0x004E9A6C;
 static const size_t th15_bullet_list_head = 0x6C; // in it: the first node of the bullets in play
 static const size_t th15_bullet_list_next = 0x04; // in a node: the next node
-static const size_t th15_bullet_position = 0xC38; // in a bullet: its position, 3 floats
 static const size_t th15_bullet_velocity = 0xC44; // in a bullet: what it moves by, 3 floats
-static const size_t th15_bullet_state = 0xC8A;    // in a bullet: what it's doing, 16 bits
-static const size_t th15_bullet_flags = 0x20;     // in a bullet: 0x200 holds it (and hides it)
 // The factor the game scales every movement with (1 unless the screen is full enough for it to
 // slow down)
 static float* const th15_time_scale = (float*)0x004E73E8;
@@ -142,7 +133,7 @@ static unsigned int th15_bullets_moved;
 
 // Whether the pause screen has the picture held. A picture the game isn't updating (or isn't
 // drawing) must not be moved forward either.
-static bool th15_bullets_held() {
+bool th15_bullets_held() {
 	void* pause = *th15_pause_object;
 	if (pause == nullptr)
 		return false;
@@ -153,7 +144,7 @@ static bool th15_bullets_held() {
 }
 
 // The stage raises bit 4 while its pause menu is up.
-static bool th15_paused() {
+bool th15_paused() {
 	void* stage = *th15_pause_object;
 	return stage != nullptr &&
 		(*(unsigned int*)((char*)stage + th15_pause_flags) & 0x10) != 0;
@@ -163,7 +154,7 @@ static bool th15_paused() {
 // whole step, one that is still waiting for its sub-pattern to start moves half of one (0x419390),
 // and one that is in neither state doesn't move at all. 0x200 on a bullet holds it - the game
 // neither moves nor draws such a bullet.
-static float th15_bullet_step_factor(unsigned short state, unsigned int flags) {
+float th15_bullet_step_factor(unsigned short state, unsigned int flags) {
 	switch (state) {
 	case 1:
 		return (flags & 0x200) != 0 ? 0.0f : 1.0f;
@@ -187,15 +178,7 @@ static void th15_bullets_advance(float t) {
 	if (manager == nullptr || th15_bullets_held())
 		return;
 
-	unsigned int frames_per_render = *th15_frames_per_render;
-	if (frames_per_render > 2) // the game's own setting only goes to 2
-		frames_per_render = 2;
-
-	float scale = *th15_time_scale;
-	if (!(scale > 0.0f) || scale > 2.0f)
-		scale = 1.0f;
-
-	const float step = t * (float)(frames_per_render + 1) * scale;
+	const float step = FrameInterpolation::ProjectileStep(t, *th15_frames_per_render, *th15_time_scale);
 
 	void* node = *(void**)((char*)manager + th15_bullet_list_head);
 	// The list is at most as long as the pool, and this runs with the game paused in its own frame
@@ -280,7 +263,6 @@ static const size_t th15_player_shot_size = 0xC0;
 static const size_t th15_player_shot_live = 0x8C;       // nonzero while the shot is in use
 static const size_t th15_player_shot_sprite = 0x08;     // the sprite's object id
 static const size_t th15_player_shot_position = 0x48;   // its position, 3 floats in pixels
-static const size_t th15_object_position = 0x5EC;      // in an animation object
 static const float th15_subpixel = 1.0f / 128.0f;
 // Nothing on screen moves this far in one frame (the player's own speed is a few pixels), so a
 // difference bigger than this is a slot that was handed to another object, not a movement
@@ -294,23 +276,17 @@ static const size_t th15_tracked_max = 1 + th15_player_option_count * 2 + th15_p
 // What one sprite moved by. This has to outlive the frame it was measured in: what is on screen
 // changes from frame to frame (shots come and go), so the list of the sprites to move is built
 // again every frame, and the position of the frame before can't be kept in that list.
-struct Th15SpriteMotion {
-	void* sprite;         // the animation object it is about, null while the entry is free
-	unsigned int frame;   // the frame it was last measured in
-	float last_x, last_y;
-	float delta_x, delta_y;
-};
 
 struct Th15Tracked {
 	float* shift;             // the position that gets moved (3 floats)
-	Th15SpriteMotion* motion; // what it moved by, from the frame before
+	FrameInterpolation::SpriteMotion* motion; // what it moved by, from the frame before
 	unsigned int kind;        // body (options included) or player shot
 };
 
 static const unsigned int th15_kind_body = 0;
 static const unsigned int th15_kind_shot = 1;
 
-static Th15SpriteMotion th15_motions[th15_tracked_max];
+static FrameInterpolation::SpriteMotion th15_motions[th15_tracked_max];
 static unsigned int th15_motion_frame = 1;
 static Th15Tracked th15_tracked[th15_tracked_max];
 static size_t th15_tracked_count;
@@ -348,45 +324,8 @@ static void* th15_object_by_id(unsigned int id) {
 	return object;
 }
 
-// The record of a sprite, made the first time it is seen (sprite is the position it is moved by).
-//
-// Nothing tells a sprite that is gone from a slot that is still up, so a record can't be dropped
-// when its sprite stops being drawn - which means they have to be recycled instead. Without that,
-// everything a stage ever puts on screen keeps a record of its own, the table fills up, and from
-// then on every sprite that isn't in it already quietly stops being moved (the player itself is
-// the first to suffer when a stage is started again, since it is built at another address then).
-//
-// The one that was measured longest ago is the one recycled: a record that wasn't measured in the
-// frame right before this one has nothing to compare against anyway. A record that is in use this
-// frame is never taken, so the sprite it belongs to keeps moving with the others.
-static Th15SpriteMotion* th15_sprite_motion(void* sprite) {
-	Th15SpriteMotion* empty = nullptr;
-	Th15SpriteMotion* oldest = nullptr;
-	for (size_t i = 0; i < th15_tracked_max; ++i) {
-		Th15SpriteMotion& motion = th15_motions[i];
-		if (motion.sprite == sprite)
-			return &motion;
-		if (motion.sprite == nullptr) {
-			if (empty == nullptr)
-				empty = &motion;
-			continue;
-		}
-		if (motion.frame == th15_motion_frame)
-			continue;
-		if (oldest == nullptr || motion.frame < oldest->frame)
-			oldest = &motion;
-	}
-
-	Th15SpriteMotion* motion = empty != nullptr ? empty : oldest;
-	if (motion == nullptr)
-		return nullptr;
-	motion->sprite = sprite;
-	motion->frame = 0;
-	motion->last_x = 0.0f;
-	motion->last_y = 0.0f;
-	motion->delta_x = 0.0f;
-	motion->delta_y = 0.0f;
-	return motion;
+static FrameInterpolation::SpriteMotion* th15_sprite_motion(void* sprite) {
+	return FrameInterpolation::FindMotion(th15_motions, sprite, th15_motion_frame);
 }
 
 // Adds a sprite to what this frame moves, and works out what it moved by since the frame before
@@ -400,7 +339,7 @@ static void th15_track(float* shift, const void* watch, bool watch_is_int, unsig
 		if (th15_tracked[i].shift == shift)
 			return;
 	}
-	Th15SpriteMotion* motion = th15_sprite_motion(shift);
+	FrameInterpolation::SpriteMotion* motion = th15_sprite_motion(shift);
 	if (motion == nullptr) {
 		++th15_sprites_untracked;
 		return;
@@ -415,28 +354,7 @@ static void th15_track(float* shift, const void* watch, bool watch_is_int, unsig
 		y = *((const float*)watch + 1);
 	}
 
-	// Only a sprite that was measured in the frame right before this one has something to compare
-	// against (one that just appeared, or that came back after the game didn't draw for a while,
-	// hasn't moved as far as this can tell)
-	if (motion->frame + 1 == th15_motion_frame) {
-		const float dx = x - motion->last_x;
-		const float dy = y - motion->last_y;
-		// The pools hand their slots out again, and the object that used to be there is somewhere
-		// else entirely - that difference is not something to project
-		if (dx > -th15_max_step && dx < th15_max_step && dy > -th15_max_step && dy < th15_max_step) {
-			motion->delta_x = dx;
-			motion->delta_y = dy;
-		} else {
-			motion->delta_x = 0.0f;
-			motion->delta_y = 0.0f;
-		}
-	} else {
-		motion->delta_x = 0.0f;
-		motion->delta_y = 0.0f;
-	}
-	motion->frame = th15_motion_frame;
-	motion->last_x = x;
-	motion->last_y = y;
+	motion->Measure(th15_motion_frame, x, y, th15_max_step);
 
 	Th15Tracked& tracked = th15_tracked[th15_tracked_count++];
 	tracked.shift = shift;
@@ -445,8 +363,8 @@ static void th15_track(float* shift, const void* watch, bool watch_is_int, unsig
 }
 
 // Collects what is on screen this frame and works out what it moved by since the frame before.
-// This runs once per game frame, from the game's own present (see th15_present_hook).
-static void th15_player_measure() {
+// Measure once per game frame. Method B also collects the sprite VMs needed for cache replay.
+void th15_player_measure(std::vector<void*>* dynamic_vms) {
 	th15_tracked_count = 0;
 	th15_sprites_untracked = 0;
 	th15_options_live = 0;
@@ -461,7 +379,7 @@ static void th15_player_measure() {
 	th15_track((float*)((char*)player + th15_player_position),
 		(const char*)player + th15_player_position, false, th15_kind_body);
 	if (th15_tracked_count > 0) {
-		const Th15SpriteMotion* motion = th15_tracked[0].motion;
+		const FrameInterpolation::SpriteMotion* motion = th15_tracked[0].motion;
 		const float x = motion->delta_x < 0.0f ? -motion->delta_x : motion->delta_x;
 		const float y = motion->delta_y < 0.0f ? -motion->delta_y : motion->delta_y;
 		const float magnitude = x > y ? x : y;
@@ -479,6 +397,8 @@ static void th15_player_measure() {
 			void* object = th15_object_by_id(*(const unsigned int*)(slot + th15_player_option_sprite + sprite * 4));
 			if (object == nullptr)
 				continue;
+			if (dynamic_vms && Config::InterpolatePlayerBody)
+				dynamic_vms->push_back(object);
 			th15_track((float*)((char*)object + th15_object_position),
 				slot + th15_player_option_position, true, th15_kind_body);
 			found = true;
@@ -494,11 +414,12 @@ static void th15_player_measure() {
 		void* object = th15_object_by_id(*(const unsigned int*)(slot + th15_player_shot_sprite));
 		if (object == nullptr)
 			continue;
+		if (dynamic_vms && Config::InterpolatePlayerShots)
+			dynamic_vms->push_back(object);
 		th15_track((float*)((char*)object + th15_object_position),
 			slot + th15_player_shot_position, false, th15_kind_shot);
 		++th15_shots_live;
 	}
-
 }
 
 static unsigned int th15_fresh_input() {
@@ -653,7 +574,7 @@ static unsigned int th15_lasers_seen;
 static unsigned int th15_lasers_projected;
 
 // The layout of the class this laser is, or null if it isn't one of the straight ones
-static const Th15LaserLayout* th15_laser_layout(const void* laser) {
+const Th15LaserLayout* th15_laser_layout(const void* laser) {
 	const void* vtable = *(const void* const*)laser;
 	for (size_t i = 0; i < sizeof(th15_laser_layouts) / sizeof(th15_laser_layouts[0]); ++i) {
 		if (vtable == th15_laser_layouts[i].vtable)
@@ -675,15 +596,7 @@ static void th15_lasers_advance(float t) {
 	if (manager == nullptr || th15_bullets_held())
 		return;
 
-	unsigned int frames_per_render = *th15_frames_per_render;
-	if (frames_per_render > 2) // the game's own setting only goes to 2
-		frames_per_render = 2;
-
-	float scale = *th15_time_scale;
-	if (!(scale > 0.0f) || scale > 2.0f)
-		scale = 1.0f;
-
-	const float step = t * (float)(frames_per_render + 1) * scale;
+	const float step = FrameInterpolation::ProjectileStep(t, *th15_frames_per_render, *th15_time_scale);
 
 	void* laser = *(void**)((char*)manager + th15_laser_list);
 	// The list is the game's own and this runs where nothing can change it; the bound is only so a
@@ -743,161 +656,29 @@ static void th15_lasers_undo() {
 	th15_lasers_moved_count = 0;
 }
 
-// The plain calls the render block makes into the game
-static auto th15_reset_sprite_queue = (void(*)())0x0047E3A0;
-static auto th15_prepare_render = (void(__fastcall*)(void*))0x0044D630; // ECX = the render context
-static auto th15_render_objects = (void(*)())0x00401620;                // renders every object
-static auto th15_draw_sprite_queue = (void(__fastcall*)(void*))0x0047E3F0; // ECX = the queue's owner
-
-// Where the user's tool builds its frame and where it draws it. thprac's th15 module starts its
-// frame (its NewFrame, its UI code, and its EndFrame) from a hook on the return of the scene
-// update at 0x4015FA, and draws the overlay it built from a hook on the return of the object
-// render at 0x40170A. The extra presentations render the scene again, which erases the overlay the
-// game's own pass drew, so the tool has to draw it again for every one of them (see tool_state.h -
-// its frame state is found at runtime and set again there, which draws the overlay without running
-// any of the tool's own code).
-static unsigned char* const th15_tool_frame_address = (unsigned char*)0x004015FA;
-static unsigned char* const th15_tool_draw_address = (unsigned char*)0x0040170A;
-
-// The viewport the scene is drawn with, taken from the frame the game's own render ran in: the
-// extra presentations have to draw with the same one, and it can differ from what's left over in
-// the device (the pause screens, for example, render into a smaller part of the back buffer)
-static D3DVIEWPORT9 th15_scene_viewport = {};
-
-// The two transforms the game sets before its render block (its camera setup calls SetTransform with
-// D3DTS_VIEW and D3DTS_PROJECTION, from matrices it keeps in a camera object of its own), taken from
-// the frame the game's own render ran in. An extra presentation runs after the whole frame has been
-// drawn and a menu sets up a camera of its own, so these are put back before the frame is drawn again
-// (see th15_extra_presentation).
-static D3DMATRIX th15_scene_view = {};
-static D3DMATRIX th15_scene_projection = {};
-static bool th15_scene_transforms = false;
-
-// The menus draw their text through a list of records the game keeps in the text object it holds at
-// [0x4E9A58]: the game's own printf-for-text call appends a record (0x138 bytes each, at +0xC20 -
-// FUN_0040C410 does that) and bumps the frame's count of them (+0x19220), and the drawing then walks
-// the records that count covers. The list is started over once per frame - that is part of what the
-// update walk does, which an extra presentation does not run - so an extra frame that draws the same
-// screen while the list still holds the records the game's own frame appended draws that text a
-// second time on top of itself, which the alpha blending these screens use turns into text that looks
-// a little denser than the game's own frame shows.
-//
-// So the count the game's own run of the walk started from is kept here and put back before every
-// extra presentation: each one then appends its own records from the start of the list, exactly the
-// way the game's own frame did.
-static const size_t th15_text_record_count = 0x19220;
-static const size_t th15_text_record_array = 0xC20;
-static unsigned int th15_text_records;
-
-static unsigned int th15_text_count() {
-	void* text = *(void**)0x004E9A58;
-	return text != nullptr ? *(unsigned int*)((char*)text + th15_text_record_count) : 0;
-}
-
-static void th15_text_records_save() {
-	th15_text_records = th15_text_count();
-}
-
-static void th15_text_records_restore() {
-	void* text = *(void**)0x004E9A58;
-	if (text != nullptr)
-		*(unsigned int*)((char*)text + th15_text_record_count) = th15_text_records;
-}
-
-// Remembers the viewport the scene is about to be drawn with, then lets the game's own render run
-// exactly as it always did (see th15_extra_presentation for what it's for)
-//
-// The screen shake: the game keeps the offset it shakes the picture by in the Float2 at 0x4E7E90 and
-// zeroes it inside its own draw pass, once it has been applied (the diagnostics showed it going from
-// the shake offset to 0 while the frame was drawn, and the picture an extra pass drew came out that
-// many pixels away from the one the game's own pass drew - the same pattern as th08's and th20's
-// shake). The value the game's pass started with is therefore put back around every extra pass.
-static ExtraFloatState th15_shake = { (float*)0x004E7E90, 2 };
-
-// ---------------------------------------------------------------------------
-// Frame interpolation: the stage object's transition state
-// ---------------------------------------------------------------------------
-//
-// The stage object at [0x4E9A60] (and the second slot at [0x4E9A5C], 0x6788 bytes) is drawn by
-// the callback at 0x40E800, which changes the object in two places:
-//
-//   0x40EF24: if ([stage+0x6764] > 0) it subtracts one from the stage clear timer at
-//             [stage+0x6760]
-//   0x40EA0B: if ([stage+0x675C] & 4 and [stage+0x6764] < 30) it allocates the 0x40 byte fade
-//             object at 0x40EA1A and registers its tasks
-//
-// The game draws once a frame, so those callbacks run once a frame. An extra presentation runs the
-// render chain again, which subtracts the timer two or three times per game frame and can create
-// more than one fade for the same frame. The fade object itself is fine: its own timer runs on the
-// update chain, once a frame.
-//
-// As in th13/th14 the fade is built inline, so the allocation call at 0x40EA1A is guarded:
-// returning nullptr there makes the callback take its own failure path (0x40EB02) and skip the
-// fade, while the rest of the draw runs normally. The first range is the fade colour and terminal
-// flag at +0x339C. The second is the render counters, stage flags and stage timer scalars at
-// +0x6750, stopping before the timer's static speed pointer at +0x676C. The last range holds the
-// two stage shake values.
-static const ExtraByteRange th15_stage_ranges[] = {
-	{ 0x339C, 0x08 },
-	{ 0x6750, 0x1C },
-	{ 0x02E8, 0x08 },
-};
-static const size_t th15_stage_range_count =
-	sizeof(th15_stage_ranges) / sizeof(th15_stage_ranges[0]);
-static ExtraRangeState th15_stage_states[2] = {
-	{ (void**)0x004E9A5C, th15_stage_ranges, th15_stage_range_count, 0x6788 },
-	{ (void**)0x004E9A60, th15_stage_ranges, th15_stage_range_count, 0x6788 },
-};
-static bool th15_in_extra;
-
-static void th15_stage_save() {
-	for (int i = 0; i < 2; ++i)
-		extra_range_state_save(&th15_stage_states[i]);
-}
-
-static void th15_stage_restore() {
-	for (int i = 0; i < 2; ++i)
-		extra_range_state_restore(&th15_stage_states[i]);
-}
-
-static void* (__cdecl* th15_operator_new)(size_t size) = (void*(__cdecl*)(size_t))0x0049039F;
-
-static void* __cdecl th15_fade_alloc_guard(size_t size) {
-	if (th15_in_extra)
-		return nullptr;
-	return th15_operator_new(size);
-}
-
-static void th15_render_hook() {
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device != nullptr) {
-		device->GetViewport(&th15_scene_viewport);
-		th15_scene_transforms = SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th15_scene_view)) &&
-			SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th15_scene_projection));
+void th15_project(float t) {
+	if (Config::InterpolateBulletsAndLasers) {
+		th15_bullets_advance(t);
 	}
+	th15_player_advance(t);
+	if (Config::InterpolateBulletsAndLasers) {
+		th15_lasers_advance(t);
+	}
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody && th15_tracked_count != 0 ? 1u : 0u,
+		Config::InterpolatePlayerBody ? th15_options_live : 0u,
+		Config::InterpolatePlayerShots ? th15_shots_live : 0u,
+		Config::InterpolateBulletsAndLasers ? th15_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th15_lasers_projected : 0u);
+}
 
-	// The tool's frame is built by now (it runs from the scene update's return, before this) but
-	// not drawn yet (that happens on the return of the render below): the point to watch it from
-	ToolState::WatchFrameReady(th15_tool_frame_address, th15_tool_draw_address);
-
-	// What the game's own run of the walk finds the text list at, for the extra presentations to put
-	// back (see th15_text_record_count)
-	th15_text_records_save();
-	extra_float_state_save(&th15_shake);
-
-	th15_render_objects();
+void th15_restore_positions() {
+	th15_lasers_undo();
+	th15_player_undo();
+	th15_bullets_undo();
 }
 
 // Diagnostics: press U to write the presentation timing of the last frames to oilp_diag.txt
-static const unsigned int th15_diag_frames_max = 300;
-static const unsigned int th15_diag_presents_max = 8;
-struct Th15DiagFrame {
-	LARGE_INTEGER base;                                      // the game's own present of the frame
-	unsigned int presents;
-	LARGE_INTEGER present_time[th15_diag_presents_max];      // when each presentation happened
-};
-static Th15DiagFrame th15_diag_frames[th15_diag_frames_max];
-static unsigned int th15_diag_count;
 
 static LARGE_INTEGER th15_perf_freq;
 
@@ -918,8 +699,7 @@ void th15_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	unsigned int count = th15_diag_count < th15_diag_frames_max ? th15_diag_count : th15_diag_frames_max;
-	unsigned int start = th15_diag_count < th15_diag_frames_max ? 0 : th15_diag_count % th15_diag_frames_max;
+	const unsigned int count = InterpolationDiag::HistorySize();
 
 	fprintf(file, "oilp frame interpolation diagnostics\n");
 	fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f\n",
@@ -943,9 +723,9 @@ void th15_diag_dump() {
 	double first = 0.0;
 	double last = 0.0;
 	for (unsigned int i = 0; i < count; ++i) {
-		const Th15DiagFrame& frame = th15_diag_frames[(start + i) % th15_diag_frames_max];
+		const auto& frame = InterpolationDiag::HistoryFrame(i);
 		fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-		for (unsigned int p = 0; p < frame.presents && p < th15_diag_presents_max; ++p)
+		for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
 			fprintf(file, " [%u] %.2fms", p,
 				(double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 / (double)th15_perf_freq.QuadPart);
 		fprintf(file, "\n");
@@ -960,87 +740,6 @@ void th15_diag_dump() {
 
 	fclose(file);
 	printf("Wrote oilp_diag.txt\n");
-}
-
-// The camera setup (0x44DEF0) takes its object - the one the game keeps at 0x4E7C68 - on the stack
-// and cleans that up itself (ret 4), so it is called like a plain __stdcall function.
-static void* const th15_camera_object = (void*)0x004E7C68;
-static auto th15_camera_setup_fn = (void(__stdcall*)(void*))0x0044DEF0;
-
-// One extra presentation of the frame: the same render block the game runs, once more, so the state
-// the game is in is drawn and presented again, with the bullets projected t frames ahead of it -
-// t = 0 is the state the game's own presentation showed, and the presentations of one frame reach
-// t = 1, which is where the game's next one takes over. The tool's frame is readied again, so the
-// object render below draws its overlay into this presentation the same way it does in the game's
-// own one - and it reads the projected positions, so a tool that draws something on the bullets
-// (thprac's hitbox display, for example) stays on them.
-static void th15_extra_presentation(float t) {
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device == nullptr)
-		return;
-
-	device->BeginScene();
-	// The game's own pass set the transforms before this point, and the menus change them, so put back
-	// whatever the scene was drawn with (see th15_render_hook)
-	if (th15_scene_transforms) {
-		device->SetTransform(D3DTS_VIEW, &th15_scene_view);
-		device->SetTransform(D3DTS_PROJECTION, &th15_scene_projection);
-	}
-	// The game's own pass set the viewport before this point, and the pause screens and the menus
-	// change it, so put back whatever the scene was drawn with (see th15_render_hook)
-	if (th15_scene_viewport.Width != 0)
-		device->SetViewport(&th15_scene_viewport);
-	// The game sets its camera up before its render block and a menu sets those up differently for
-	// itself, so an extra presentation calls the game's own setup again to get the transforms above
-	// plus the two values it leaves in the sprite manager that place the queue on screen.
-	//
-	// The queue is emptied first: the setup draws the queue once on its way in, and with nothing
-	// queued that draw does nothing. The render block below empties it again anyway.
-	th15_reset_sprite_queue();
-	th15_camera_setup_fn(th15_camera_object);
-	th15_reset_sprite_queue();
-	*(DWORD*)0x004E81E4 = 0xFF;
-	th15_prepare_render((void*)0x004E77D0);
-	ToolState::ReadyToDraw();
-	// The objects are drawn where they will be t frames from now; the render bakes the positions
-	// into the sprite queue, so they can go back right after it
-	if (Config::InterpolateBulletsAndLasers) {
-		th15_bullets_advance(t);
-	}
-	th15_player_advance(t);
-	if (Config::InterpolateBulletsAndLasers) {
-		th15_lasers_advance(t);
-	}
-	InterpolationDiag::Report(
-		Config::InterpolatePlayerBody && th15_tracked_count != 0 ? 1u : 0u,
-		Config::InterpolatePlayerBody ? th15_options_live : 0u,
-		Config::InterpolatePlayerShots ? th15_shots_live : 0u,
-		Config::InterpolateBulletsAndLasers ? th15_bullets_moved : 0u,
-		Config::InterpolateBulletsAndLasers ? th15_lasers_projected : 0u);
-	// The text list goes back to how the game's own run of the walk found it, so this presentation
-	// draws the same text that one drew (see th15_text_record_count above)
-	th15_text_records_restore();
-	// The stage's draw callback advances its transition (see th15_stage_save); put the object back
-	// afterwards so an extra pass cannot move the transition a second or third time
-	th15_stage_save();
-	th15_in_extra = true;
-	// Put the shake back for this pass (see the comment above)
-	extra_float_state_begin(&th15_shake);
-	th15_render_objects();
-	extra_float_state_end(&th15_shake);
-	th15_in_extra = false;
-	th15_stage_restore();
-	th15_lasers_undo();
-	th15_player_undo();
-	th15_bullets_undo();
-	th15_draw_sprite_queue(*(void**)0x00503C18);
-	device->SetTexture(0, nullptr);
-	device->EndScene();
-
-	// The extras are presented with the device's own Present, without the hooks the tools put in
-	// front of it (see d3d9_present_bypassing_hooks)
-	d3d9_present_bypassing_hooks();
-	overlay_mark_presentation();
 }
 
 // Presents the frame the game just drew, and then the extra presentations the config asked for.
@@ -1062,9 +761,9 @@ static HRESULT th15_present_hook() {
 	LARGE_INTEGER base;
 	QueryPerformanceCounter(&base);
 
-	// The game's own update has run and it is about to put that frame on screen: this is the one
-	// point per frame where the movement of the player, its options and its shots can be measured
-	th15_player_measure();
+	// The cache needs the VM list before the original draw. Full redraw measures at Present.
+	if (!th15_cached)
+		th15_player_measure();
 
 	// The game's own presentation of this frame, through the device it drew with, so that the
 	// hooks the user's tools have on it still see it
@@ -1078,68 +777,15 @@ static HRESULT th15_present_hook() {
 	// The tool has drawn its frame by now: the other half of watching for its frame state
 	ToolState::WatchFrameDrawn();
 
-	unsigned int presents = 1;
-	LARGE_INTEGER present_time[th15_diag_presents_max];
-	present_time[0] = base;
+	using FrameInterpolation::Result;
+	const bool ready = SUCCEEDED(result) && (!th15_cached || Th15LayerCache::Ready());
+	FrameInterpolation::Run(ready, base, Limiter::FrameWork().QuadPart, [](float t) {
+		const bool ok = th15_cached ? Th15LayerCache::Present(t) : FullRedraw::Present9(t);
+		return ok ? Result::Presented : Result::Stop;
+	});
 
-	double rate = Limiter::PresentRate();
-	// Nothing more to present if the presentation that just happened failed (a lost device, for
-	// example) - the game's own code right after this handles that
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
-		static bool rate_printed = false;
-		if (!rate_printed) {
-			rate_printed = true;
-			printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-				rate, rate / Limiter::game_fps);
-		}
-
-		// How many presentations this frame gets. The game's own present is one of them, and the
-		// fraction is carried over to the next frame, so a rate that isn't a multiple of the game's
-		// frame rate still averages out ("*144" with 60fps logic presents 2 and 3 alternately).
-		// How many presentations this frame gets, and how far apart they sit: the limiter works
-		// both out (see Limiter::ExtraPresentations), carrying a rate that is not a multiple of
-		// the game's frame rate over from frame to frame, so every game behaves the same way here
-		LARGE_INTEGER spacing;
-		unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-		LARGE_INTEGER frame_wait = Limiter::FrameWait();
-		if (extras > 0 && spacing.QuadPart > 0) {
-			// The presentations can't run past the end of the frame either - the limiter's
-			// schedule is absolute, so a frame that overruns is a frame the game falls behind
-			// on. An extra presentation costs about as much as the game's own pass did, so if
-			// the last ones wouldn't fit before the next frame starts they're dropped (the
-			// frame is then presented fewer times, but never late).
-			LARGE_INTEGER frame_start = Limiter::FrameStart();
-			LARGE_INTEGER frame_work = Limiter::FrameWork();
-			const LONGLONG latest_start = frame_start.QuadPart > 0 && frame_work.QuadPart > 0
-				? frame_start.QuadPart + frame_wait.QuadPart - frame_work.QuadPart : 0;
-
-			for (unsigned int k = 1; k <= extras; ++k) {
-				LARGE_INTEGER target;
-				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (!Limiter::WaitForExtra(target, latest_start))
-					break;
-
-				if (presents < th15_diag_presents_max)
-					QueryPerformanceCounter(&present_time[presents]);
-				++presents;
-
-				// Where this presentation sits between the game's own one and the next one:
-				// the frames of one game frame are spread evenly over it, so the k-th of
-				// extras + 1 of them draws the state k/(extras + 1) frames along (stage 1)
-				th15_extra_presentation((float)k / (float)(extras + 1));
-			}
-		}
-	}
-
-	// Record the frame for the diagnostics
-	{
-		Th15DiagFrame& frame = th15_diag_frames[th15_diag_count % th15_diag_frames_max];
-		frame.base = base;
-		frame.presents = presents;
-		for (unsigned int p = 0; p < th15_diag_presents_max; ++p)
-			frame.present_time[p] = p < presents ? present_time[p] : base;
-		++th15_diag_count;
-	}
+	if (th15_cached)
+		Th15LayerCache::Finish();
 
 	// U dumps the diagnostics
 	return result;
@@ -1266,29 +912,24 @@ void th15_install_patches() {
 	// The hooks stay installed with interpolation off, so the in-game switch can enable it without
 	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
 	{
-		// Take over the object render, only to remember the viewport the scene is drawn with (see
-		// th15_render_hook); the render itself runs exactly the way it always did
+		th15_cached = Config::InterpolationMethod == 1;
+		auto render = th15_cached ? Th15LayerCache::Render : FullRedraw::Render9;
 		static const DWORD render_calls[] = { 0x004724CD, 0x004728DD, 0x00472A7C };
 		unsigned int render_patched = 0;
 		for (DWORD address : render_calls) {
 			BYTE* render_call = (BYTE*)address;
 			if (render_call[0] == 0xE8) {
-				patch_call(address, (void*)th15_render_hook);
+				patch_call(address, (void*)render);
 				++render_patched;
 			} else {
 				printf("th15 render call at 0x%x doesn't look like a known one, skipping!\n", address);
 			}
 		}
 
-		// The stage's draw callback allocates the stage clear fade at 0x40EA1A; an extra
-		// presentation must skip that (see th15_fade_alloc_guard)
-		BYTE* fade_call = (BYTE*)0x0040EA1A;
-		if (fade_call[0] == 0xE8 &&
-			(DWORD)0x0040EA1F + *(DWORD*)(fade_call + 1) == 0x0049039F) {
-			patch_call(0x0040EA1A, (void*)th15_fade_alloc_guard);
-		} else {
-			printf("th15 fade allocation at 0x40EA1A doesn't look like the known one, skipping!\n");
-		}
+		if (th15_cached)
+			Th15LayerCache::Install();
+		else
+			Th15FullRedraw::Install();
 
 		// Take over the presents in the three frame functions. The instruction that loads the
 		// device for the present is 5 bytes, which is exactly what the hook's call needs, and the

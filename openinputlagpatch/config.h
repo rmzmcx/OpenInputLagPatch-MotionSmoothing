@@ -123,6 +123,7 @@ public:
 	// is zero, so the in-game settings can switch it on without restarting the game.
 	static int Interpolation;
 	static UINT InterpolationFPS;
+	static int InterpolationMethod; // TH15 startup selection: 0 full redraw, 1 layer cache
 	static bool JuNOwenInstalled;
 	static void CheckJuNOwen();
 

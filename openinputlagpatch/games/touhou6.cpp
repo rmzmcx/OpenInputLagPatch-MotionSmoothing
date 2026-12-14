@@ -5,12 +5,14 @@
 #include <string.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d8_hook.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "touhou6.h"
+#include "touhou6_render.h"
 #include "config.h"
-#include "player_interpolation.h"
+#include "frame_interpolation/player_interpolation.h"
 
 using namespace Touhou6;
 
@@ -22,9 +24,8 @@ CGame* CGame::Instance = (CGame*)0x0069BCA0;
 // The frame interpolation below draws a frame from the calculation chain hook when it is on - see
 // the stage 0 comment at the end of this file. These are the parts of it the hook itself needs.
 static bool th6_interpolating;
-static bool th6_drew_frame;
-static void th6_begin_game_draw();
-static void th6_draw_pass();
+bool th6_drew_frame;
+
 static void th6_collect_bullet_sprites();
 
 static unsigned int th6_last_extra_presentations;
@@ -851,12 +852,6 @@ FPSTarget th6_replay_callback() {
 // frame rate counter at 14) runs earlier in that same pass. So an extra pass draws the same text the
 // game's own pass drew instead of stacking a copy of it on top.
 
-// The device the frame is drawn with and presented through. The game reads it from here itself
-// (0x420774, 0x420B5C): g_Supervisor.d3dDevice, i.e. CEngine::Instance + 8
-static IDirect3DDevice8* th6_device() {
-    return *(IDirect3DDevice8**)0x006C6D20;
-}
-
 // The game's own frame, the block described above, as one function: the calculation chain hook runs it
 // for the frame's own draw, and every extra presentation runs it again. The draw chain takes no lock
 // of its own, so it can be run from inside the frame the same way the game runs it.
@@ -865,7 +860,7 @@ static IDirect3DDevice8* th6_device() {
 // (0x42078A) and again when it clears the depth buffer (0x41B857). g_Stage is 0x00487B10 and its
 // skyFog starts at +0x48 (Stage.hpp), so the colour is at +0x50. g_Supervisor.viewport is at 0x6C6DE0
 // (g_Supervisor is 0x6C6D18, viewport at +0xC8), which is the CEngine::viewport named here.
-static void th6_draw_pass() {
+void th6_draw_pass() {
     auto engine = CEngine::Instance;
 
     if (((engine->config.engine_flags >> 4) & 1) | ((engine->config.engine_flags >> 3) & 1)) {
@@ -887,107 +882,6 @@ static void th6_draw_pass() {
     engine->d3d8_device->EndScene();
     engine->d3d8_device->SetTexture(0, 0);
     th6_set_src_blend(false);
-}
-
-// g_Supervisor.viewport. The play field is drawn inside a viewport of its own, and it is written from
-// both sides of a frame:
-//
-//   - GameManager_OnUpdate (calc chain priority 4) sets it to the play field out of
-//     g_GameManager.gameRegionScreenPos / gameRegionSize (GameManager.cpp:116), builds the stage's
-//     camera out of its size (GameManager::SetupCamera, GameManager.cpp:511: centre = size/2, aspect
-//     = width/height, distance = halfHeight / tan(fov/2); it sets D3DTS_VIEW and D3DTS_PROJECTION with
-//     it) and sets the device's viewport to it.
-//   - The HUD, the full screen effects, the menus and the results screen set it back to the whole
-//     640x480 screen while they draw (Gui.cpp:1115, ScreenEffect.cpp:31 and :133, AsciiManager.cpp:217,
-//     ResultScreen.cpp:1744), and Stage_OnDrawLowPrio sets its depth range for the stage background
-//     (Stage.cpp:263).
-//
-// So the value an extra pass finds there is the one the frame's own pass *ended* with, and the extras
-// have to start from the one that pass started with, the same way th07 does. The device's own viewport
-// and the view / projection matrices are put back with it (the draw callbacks write those as well:
-// Stage_OnDrawLowPrio rebuilds the stage background's camera from the viewport at Stage.cpp:265, and
-// the menus set their own transforms before drawing).
-//
-// The view and projection matrices exist twice, and both have to be put back: g_Supervisor.viewMatrix
-// (0x6C6D60) and g_Supervisor.projectionMatrix (0x6C6DA0) are what the stage is *projected* with -
-// Stage::RenderObjects culls every object by projecting it through them (Stage.cpp:512-546) and places
-// the billboard quads (autoRotate == 2) by projecting their corners with them and drawing the result
-// (Stage.cpp:625-640) - while the device holds its own copy of the two. Both are set together by
-// GameManager::SetupCamera (GameManager.cpp:507) in the calculation chain, and then *changed* during
-// the pass by the stage background's own camera (GameManager::SetupCameraStageBackground, called from
-// Stage_OnDrawLowPrio at Stage.cpp:265, GameManager.cpp:534). So at the end of a pass they hold the
-// background's camera, at the start of the next one the calculation chain has put the play field's
-// back - and an extra pass that only restored the device's would cull and place the stage with a
-// camera the frame's own pass never used.
-struct Th6SceneState {
-    D3DVIEWPORT8 game_viewport;   // g_Supervisor.viewport, 0x6C6DE0
-    D3DVIEWPORT8 device_viewport; // as the device has it when the frame's own draw starts
-    D3DMATRIX view;               // g_Supervisor.viewMatrix, 0x6C6D60
-    D3DMATRIX projection;         // g_Supervisor.projectionMatrix, 0x6C6DA0
-    D3DMATRIX device_view;
-    D3DMATRIX device_projection;
-    bool captured;
-    bool has_transforms;
-};
-static Th6SceneState th6_scene;
-
-// The depth buffer. The calculation chain clears it once a frame - GameManager_OnUpdate sets the play
-// field viewport, builds the camera, sets the device's viewport and then clears the depth buffer out
-// of it (GameManager.cpp:125-126, Clear(0, NULL, D3DCLEAR_ZBUFFER, g_Stage.skyFog.color, 1.0f, 0)) -
-// so the frame's own draw starts with an empty one. A pass that runs after the frame's own pass does
-// not: it is depth tested against the values that pass left behind, which are the depths of
-// everything it drew, including what it drew last. The HUD is drawn last and its quads sit in front
-// of the stage background and of circles drawn behind an enemy's sprite - so those, which the frame's
-// own pass draws first and without anything in front of them, would fail the depth test in the extras
-// and simply not be drawn there. That is a picture that changes between the presentations of one
-// frame (the frame rate the extras present at), which shows as flashing. Clearing the depth buffer
-// with the viewport the game clears it with puts the extra pass back in the depth state the frame's
-// own pass started from; it is done outside BeginScene, the same way the game does it.
-static void th6_clear_depth_buffer(IDirect3DDevice8* device) {
-    device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, *(D3DCOLOR*)0x00487B60, 1.0f, 0);
-}
-
-// The AnmManager's caches of what it has already told the device to do (AnmManager::current*). An
-// extra presentation draws through the same manager, and a cache that still says "this is already
-// set" makes the pass skip the corresponding device call - but the pass it repeats ended by setting
-// the device's texture to NULL (the block's last step) and, with ShowOverlay on, by the patch's
-// overlay binding its own font texture and states, which a D3D8 state block does not put back. So the
-// caches do not describe the device any more, and they are all forgotten here so that the pass sets
-// what it draws with, the way the game's own pass does when it starts a frame.
-//
-// The one that matters most in this game is the sprite cache. The texture bind sits *inside* the
-// "the sprite changed" branch here (AnmManager::DrawSprite, AnmManager.cpp:538-554 = 0x43288E..0x4328E8:
-// `cmp currentSprite, vm->sprite` and only then `cmp currentTexture, textures[sourceFileIndex]`), so a
-// sprite whose pointer is the same as the one that was drawn last skips the bind as well - and since
-// the game's own pass ends with SetTexture(0, NULL), that leaves those sprites drawn with no texture
-// at all (a white quad, the vertex colour) until some draw uses a different sprite. That is what the
-// first test showed as bullets and lasers coming out washed out/overexposed in places, and it made the
-// extra presentations differ from the frame's own one. th07 and th08 only forget the texture because
-// their texture check is not nested inside the sprite one; here both have to go.
-//
-// The values the caches are set to are the ones Supervisor_OnDraw itself resets them to at the start
-// of every draw pass (0x4237A8 sprite = NULL, 0x4237BA texture = NULL, 0x4237CC vertex shader = 0xFF,
-// 0x4237DE blend mode = 0xFF, and the colour op / z write disable the same way), i.e. the game's own
-// "nothing is set yet" values. currentTextureFactor is deliberately left alone: this pass does not
-// keep a record of what the game sets it to either.
-static const unsigned int th6_anm_texture_offset = 0x210B8;
-static const unsigned int th6_anm_blend_mode_offset = 0x210BC;
-static const unsigned int th6_anm_color_op_offset = 0x210BD;
-static const unsigned int th6_anm_vertex_shader_offset = 0x210BE;
-static const unsigned int th6_anm_z_write_offset = 0x210BF;
-static const unsigned int th6_anm_sprite_offset = 0x210C0;
-
-static void th6_forget_anm_cache() {
-    unsigned char* manager = *(unsigned char**)0x006D4588;
-    if (manager == nullptr)
-        return;
-
-    *(void**)(manager + th6_anm_sprite_offset) = nullptr;
-    *(void**)(manager + th6_anm_texture_offset) = nullptr;
-    manager[th6_anm_blend_mode_offset] = 0xFF;
-    manager[th6_anm_color_op_offset] = 0xFF;
-    manager[th6_anm_vertex_shader_offset] = 0xFF;
-    manager[th6_anm_z_write_offset] = 0xFF;
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,7 +936,7 @@ static const unsigned int th6_bullet_count_offset = 0xF5C04; // BulletManager::b
 static unsigned char* th6_bullet_manager = (unsigned char*)0x005A5FF8; // g_BulletManager
 
 // g_GameManager.isTimeStopped (0x69BCCC, GameManager+0x2C)
-static unsigned char* th6_time_stopped = (unsigned char*)0x0069BCCC;
+unsigned char* th6_time_stopped = (unsigned char*)0x0069BCCC;
 
 // g_Supervisor.effectiveFramerateMultiplier (0x6C6EC0, Supervisor+0x1A8): the factor the update
 // scales every bullet's step by
@@ -1241,7 +1135,7 @@ static float th6_player_step_length;
 static float th6_orb_step_lengths[th6_orbs];
 
 // Called once a frame, from the frame's own draw
-static void th6_player_measure() {
+void th6_player_measure() {
     const float* pos = (const float*)(th6_player + th6_player_position_offset);
     th6_step(&th6_player_step, pos, th6_player_max_step);
     th6_player_step_length = (float)sqrt((double)(th6_player_step.step_x * th6_player_step.step_x +
@@ -1268,7 +1162,7 @@ static void th6_shots_note_spawn_pass() {
     }
 }
 
-static void th6_shots_measure() {
+void th6_shots_measure() {
     th6_shots_in_play = 0;
     th6_shots_flying = 0;
     th6_shots_exploding = 0;
@@ -1501,7 +1395,7 @@ static bool th6_lasers_used_last[th6_lasers_max];
 static unsigned int th6_lasers_in_play;
 
 // Called once a frame, from the frame's own draw, next to th6_shots_measure
-static void th6_lasers_measure() {
+void th6_lasers_measure() {
     th6_lasers_in_play = 0;
 
     for (unsigned int i = 0; i < th6_lasers_max; ++i) {
@@ -1579,225 +1473,8 @@ static void th6_lasers_undo() {
     th6_lasers_moved_count = 0;
 }
 
-// The state DrawFpsCounter (0x423F3F) works in. It is called from the draw chain, so every extra
-// presentation runs it once more, and this is what puts the game's accounting back the way its own
-// pass left it:
-//
-//     0x6C6D08  g_NumFramesSinceLastTime, the count of passes in the current half second
-//               (0x423F71, 0x423F78 and 0x423F82 add to it, 0x423FE0 clears it)
-//     0x6C6D0C  g_LastTime, where that half second started (0x423F63 at startup, 0x423FDB when a
-//               window closes)
-//     0x6C6C08  g_FpsCounterBuffer, the "%.02ffps" text the count is drawn as (sprintf at 0x423FF9,
-//               handed to g_AsciiManager.AddString at 0x4240E9 unless the game is in an ending)
-//     0x6C6ECC  Supervisor::unk1b4, and 0x6C6ED0 unk1b8, how much frame rate the run lost; the two of
-//               them are accumulated while the game is in a menu (0x424001..0x4240B5) and their ratio
-//               is what the results screen shows (ResultScreen.cpp:1670) and a replay records
-//               (ReplayManager.cpp:400)
-//     0x6C6D10  the "the static local above has been initialised" flag, which 0x423F58 writes once on
-//               the game's first call
-//
-// That list is every absolute address the function writes (0x423F3F to 0x4240F0), plus the text buffer
-// its sprintf writes into. They are saved and put back as one block, which is what keeps the game's
-// own reading of its frame rate at 60 and its lost frame rate at zero no matter how many times a frame
-// is presented.
-struct Th6FpsState {
-    unsigned int frames_since_last_time; // 0x6C6D08
-    unsigned int last_time;              // 0x6C6D0C
-    unsigned int last_time_guard;        // 0x6C6D10
-    char fps_text[256];                  // 0x6C6C08
-    float rate_accumulator;              // g_Supervisor.unk1b4, 0x6C6ECC
-    float rate_denominator;              // g_Supervisor.unk1b8, 0x6C6ED0
-};
-
-static void th6_fps_state_save(Th6FpsState* state) {
-    state->frames_since_last_time = *(unsigned int*)0x006C6D08;
-    state->last_time = *(unsigned int*)0x006C6D0C;
-    state->last_time_guard = *(unsigned int*)0x006C6D10;
-    memcpy(state->fps_text, (void*)0x006C6C08, sizeof(state->fps_text));
-    state->rate_accumulator = *(float*)0x006C6ECC;
-    state->rate_denominator = *(float*)0x006C6ED0;
-}
-
-static void th6_fps_state_restore(const Th6FpsState* state) {
-    *(unsigned int*)0x006C6D08 = state->frames_since_last_time;
-    *(unsigned int*)0x006C6D0C = state->last_time;
-    *(unsigned int*)0x006C6D10 = state->last_time_guard;
-    memcpy((void*)0x006C6C08, state->fps_text, sizeof(state->fps_text));
-    *(float*)0x006C6ECC = state->rate_accumulator;
-    *(float*)0x006C6ED0 = state->rate_denominator;
-}
-
-// MainMenu_OnDraw (0x439AD6) advances the main menu fade while it draws the dimming rectangle:
-// numFramesSinceActive at g_MainMenu+0x820C goes up while framesActive (+0x8210) is set and down
-// after it is cleared. Every extra presentation runs the draw chain again, so without this the
-// fade advances once per presentation instead of once per game frame. Put the counter back to the
-// value the game's own draw started with, let the extra advance it to the same value that draw
-// ended with, then restore that value.
-static const unsigned int th6_main_menu_address = 0x006D46C0;
-static const unsigned int th6_main_menu_fade_frames = 0x820C;
-static const unsigned int th6_main_menu_frames_active = 0x8210;
-
-static int th6_main_menu_fade_begin() {
-    const int after = *(int*)(th6_main_menu_address + th6_main_menu_fade_frames);
-    const unsigned int active = *(unsigned int*)(th6_main_menu_address + th6_main_menu_frames_active);
-    int before = 0;
-    if (active != 0)
-        before = after > 0 ? after - 1 : 0;
-    else if (after != 0)
-        before = after + 1;
-    *(int*)(th6_main_menu_address + th6_main_menu_fade_frames) = before;
-    return after;
-}
-
-static void th6_main_menu_fade_end(int after) {
-    *(int*)(th6_main_menu_address + th6_main_menu_fade_frames) = after;
-}
-
-// Where the user's tool builds its frame and where it draws it (see tool_state.h). thprac's th06
-// module hooks the return of Chain::RunCalcChain (0x41CAAC) with its "th06_update" hook to build its
-// overlay frame and the return of Chain::RunDrawChain (0x41CB6D) with its "th06_render" hook to draw
-// it (thprac_th06.cpp, EHOOK_DY(th06_update, 0x41caac) and EHOOK_DY(th06_render, 0x41cb6d)); both are
-// plain `ret`s, so the defaults are right for them.
-static unsigned char* th6_tool_frame_address = (unsigned char*)0x0041CAAC;
-static unsigned char* th6_tool_draw_address = (unsigned char*)0x0041CB6D;
-
-// Runs where the game's own draw starts: remembers what the frame is drawn with, and watches for the
-// tool's frame (its overlay is built by now, from the calculation chain's return, and drawn on the
-// return of the draw chain inside the block below).
-static void th6_begin_game_draw() {
-    IDirect3DDevice8* device = th6_device();
-
-    th6_scene.captured = device != nullptr;
-    th6_scene.has_transforms = false;
-    if (device != nullptr) {
-        device->GetViewport(&th6_scene.device_viewport);
-        th6_scene.has_transforms =
-            SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th6_scene.device_view)) &&
-            SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th6_scene.device_projection));
-    }
-    th6_scene.game_viewport = *(D3DVIEWPORT8*)0x006C6DE0;
-    th6_scene.view = *(D3DMATRIX*)0x006C6D60;
-    th6_scene.projection = *(D3DMATRIX*)0x006C6DA0;
-
-    // The frame's own movement of the player, its two orbs and its own shots (see the stage 1
-    // comment above): sampled once a frame, where the calculation chain has already run. (With the
-    // game's own frame skip turned on a frame can run the calculation chain and the draw more than
-    // once; the sample is taken at the first of those, the same way th07 and th08 take it, which
-    // leaves the extras projecting a frame's worth of movement the frame before the last one in that
-    // case.)
-    if (!th6_drew_frame) {
-        th6_player_measure();
-        th6_shots_measure();
-        th6_lasers_measure();
-    }
-
-    ToolState::WatchFrameReady(th6_tool_frame_address, th6_tool_draw_address);
-}
-
-// One extra presentation of the frame: the block the game draws a frame with, once more, so the state
-// the game is in is drawn and presented again.
-//
-// t is where this presentation sits between the game's own one and the next one, i.e. how far the
-// objects it draws are moved forward; t = 0 is the state the game's own presentation showed. The
-// stage 1 code below projects the objects forward by it.
-static void th6_extra_presentation(float t) {
-    IDirect3DDevice8* device = th6_device();
-    if (device == nullptr)
-        return;
-
-    // Put back what the frame's own draw was started with (see th6_begin_game_draw)
-    if (th6_scene.captured) {
-        *(D3DVIEWPORT8*)0x006C6DE0 = th6_scene.game_viewport;
-        device->SetViewport(&th6_scene.device_viewport);
-        // Both copies of the camera, the game's own (what the stage is projected with) and the
-        // device's
-        *(D3DMATRIX*)0x006C6D60 = th6_scene.view;
-        *(D3DMATRIX*)0x006C6DA0 = th6_scene.projection;
-        if (th6_scene.has_transforms) {
-            device->SetTransform(D3DTS_VIEW, &th6_scene.device_view);
-            device->SetTransform(D3DTS_PROJECTION, &th6_scene.device_projection);
-        }
-    }
-
-    // The manager's caches do not describe the device any more (see th6_forget_anm_cache)
-    th6_forget_anm_cache();
-
-    // The frame's own pass drew against an empty depth buffer; this pass has to as well (the viewport
-    // above is the one the game clears it with)
-    th6_clear_depth_buffer(device);
-
-    // The tool's overlay is drawn from the return of the draw chain inside this block, so it has to
-    // know its frame is ready to be drawn again
-    ToolState::ReadyToDraw();
-
-    // Where the objects are a fraction of a frame on from here; put back right after the pass drew
-    // them (see the stage 1 comments above)
-    const bool interpolateBulletsAndLasers = Config::InterpolateBulletsAndLasers != FALSE;
-    const bool interpolatePlayerBody = Config::InterpolatePlayerBody && !*th6_time_stopped;
-    const bool interpolatePlayerShots = Config::InterpolatePlayerShots != FALSE;
-    if (interpolateBulletsAndLasers) {
-        th6_bullets_advance(t);
-    }
-    if (interpolatePlayerBody) {
-        th6_player_advance(t);
-    }
-    if (interpolatePlayerShots) {
-        th6_shots_advance(t);
-    }
-    if (interpolateBulletsAndLasers) {
-        th6_lasers_advance(t);
-    }
-    const bool gameplay = CEngine::Instance->state == 2;
-    const int player_state = *(const signed char*)(th6_player + th6_player_state_offset);
-    const bool options_drawn =
-        *(const signed char*)(th6_player + th6_player_orb_state_offset) != 0 &&
-        (player_state == 0 || player_state == 3);
-    InterpolationDiag::Report(
-        gameplay && interpolatePlayerBody ? 1u : 0u,
-        gameplay && interpolatePlayerBody && options_drawn ? 2u : 0u,
-        gameplay && interpolatePlayerShots ? th6_shots_projected : 0u,
-        gameplay && interpolateBulletsAndLasers ? th6_bullets_projected : 0u,
-        gameplay && interpolateBulletsAndLasers ? th6_lasers_projected : 0u);
-
-    // The game counts its own frame rate off this pass (see the comment above), so its state is put
-    // back around it. The main menu fade counter is advanced by the same pass and has to be put
-    // back as well.
-    Th6FpsState fps;
-    th6_fps_state_save(&fps);
-    const int menu_fade = th6_main_menu_fade_begin();
-    th6_draw_pass();
-    th6_main_menu_fade_end(menu_fade);
-    th6_fps_state_restore(&fps);
-
-    if (interpolateBulletsAndLasers)
-        th6_bullets_undo();
-    if (interpolatePlayerBody)
-        th6_player_undo();
-    if (interpolatePlayerShots)
-        th6_shots_undo();
-    if (interpolateBulletsAndLasers)
-        th6_lasers_undo();
-
-    // Presented with the device's own Present, without the hooks other patches and tools put in front
-    // of it (see d3d8_present_bypassing_hooks, the same thing th07, th08, th19 and th20 do): a tool's
-    // present hook measures the input latency from the input poll to the next present, which only
-    // means anything when there is one present per game frame - with the extras it would report a
-    // fraction of a frame and take the extra presentations into the average. The patch's own overlay
-    // is drawn from that path as well, so it stays on every presentation.
-    d3d8_present_bypassing_hooks();
-}
-
 // Diagnostics: press U to write the presentation timing of the last frames to oilp_diag.txt (the same
 // file name and ring buffer shape the th07 to th20 diagnostics use)
-static const unsigned int th6_diag_frames_max = 300;
-static const unsigned int th6_diag_presents_max = 8;
-struct Th6DiagFrame {
-    LARGE_INTEGER base;                                 // the game's own present of the frame
-    unsigned int presents;
-    LARGE_INTEGER present_time[th6_diag_presents_max];  // when each presentation happened
-};
-static Th6DiagFrame th6_diag_frames[th6_diag_frames_max];
-static unsigned int th6_diag_count;
 static LARGE_INTEGER th6_diag_perf_freq;
 
 void th6_diag_dump() {
@@ -1813,8 +1490,7 @@ void th6_diag_dump() {
     if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
         return;
 
-    unsigned int count = th6_diag_count < th6_diag_frames_max ? th6_diag_count : th6_diag_frames_max;
-    unsigned int start = th6_diag_count < th6_diag_frames_max ? 0 : th6_diag_count % th6_diag_frames_max;
+    const unsigned int count = InterpolationDiag::HistorySize();
 
     fprintf(file, "oilp frame interpolation diagnostics\n");
     fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f, display refresh: %uHz\n",
@@ -1826,7 +1502,7 @@ void th6_diag_dump() {
         unsigned int gate_calls = 0;
         D3D8Hook::PresentGateStats(&gate_calls);
         fprintf(file, "interpolation gate: %u extra(s) asked, %u dropped; d3d8 presents %u call(s)\n",
-                Limiter::InterpolationExtrasAsked(), Limiter::InterpolationExtrasDropped(),
+                InterpolationDiag::ExtrasAsked(), InterpolationDiag::ExtrasDropped(),
                 gate_calls);
     }
     // The game's own frame rate accounting, from its own side (see Th6FpsState): the text it draws for
@@ -1877,9 +1553,9 @@ void th6_diag_dump() {
     double first = 0.0;
     double last = 0.0;
     for (unsigned int i = 0; i < count; ++i) {
-        const Th6DiagFrame& frame = th6_diag_frames[(start + i) % th6_diag_frames_max];
+        const auto& frame = InterpolationDiag::HistoryFrame(i);
         fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-        for (unsigned int p = 0; p < frame.presents && p < th6_diag_presents_max; ++p)
+        for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
             fprintf(file, " [%u] %.2fms", p,
                     (double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 /
                         (double)th6_diag_perf_freq.QuadPart);
@@ -1896,6 +1572,43 @@ void th6_diag_dump() {
 
     fclose(file);
     printf("Wrote oilp_diag.txt\n");
+}
+
+void th6_project(float t, bool interpolateBulletsAndLasers, bool interpolatePlayerBody, bool interpolatePlayerShots) {
+    if (interpolateBulletsAndLasers) {
+        th6_bullets_advance(t);
+    }
+    if (interpolatePlayerBody) {
+        th6_player_advance(t);
+    }
+    if (interpolatePlayerShots) {
+        th6_shots_advance(t);
+    }
+    if (interpolateBulletsAndLasers) {
+        th6_lasers_advance(t);
+    }
+    const bool gameplay = CEngine::Instance->state == 2;
+    const int player_state = *(const signed char*)(th6_player + th6_player_state_offset);
+    const bool options_drawn =
+        *(const signed char*)(th6_player + th6_player_orb_state_offset) != 0 &&
+        (player_state == 0 || player_state == 3);
+    InterpolationDiag::Report(
+        gameplay && interpolatePlayerBody ? 1u : 0u,
+        gameplay && interpolatePlayerBody && options_drawn ? 2u : 0u,
+        gameplay && interpolatePlayerShots ? th6_shots_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th6_bullets_projected : 0u,
+        gameplay && interpolateBulletsAndLasers ? th6_lasers_projected : 0u);
+}
+
+void th6_restore_positions(bool interpolateBulletsAndLasers, bool interpolatePlayerBody, bool interpolatePlayerShots) {
+    if (interpolateBulletsAndLasers)
+        th6_bullets_undo();
+    if (interpolatePlayerBody)
+        th6_player_undo();
+    if (interpolatePlayerShots)
+        th6_shots_undo();
+    if (interpolateBulletsAndLasers)
+        th6_lasers_undo();
 }
 
 // Presents the frame the game just drew, and then the extra presentations the config asked for. The
@@ -1922,80 +1635,18 @@ static void th6_present_hook() {
     // The tool has drawn its frame by now: the other half of watching for its frame state
     ToolState::WatchFrameDrawn();
 
-    LARGE_INTEGER present_time[th6_diag_presents_max] = {};
-    unsigned int presents = 1;
-    present_time[0] = base;
-
     // The extras have nothing to draw in a frame the game didn't (see the frame skip note above), and
     // nothing to add while the presents are being thinned out - that is there to keep a frame rate above
     // the display's from being throttled by its presents, and extras would undo it
-    if (th6_interpolating && th6_drew_frame && Limiter::InterpolationAllowed()) {
-        double rate = Limiter::PresentRate();
-        if (rate > 0.0) {
-            static bool rate_printed = false;
-            if (!rate_printed) {
-                rate_printed = true;
-                printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-                       rate, rate / Limiter::game_fps);
-            }
-        }
-
-        LARGE_INTEGER spacing;
-        unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-        th6_last_extra_presentations = extras;
-        unsigned int dropped = 0;
-
-        // Where the game's own part of this frame started, so the extras can tell whether they still fit
-        // before the next frame is due
-        LARGE_INTEGER frame_start = Limiter::FrameStart();
-        LARGE_INTEGER frame_wait = Limiter::FrameWait();
-        LARGE_INTEGER game_work;
-        game_work.QuadPart = base.QuadPart - frame_start.QuadPart;
-
-        if (extras > 0 && spacing.QuadPart > 0) {
-            // The presentations can't run past the end of the frame either: the limiter starts the next
-            // frame one frame after this one started, and a frame that overruns it makes it fall behind
-            // (and resync). An extra presentation costs about as much as the game's own pass did, so the
-            // ones that wouldn't fit are dropped - the frame is then presented fewer times, but never
-            // late.
-            const LONGLONG latest_start = frame_start.QuadPart > 0 && game_work.QuadPart > 0
-                ? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
-
-            for (unsigned int k = 1; k <= extras; ++k) {
-                LARGE_INTEGER target;
-                target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-                if (!Limiter::WaitForExtra(target, latest_start)) {
-                    dropped += extras - k + 1;
-                    break;
-                }
-
-                if (presents < th6_diag_presents_max)
-                    QueryPerformanceCounter(&present_time[presents]);
-                ++presents;
-
-                // Where this presentation sits between the game's own one and the next one: the
-                // presentations of one game frame are spread evenly over it, so the k-th of extras + 1 of
-                // them draws the state k/(extras + 1) frames along
-                th6_extra_presentation((float)k / (float)(extras + 1));
-            }
-        }
-        Limiter::NoteInterpolationExtras(extras, dropped);
-    }
+    using FrameInterpolation::Result;
+    th6_last_extra_presentations = FrameInterpolation::Run(th6_drew_frame && th6_interpolating, base, base.QuadPart - Limiter::FrameStart().QuadPart, [&](float t) {
+        FullRedraw::Present8(t);
+        return Result::Presented;
+    });
 
     th6_drew_frame = false;
 
-    // Record the frame for the diagnostics
-    {
-        Th6DiagFrame& frame = th6_diag_frames[th6_diag_count % th6_diag_frames_max];
-        frame.base = base;
-        frame.presents = presents;
-        for (unsigned int p = 0; p < th6_diag_presents_max; ++p)
-            frame.present_time[p] = p < presents ? present_time[p] : present_time[0];
-        ++th6_diag_count;
-    }
-
 }    
-
 
 // Takes over the two present calls the frame ends with. These run diagnostics even with interpolation
 // disabled; th6_present_hook adds extra presentations only while th6_interpolating is on.

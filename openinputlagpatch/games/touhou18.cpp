@@ -5,14 +5,17 @@
 #include <string.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d9_hook.h"
-#include "extra_state.h"
 #include "config.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "pixel_snapping.h"
 #include "touhou18.h"
-#include "player_interpolation.h"
+#include "touhou18_render.h"
+#include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/projectile_motion.h"
+#include "frame_interpolation/sprite_motion.h"
 #include "anm_layer_index.h"
 
 using namespace Touhou18;
@@ -76,89 +79,6 @@ int __fastcall th18_window_update_hook(void* self) {
 // - comes with stage 1, below. Stage 0 alone draws the state the game is already in, which is the
 // "moved forward by zero frames" case, and is what the infrastructure - the pacing, the
 // re-rendering, the overlays of the user's tools, the diagnostics - was validated with.
-
-// The plain calls the render block makes into the game
-static auto th18_reset_sprite_queue = (void(*)())0x0047E6E0;
-static auto th18_draw_sprite_queue = (void(__fastcall*)(void*))0x0047E730; // ECX = the sprite manager
-static auto th18_render_objects = (void(*)())0x00401420;                   // renders every object
-
-static void** const th18_sprite_manager = (void**)0x0051F65C;
-// The dword the render block sets to 0xFF (and back to 0) around its first draw of the queue
-static DWORD* const th18_render_flag = (DWORD*)0x004CD918;
-
-// The two floats the frame function copies into the sprite manager to place the queue on screen
-// (the sprite manager gets them at +0xD8/+0xDC)
-static const size_t th18_sprite_queue = 0xD8;
-static float th18_sprite_queue_saved[2];
-
-// What the scene is drawn with, taken from the device in the render hook (the frame functions set
-// the viewport themselves and the menus set their own, so an extra presentation has to put back
-// whatever the scene the game just drew was using)
-static D3DVIEWPORT9 th18_scene_viewport = {};
-static D3DMATRIX th18_scene_view = {};
-static D3DMATRIX th18_scene_projection = {};
-static bool th18_scene_transforms = false;
-
-// Where the user's tool builds its frame and where it draws it. thprac's th18 module starts its
-// frame (its NewFrame, its UI code, and its EndFrame) from a hook on the return of the scene
-// update at 0x4013F5, and draws the overlay it built from a hook on the return of the object
-// render at 0x401510. The extra presentations render the scene again, which erases the overlay the
-// game's own pass drew, so the tool has to draw it again for every one of them (see tool_state.h -
-// its frame state is found at runtime and set again there, which draws the overlay without running
-// any of the tool's own code).
-static unsigned char* const th18_tool_frame_address = (unsigned char*)0x004013F5;
-static unsigned char* const th18_tool_draw_address = (unsigned char*)0x00401510;
-
-// The menus draw their text through a list of records the game keeps in the manager it holds at
-// [0x4CF2AC] (thprac calls the global the ASCII manager): drawing a string appends a record (0x138
-// bytes each, at +0xC24 - the append is 0x419B90, which refuses to go past 0x140 of them) and
-// bumps the frame's count of them (+0x19224), and the manager's own draw (0x41A180, the task
-// 0x419940 the setup registers with the draw chain) then walks the records that count covers. The
-// appends happen while the frame is being drawn, so an extra presentation that draws the same
-// screen appends its own records after the ones the game's own pass left behind and draws both -
-// the same text twice, which the alpha blending these screens use turns into text that looks a
-// little denser than the game's own frame shows, or, where the second batch is placed differently,
-// into a second copy of it.
-//
-// The count is put back to what the game's own pass started from before every extra presentation:
-// each one then appends its own records from the start of the list, exactly the way the game's own
-// frame did, and what it leaves behind is what the game's own pass left. The count being reset
-// every frame is the other half of it: that happens in the update pass, which the extra
-// presentations don't replay (the manager's aging task, 0x4198B0, is registered with the update
-// chain at 0x4195AA, and it is what compacts the records and writes the surviving count back).
-//
-// The other values the appends touch (+0x19228, +0x1922B, +0x19244 and so on) are the layout
-// style of the next record, set by the caller before each append; an extra presentation runs the
-// same drawing code and sets them to the same values again, so the count is all that has to go
-// back (the same holds for th12, th14, th15 and th16; th13 needed a handful of them, and if th18's
-// text still comes out a little shifted that is where to look next).
-static void** const th18_text_object = (void**)0x004CF2AC;
-static const size_t th18_text_record_count = 0x19224;
-static unsigned int th18_text_records;
-
-static unsigned int th18_text_count() {
-	void* text = *th18_text_object;
-	return text != nullptr ? *(unsigned int*)((char*)text + th18_text_record_count) : 0;
-}
-
-static void th18_text_records_save() {
-	th18_text_records = th18_text_count();
-}
-
-static void th18_text_records_restore() {
-	void* text = *th18_text_object;
-	if (text != nullptr)
-		*(unsigned int*)((char*)text + th18_text_record_count) = th18_text_records;
-}
-
-// Remembers the viewport, the transforms and the two queue floats the scene is about to be drawn
-// with, then lets the game's own render run exactly as it always did
-// The screen shake: the game keeps the offset it shakes the picture by in the Float2 at 0x4CD574 and
-// zeroes it inside its own draw pass, once it has been applied (the diagnostics showed it going from
-// the shake offset to 0 while the frame was drawn, and the picture an extra pass drew came out that
-// many pixels away from the one the game's own pass drew - the same pattern as th08's and th20's
-// shake). The value the game's pass started with is therefore put back around every extra pass.
-static ExtraFloatState th18_shake = { (float*)0x004CD574, 2 };
 
 // ---------------------------------------------------------------------------
 // The ANM layer index
@@ -299,91 +219,6 @@ static void th18_install_anm_layer_index() {
 }
 
 // ---------------------------------------------------------------------------
-// Frame interpolation: the stage object's transition state
-// ---------------------------------------------------------------------------
-//
-// The stage object at [0x4CF2B0] (and the second slot at [0x4CF2B4], 0x34A0 bytes) is drawn by
-// the callback at 0x41C2A0, which changes the object in two places:
-//
-//   0x41C995: if ([stage+0x347C] > 0) it subtracts one from the stage clear timer at
-//             [stage+0x3478]
-//   0x41C481: if ([stage+0x3474] & 4 and [stage+0x347C] < 30) it allocates the 0x40 byte fade
-//             object at 0x41C490 and registers its tasks
-//
-// The game draws once a frame, so those callbacks run once a frame. An extra presentation runs the
-// render chain again, which subtracts the timer two or three times per game frame and can create
-// more than one fade for the same frame. The fade object itself is fine: its own timer runs on the
-// update chain, once a frame.
-//
-// Only the transition fields are put back, not the whole object: restoring the object's pointers
-// put back handles to objects the draw pass may have replaced, which crashed when the next stage
-// loaded.
-static const ExtraByteRange th18_stage_ranges[] = {
-	{ 0x344C, 0x04 },
-	{ 0x3468, 0x24 },
-};
-static ExtraRangeState th18_stage_states[] = {
-	{ (void**)0x004CF2B0, th18_stage_ranges, _countof(th18_stage_ranges), 0x34A0 },
-	{ (void**)0x004CF2B4, th18_stage_ranges, _countof(th18_stage_ranges), 0x34A0 },
-};
-static bool th18_in_extra;
-
-// The fade creation block does not check its allocation for null (it dereferences the result
-// immediately), so it cannot be skipped by making the allocation fail. Instead the branch that
-// guards the block (0x41C488, `jge 0x41C5A3`) is replaced with a jump to this trampoline: during an
-// extra pass it always takes the "no fade" path; otherwise it runs the game's own condition.
-static __declspec(noinline) bool th18_is_extra() {
-	return th18_in_extra;
-}
-
-static void __declspec(naked) th18_fade_create_branch() {
-	__asm {
-		push eax
-		push ecx
-		push edx
-		call th18_is_extra
-		test al, al
-		pop edx
-		pop ecx
-		pop eax
-		jne skip
-		cmp dword ptr [edi + 347Ch], 1Eh
-		jge skip
-		mov ecx, 0041C48Eh
-		jmp ecx
-	skip:
-		mov ecx, 0041C5A3h
-		jmp ecx
-	}
-}
-
-static void th18_render_hook() {
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device != nullptr) {
-		device->GetViewport(&th18_scene_viewport);
-		th18_scene_transforms = SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th18_scene_view)) &&
-			SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th18_scene_projection));
-	}
-
-	void* sprites = *th18_sprite_manager;
-	if (sprites != nullptr) {
-		th18_sprite_queue_saved[0] = *(float*)((char*)sprites + th18_sprite_queue);
-		th18_sprite_queue_saved[1] = *(float*)((char*)sprites + th18_sprite_queue + 4);
-	}
-
-	// The tool's frame is built by now (it runs from the scene update's return, before this) but
-	// not drawn yet (that happens on the return of the render below): the point to watch it from
-	ToolState::WatchFrameReady(th18_tool_frame_address, th18_tool_draw_address);
-
-	// What the game's own run of the walk finds the text list at, for the extra presentations to
-	// put back (see th18_text_record_count)
-	th18_text_records_save();
-	extra_float_state_save(&th18_shake);
-
-	th18_render_objects();
-}
-
-// ---------------------------------------------------------------------------
 // Frame interpolation, stage 1: project the bullets forward
 // ---------------------------------------------------------------------------
 //
@@ -514,15 +349,7 @@ static void th18_bullets_advance(float t) {
 	if (manager == nullptr || th18_bullets_held())
 		return;
 
-	unsigned int frames_per_render = *th18_frames_per_render;
-	if (frames_per_render > 2) // the game's own setting only goes to 2
-		frames_per_render = 2;
-
-	float scale = *th18_time_scale;
-	if (!(scale > 0.0f) || scale > 2.0f)
-		scale = 1.0f;
-
-	const float step = t * (float)(frames_per_render + 1) * scale;
+	const float step = FrameInterpolation::ProjectileStep(t, *th18_frames_per_render, *th18_time_scale);
 
 	void* node = *(void**)((char*)manager + th18_bullet_list_head);
 	// The list is at most as long as the pool, and this runs with the game paused in its own frame
@@ -645,14 +472,7 @@ static const size_t th18_tracked_max = 1 + 1
 	+ (th18_player_options_a_count + th18_player_options_b_count) * 2
 	+ th18_player_shot_count + th18_cards_max;
 
-struct Th18SpriteMotion {
-	void* sprite;         // the sprite object it is about, null while the entry is free
-	unsigned int frame;   // the frame it was last measured in
-	float last_x, last_y;
-	float delta_x, delta_y;
-};
-
-static Th18SpriteMotion th18_motions[th18_tracked_max];
+static FrameInterpolation::SpriteMotion th18_motions[th18_tracked_max];
 static unsigned int th18_motion_frame = 1;
 static float* th18_tracked[th18_tracked_max];
 static unsigned int th18_tracked_kind[th18_tracked_max];
@@ -689,45 +509,8 @@ static void* th18_object_by_id(unsigned int id) {
 	return object;
 }
 
-// The record of a sprite, made the first time it is seen.
-//
-// Nothing tells a sprite that is gone from a slot that is still up, so a record can't be dropped
-// when its sprite stops being drawn - which means they have to be recycled instead. Without that,
-// everything a stage ever puts on screen keeps a record of its own, the table fills up, and from
-// then on every sprite that isn't in it already quietly stops being moved (the player itself is
-// the first to suffer when a stage is started again, since it is built at another address then).
-//
-// The one that was measured longest ago is the one recycled: a record that wasn't measured in the
-// frame right before this one has nothing to compare against anyway. A record that is in use this
-// frame is never taken, so the sprite it belongs to keeps moving with the others.
-static Th18SpriteMotion* th18_sprite_motion(void* sprite) {
-	Th18SpriteMotion* empty = nullptr;
-	Th18SpriteMotion* oldest = nullptr;
-	for (size_t i = 0; i < th18_tracked_max; ++i) {
-		Th18SpriteMotion& motion = th18_motions[i];
-		if (motion.sprite == sprite)
-			return &motion;
-		if (motion.sprite == nullptr) {
-			if (empty == nullptr)
-				empty = &motion;
-			continue;
-		}
-		if (motion.frame == th18_motion_frame)
-			continue;
-		if (oldest == nullptr || motion.frame < oldest->frame)
-			oldest = &motion;
-	}
-
-	Th18SpriteMotion* motion = empty != nullptr ? empty : oldest;
-	if (motion == nullptr)
-		return nullptr;
-	motion->sprite = sprite;
-	motion->frame = 0;
-	motion->last_x = 0.0f;
-	motion->last_y = 0.0f;
-	motion->delta_x = 0.0f;
-	motion->delta_y = 0.0f;
-	return motion;
+static FrameInterpolation::SpriteMotion* th18_sprite_motion(void* sprite) {
+	return FrameInterpolation::FindMotion(th18_motions, sprite, th18_motion_frame);
 }
 
 // Adds a sprite to what this frame moves, and works out what it moved by since the frame before
@@ -740,7 +523,7 @@ static bool th18_track(float* position, unsigned int kind) {
 		if (th18_tracked[i] == position)
 			return false;
 	}
-	Th18SpriteMotion* motion = th18_sprite_motion(position);
+	FrameInterpolation::SpriteMotion* motion = th18_sprite_motion(position);
 	if (motion == nullptr) {
 		++th18_sprites_untracked;
 		return false;
@@ -749,28 +532,7 @@ static bool th18_track(float* position, unsigned int kind) {
 	const float x = position[0];
 	const float y = position[1];
 
-	// Only a sprite that was measured in the frame right before this one has something to compare
-	// against (one that just appeared, or that came back after the game didn't draw for a while,
-	// hasn't moved as far as this can tell)
-	if (motion->frame + 1 == th18_motion_frame) {
-		const float dx = x - motion->last_x;
-		const float dy = y - motion->last_y;
-		// The pools hand their slots out again, and the object that used to be there is somewhere
-		// else entirely - that difference is not something to project
-		if (dx > -th18_max_step && dx < th18_max_step && dy > -th18_max_step && dy < th18_max_step) {
-			motion->delta_x = dx;
-			motion->delta_y = dy;
-		} else {
-			motion->delta_x = 0.0f;
-			motion->delta_y = 0.0f;
-		}
-	} else {
-		motion->delta_x = 0.0f;
-		motion->delta_y = 0.0f;
-	}
-	motion->frame = th18_motion_frame;
-	motion->last_x = x;
-	motion->last_y = y;
+	motion->Measure(th18_motion_frame, x, y, th18_max_step);
 
 	th18_tracked_kind[th18_tracked_count] = kind;
 	th18_tracked[th18_tracked_count++] = position;
@@ -793,7 +555,7 @@ static void th18_player_measure() {
 	// The player itself: its own position is what the render pass reads
 	th18_track((float*)((char*)player + th18_player_position), th18_kind_body);
 	if (th18_tracked_count > 0) {
-		const Th18SpriteMotion* motion = th18_sprite_motion(th18_tracked[0]);
+		const FrameInterpolation::SpriteMotion* motion = th18_sprite_motion(th18_tracked[0]);
 		if (motion != nullptr) {
 			const float x = motion->delta_x < 0.0f ? -motion->delta_x : motion->delta_x;
 			const float y = motion->delta_y < 0.0f ? -motion->delta_y : motion->delta_y;
@@ -873,7 +635,7 @@ static void th18_player_measure() {
 	}
 }
 
-static const Th18SpriteMotion* th18_body_motion() {
+static const FrameInterpolation::SpriteMotion* th18_body_motion() {
 	if (th18_tracked_count == 0)
 		return nullptr;
 	return th18_sprite_motion(th18_tracked[0]);
@@ -924,14 +686,14 @@ static PlayerInterpolation::Step th18_player_predicted_step() {
 // is in, and remembers what it changed
 static void th18_player_advance(float t) {
 	const PlayerInterpolation::Step predicted = th18_player_predicted_step();
-	const Th18SpriteMotion* body = th18_body_motion();
+	const FrameInterpolation::SpriteMotion* body = th18_body_motion();
 	const float extra_x = predicted.x - (body == nullptr ? 0.0f : body->delta_x);
 	const float extra_y = predicted.y - (body == nullptr ? 0.0f : body->delta_y);
 	for (size_t i = 0; i < th18_tracked_count; ++i) {
 		float* position = th18_tracked[i];
 		for (int axis = 0; axis < 3; ++axis)
 			th18_tracked_saved[i][axis] = position[axis];
-		const Th18SpriteMotion* motion = th18_sprite_motion(position);
+		const FrameInterpolation::SpriteMotion* motion = th18_sprite_motion(position);
 		const bool move = th18_tracked_kind[i] == th18_kind_shot
 		                      ? Config::InterpolatePlayerShots
 		                      : Config::InterpolatePlayerBody;
@@ -1060,15 +822,7 @@ static void th18_lasers_advance(float t) {
 	if (manager == nullptr || th18_bullets_held())
 		return;
 
-	unsigned int frames_per_render = *th18_frames_per_render;
-	if (frames_per_render > 2) // the game's own setting only goes to 2
-		frames_per_render = 2;
-
-	float scale = *th18_time_scale;
-	if (!(scale > 0.0f) || scale > 2.0f)
-		scale = 1.0f;
-
-	const float step = t * (float)(frames_per_render + 1) * scale;
+	const float step = FrameInterpolation::ProjectileStep(t, *th18_frames_per_render, *th18_time_scale);
 
 	void* laser = *(void**)((char*)manager + th18_laser_list);
 	// The list is the game's own and this runs where nothing can change it; the bound is only so a
@@ -1135,15 +889,6 @@ static void th18_lasers_undo() {
 }
 
 // Diagnostics: press U to write the presentation timing of the last frames to oilp_diag.txt
-static const unsigned int th18_diag_frames_max = 300;
-static const unsigned int th18_diag_presents_max = 8;
-struct Th18DiagFrame {
-	LARGE_INTEGER base;                                      // the game's own present of the frame
-	unsigned int presents;
-	LARGE_INTEGER present_time[th18_diag_presents_max];      // when each presentation happened
-};
-static Th18DiagFrame th18_diag_frames[th18_diag_frames_max];
-static unsigned int th18_diag_count;
 
 static LARGE_INTEGER th18_perf_freq;
 
@@ -1164,8 +909,7 @@ void th18_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	unsigned int count = th18_diag_count < th18_diag_frames_max ? th18_diag_count : th18_diag_frames_max;
-	unsigned int start = th18_diag_count < th18_diag_frames_max ? 0 : th18_diag_count % th18_diag_frames_max;
+	const unsigned int count = InterpolationDiag::HistorySize();
 
 	fprintf(file, "oilp frame interpolation diagnostics\n");
 	fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f\n",
@@ -1189,9 +933,9 @@ void th18_diag_dump() {
 	double first = 0.0;
 	double last = 0.0;
 	for (unsigned int i = 0; i < count; ++i) {
-		const Th18DiagFrame& frame = th18_diag_frames[(start + i) % th18_diag_frames_max];
+		const auto& frame = InterpolationDiag::HistoryFrame(i);
 		fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-		for (unsigned int p = 0; p < frame.presents && p < th18_diag_presents_max; ++p)
+		for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
 			fprintf(file, " [%u] %.2fms", p,
 				(double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 / (double)th18_perf_freq.QuadPart);
 		fprintf(file, "\n");
@@ -1208,45 +952,7 @@ void th18_diag_dump() {
 	printf("Wrote oilp_diag.txt\n");
 }
 
-// One extra presentation of the frame: the same render block the game runs, once more, so the state
-// the game is in is drawn and presented again, with the drawn objects projected t frames ahead of
-// it (stage 1) - t = 0 is the state the game's own presentation showed, and the presentations of
-// one frame reach t = 1, which is where the game's next one takes over. The tool's frame is readied
-// again, so the object render below draws its overlay into this presentation the same way it does
-// in the game's own one.
-static void th18_extra_presentation(float t) {
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device == nullptr)
-		return;
-
-	device->BeginScene();
-	// The game's own pass set these before this point and the menus change them, so put back
-	// whatever the scene was drawn with (see th18_render_hook)
-	if (th18_scene_transforms) {
-		device->SetTransform(D3DTS_VIEW, &th18_scene_view);
-		device->SetTransform(D3DTS_PROJECTION, &th18_scene_projection);
-	}
-	if (th18_scene_viewport.Width != 0)
-		device->SetViewport(&th18_scene_viewport);
-
-	// The block itself, in the order the game runs it
-	th18_reset_sprite_queue();
-	*th18_render_flag = 0xFF;
-	th18_draw_sprite_queue(*th18_sprite_manager);
-	*th18_render_flag = 0;
-	device->SetRenderState(D3DRS_FOGENABLE, 0);
-
-	// The two floats that place the queue on screen have to be the ones the game's own pass left,
-	// since the menus write their own and an extra presentation runs after the whole frame
-	void* sprites = *th18_sprite_manager;
-	if (sprites != nullptr) {
-		*(float*)((char*)sprites + th18_sprite_queue) = th18_sprite_queue_saved[0];
-		*(float*)((char*)sprites + th18_sprite_queue + 4) = th18_sprite_queue_saved[1];
-	}
-
-	ToolState::ReadyToDraw();
-	// The objects are drawn where they will be t frames from now; the render bakes the positions
-	// into the sprite queue, so they can go back right after it
+void th18_project(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th18_bullets_advance(t);
 	}
@@ -1260,30 +966,12 @@ static void th18_extra_presentation(float t) {
 		Config::InterpolatePlayerShots ? th18_shots_live : 0u,
 		Config::InterpolateBulletsAndLasers ? th18_bullets_moved : 0u,
 		Config::InterpolateBulletsAndLasers ? th18_lasers_projected : 0u);
-	// The text list goes back to how the game's own run of the walk found it, so this presentation
-	// draws the same text that one drew (see th18_text_record_count above)
-	th18_text_records_restore();
-	// The stage's draw callback advances its transition (see th18_stage_save); put the object back
-	// afterwards so an extra pass cannot move the transition a second or third time
-	extra_range_states_save(th18_stage_states);
-	th18_in_extra = true;
-	// Put the shake back for this pass (see the comment above)
-	extra_float_state_begin(&th18_shake);
-	th18_render_objects();
-	extra_float_state_end(&th18_shake);
-	th18_in_extra = false;
-	extra_range_states_restore(th18_stage_states);
+}
+
+void th18_restore_positions() {
 	th18_lasers_undo();
 	th18_player_undo();
 	th18_bullets_undo();
-	th18_draw_sprite_queue(*th18_sprite_manager);
-	device->SetTexture(0, nullptr);
-	device->EndScene();
-
-	// The extras are presented with the device's own Present, without the hooks the tools put in
-	// front of it (see d3d9_present_bypassing_hooks)
-	d3d9_present_bypassing_hooks();
-	overlay_mark_presentation();
 }
 
 // Presents the frame the game just drew, and then the extra presentations the config asked for.
@@ -1322,68 +1010,11 @@ static HRESULT th18_present_hook() {
 	// The tool has drawn its frame by now: the other half of watching for its frame state
 	ToolState::WatchFrameDrawn();
 
-	unsigned int presents = 1;
-	LARGE_INTEGER present_time[th18_diag_presents_max];
-	present_time[0] = base;
-
-	double rate = Limiter::PresentRate();
-	// Nothing more to present if the presentation that just happened failed (a lost device, for
-	// example) - the game's own code right after this handles that
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
-		static bool rate_printed = false;
-		if (!rate_printed) {
-			rate_printed = true;
-			printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-				rate, rate / Limiter::game_fps);
-		}
-
-		// How many presentations this frame gets. The game's own present is one of them, and the
-		// fraction is carried over to the next frame, so a rate that isn't a multiple of the game's
-		// frame rate still averages out ("*144" with 60fps logic presents 2 and 3 alternately).
-		// How many presentations this frame gets, and how far apart they sit: the limiter works
-		// both out (see Limiter::ExtraPresentations), carrying a rate that is not a multiple of
-		// the game's frame rate over from frame to frame, so every game behaves the same way here
-		LARGE_INTEGER spacing;
-		unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-		LARGE_INTEGER frame_wait = Limiter::FrameWait();
-		if (extras > 0 && spacing.QuadPart > 0) {
-			// The presentations can't run past the end of the frame either - the limiter's
-			// schedule is absolute, so a frame that overruns is a frame the game falls behind
-			// on. An extra presentation costs about as much as the game's own pass did, so if
-			// the last ones wouldn't fit before the next frame starts they're dropped (the
-			// frame is then presented fewer times, but never late).
-			LARGE_INTEGER frame_start = Limiter::FrameStart();
-			LARGE_INTEGER frame_work = Limiter::FrameWork();
-			const LONGLONG latest_start = frame_start.QuadPart > 0 && frame_work.QuadPart > 0
-				? frame_start.QuadPart + frame_wait.QuadPart - frame_work.QuadPart : 0;
-
-			for (unsigned int k = 1; k <= extras; ++k) {
-				LARGE_INTEGER target;
-				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (!Limiter::WaitForExtra(target, latest_start))
-					break;
-
-				if (presents < th18_diag_presents_max)
-					QueryPerformanceCounter(&present_time[presents]);
-				++presents;
-
-				// Where this presentation sits between the game's own one and the next one:
-				// the frames of one game frame are spread evenly over it, so the k-th of
-				// extras + 1 of them draws the state k/(extras + 1) frames along (stage 1)
-				th18_extra_presentation((float)k / (float)(extras + 1));
-			}
-		}
-	}
-
-	// Record the frame for the diagnostics
-	{
-		Th18DiagFrame& frame = th18_diag_frames[th18_diag_count % th18_diag_frames_max];
-		frame.base = base;
-		frame.presents = presents;
-		for (unsigned int p = 0; p < th18_diag_presents_max; ++p)
-			frame.present_time[p] = p < presents ? present_time[p] : base;
-		++th18_diag_count;
-	}
+	using FrameInterpolation::Result;
+	FrameInterpolation::Run(SUCCEEDED(result), base, Limiter::FrameWork().QuadPart, [&](float t) {
+		FullRedraw::Present9(t);
+		return Result::Presented;
+	});
 
 	// U dumps the diagnostics
 	return result;
@@ -1498,14 +1129,14 @@ void th18_install_patches() {
 	// a restart. The present hook checks Limiter::PresentRate() before adding extra presentations.
 	{
 		// Take over the object render, only to remember the viewport, the transforms and the two
-		// queue floats the scene is drawn with (see th18_render_hook); the render itself runs
+		// queue floats the scene is drawn with (see FullRedraw::Render9); the render itself runs
 		// exactly the way it always did
 		static const DWORD render_calls[] = { 0x00471BCB, 0x00472F21, 0x0047307A };
 		unsigned int render_patched = 0;
 		for (DWORD address : render_calls) {
 			BYTE* render_call = (BYTE*)address;
 			if (render_call[0] == 0xE8) {
-				patch_call(address, (void*)th18_render_hook);
+				patch_call(address, (void*)FullRedraw::Render9);
 				++render_patched;
 			} else {
 				printf("th18 render call at 0x%x doesn't look like a known one, skipping!\n", address);

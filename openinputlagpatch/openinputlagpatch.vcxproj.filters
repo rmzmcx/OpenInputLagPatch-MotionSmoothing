@@ -149,9 +149,6 @@
     <ClInclude Include="patch_util.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="player_interpolation.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="games.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -300,5 +297,51 @@
     <ResourceCompile Include="default_ini.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="frame_interpolation" />
+    <Filter Include="frame_interpolation_method_A" />
+    <Filter Include="frame_interpolation_method_B" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="frame_interpolation\presentation_schedule.cpp"><Filter>frame_interpolation</Filter></ClCompile>
+    <ClCompile Include="frame_interpolation_method_A\full_redraw_d3d8.cpp"><Filter>frame_interpolation_method_A</Filter></ClCompile>
+    <ClCompile Include="frame_interpolation_method_A\full_redraw_d3d9.cpp"><Filter>frame_interpolation_method_A</Filter></ClCompile>
+    <ClCompile Include="frame_interpolation_method_A\game_specific.cpp"><Filter>frame_interpolation_method_A</Filter></ClCompile>
+    <ClCompile Include="frame_interpolation\interpolation_diag.cpp"><Filter>frame_interpolation</Filter></ClCompile>
+    <ClCompile Include="frame_interpolation\interpolation_manager.cpp"><Filter>frame_interpolation</Filter></ClCompile>
+    <ClCompile Include="frame_interpolation_method_B\th15_render_cache.cpp"><Filter>frame_interpolation_method_B</Filter></ClCompile>
+    <ClCompile Include="frame_interpolation_method_B\d3d9_layers.cpp"><Filter>frame_interpolation_method_B</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="frame_interpolation\presentation_schedule.h"><Filter>frame_interpolation</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation_method_A\full_redraw.h"><Filter>frame_interpolation_method_A</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation_method_A\game_specific.h"><Filter>frame_interpolation_method_A</Filter></ClInclude>
+    <ClInclude Include="games\touhou10_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou11_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou125_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou12_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou13_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou143_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou14_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou16_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou17_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou185_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou18_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou19_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou20_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou6_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou7_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou8_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou95_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou9_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation\projectile_motion.h"><Filter>frame_interpolation</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation\sprite_motion.h"><Filter>frame_interpolation</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation\interpolation_diag.h"><Filter>frame_interpolation</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation\player_interpolation.h"><Filter>frame_interpolation</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation\interpolation_manager.h"><Filter>frame_interpolation</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation_method_A\extra_state.h"><Filter>frame_interpolation_method_A</Filter></ClInclude>
+    <ClInclude Include="frame_interpolation_method_B\d3d9_layers.h"><Filter>frame_interpolation_method_B</Filter></ClInclude>
+    <ClInclude Include="games\touhou15_render.h"><Filter>Header Files\games</Filter></ClInclude>
   </ItemGroup>
 </Project>

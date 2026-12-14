@@ -1,6 +1,23 @@
 #pragma once
 
+#include <Windows.h>
+
 namespace InterpolationDiag {
+	constexpr unsigned int MaxTimes = 8;
+	struct Frame {
+		LARGE_INTEGER base;
+		unsigned int presents;
+		LARGE_INTEGER present_time[MaxTimes];
+	};
+
+	void Record(const Frame& frame);
+	unsigned int FramesRecorded();
+	unsigned int HistorySize();
+	const Frame& HistoryFrame(unsigned int index);
+	void NoteExtras(unsigned int requested, unsigned int dropped);
+	unsigned int ExtrasAsked();
+	unsigned int ExtrasDropped();
+
 	enum class Object {
 		PlayerBody,
 		PlayerOptions,

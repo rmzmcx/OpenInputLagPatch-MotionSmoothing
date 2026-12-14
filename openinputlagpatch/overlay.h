@@ -1,6 +1,6 @@
 #pragma once
 
-#include "interpolation_diag.h"
+#include "frame_interpolation/interpolation_diag.h"
 
 // Bridge between the frame limiter and whichever renderer draws the text overlay.
 //

@@ -6,14 +6,16 @@
 #include <math.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d9_hook.h"
 #include "config.h"
-#include "extra_state.h"
+#include "frame_interpolation_method_A/extra_state.h"
 #include "overlay.h"
 #include "tool_state.h"
-#include "player_interpolation.h"
+#include "frame_interpolation/player_interpolation.h"
 #include "pixel_snapping.h"
 #include "touhou19.h"
+#include "touhou19_render.h"
 #include "anm_layer_index.h"
 
 using namespace Touhou19;
@@ -21,7 +23,7 @@ using namespace Touhou19;
 // th19 is built with ASLR enabled, unlike the older games, so the addresses from the
 // disassembly (which all assume the default 0x400000 image base) have to be rebased on the
 // base the executable actually got loaded at
-static DWORD rebase(DWORD address) {
+DWORD th19_rebase(DWORD address) {
 	static DWORD image_base = (DWORD)GetModuleHandleW(nullptr);
 	return image_base + (address - 0x400000);
 }
@@ -49,13 +51,13 @@ static const DWORD fps_references[] = {
 };
 
 static void patch_fps_reference(DWORD address) {
-	DWORD location = rebase(address);
+	DWORD location = th19_rebase(address);
 
 	// Only patch if the instruction still reads the engine's frame rate: an unknown build
 	// shouldn't get random data written into the middle of its code. The address in the
 	// instruction is an absolute one, so it gets relocated along with the executable and has
 	// to be rebased before it can be compared
-	DWORD frame_rate = rebase(0x005AA2C0);
+	DWORD frame_rate = th19_rebase(0x005AA2C0);
 	if (*(DWORD*)location != frame_rate) {
 		printf("Frame rate reference at 0x%x doesn't look like a known one (found 0x%x), skipping!\n",
 			address, *(DWORD*)location);
@@ -105,7 +107,7 @@ void th19_frame_wait_impl() {
 }
 
 static void patch_frame_wait(DWORD address) {
-	BYTE* sequence = (BYTE*)rebase(address);
+	BYTE* sequence = (BYTE*)th19_rebase(address);
 
 	// push 1 / call dword ptr [Sleep]
 	if (sequence[0] != 0x6A || sequence[1] != 0x01 || sequence[2] != 0xFF || sequence[3] != 0x15) {
@@ -133,7 +135,7 @@ static void th19_force_fast_input_method(const Th19InputMethodPatch* patches, si
 	const char* version) {
 	for (size_t i = 0; i < count; ++i) {
 		const Th19InputMethodPatch& patch = patches[i];
-		if (memcmp((void*)rebase(patch.address), patch.expected, patch.size) != 0) {
+		if (memcmp((void*)th19_rebase(patch.address), patch.expected, patch.size) != 0) {
 			printf("th19 %s input latency branch at 0x%x doesn't look like the known one, skipping forced fast mode!\n",
 				version, patch.address);
 			return;
@@ -142,7 +144,7 @@ static void th19_force_fast_input_method(const Th19InputMethodPatch* patches, si
 
 	for (size_t i = 0; i < count; ++i) {
 		const Th19InputMethodPatch& patch = patches[i];
-		patch_bytes(rebase(patch.address), (void*)patch.replacement, patch.size);
+		patch_bytes(th19_rebase(patch.address), (void*)patch.replacement, patch.size);
 	}
 }
 
@@ -180,9 +182,9 @@ static DWORD th19_config_base;
 static const DWORD th19_input_method_offset = 0xCD;
 
 static bool th19_is_call_to(DWORD site_address, DWORD target_address) {
-	const BYTE* site = (const BYTE*)rebase(site_address);
-	const DWORD site_runtime = rebase(site_address);
-	const DWORD target_runtime = rebase(target_address);
+	const BYTE* site = (const BYTE*)th19_rebase(site_address);
+	const DWORD site_runtime = th19_rebase(site_address);
+	const DWORD target_runtime = th19_rebase(target_address);
 	return site[0] == 0xE8 && *(const DWORD*)(site + 1) == target_runtime - site_runtime - 5;
 }
 
@@ -214,13 +216,13 @@ static void th19_install_config_persistence(DWORD load_function, DWORD load_call
 		}
 	}
 
-	th19_config_load_original = (Th19ConfigLoadFunction)rebase(load_function);
-	th19_config_write_original = (Th19ConfigWriteFunction)rebase(write_function);
-	th19_config_base = rebase(config_base);
+	th19_config_load_original = (Th19ConfigLoadFunction)th19_rebase(load_function);
+	th19_config_write_original = (Th19ConfigWriteFunction)th19_rebase(write_function);
+	th19_config_base = th19_rebase(config_base);
 
-	patch_call(rebase(load_call), (void*)&th19_config_load_hook);
+	patch_call(th19_rebase(load_call), (void*)&th19_config_load_hook);
 	for (size_t i = 0; i < write_call_count; ++i)
-		patch_call(rebase(write_calls[i]), (void*)&th19_config_write_hook);
+		patch_call(th19_rebase(write_calls[i]), (void*)&th19_config_write_hook);
 }
 
 static void th19_install_config_persistence_v110c() {
@@ -244,7 +246,7 @@ static void th19_install_config_persistence_v110c() {
 static double* external_fps = nullptr;
 
 static UINT th19_external_game_fps() {
-	DWORD* operand = (DWORD*)rebase(0x004B6090);
+	DWORD* operand = (DWORD*)th19_rebase(0x004B6090);
 
 	if (*operand != (DWORD)&Limiter::game_fps) {
 		double* candidate = (double*)*operand;
@@ -321,15 +323,8 @@ static double th19_external_rate() {
 // leaves the stack the way the game expects, and the hook's return value lands in eax - which is
 // where the code right after the call reads it, to notice a lost device.
 
-// The plain calls the render block makes into the game
-static auto th19_reset_sprite_queue = (void(*)())rebase(0x004CA3C0);
-static auto th19_draw_sprite_queue = (void(__fastcall*)(void*))rebase(0x004CA360); // ECX = the sprite manager
-static auto th19_render_objects = (void(*)())rebase(0x004D71A0);
-
 // The sprite (animation) manager whose queue the render block resets and draws
-static void** th19_sprite_manager = (void**)rebase(0x005D19BC);
-// The dword the render block sets to 0xFF (and back to 0) around its first draw of the queue
-static DWORD* th19_render_flag = (DWORD*)rebase(0x0062C70C);
+void** th19_sprite_manager = (void**)th19_rebase(0x005D19BC);
 
 // ---------------------------------------------------------------------------
 // Frame interpolation, stage 1: project the bullets forward
@@ -383,7 +378,7 @@ static DWORD* th19_render_flag = (DWORD*)rebase(0x0062C70C);
 // 0x64C, with the id at +0x4D8, the in use byte at +0x644 and the position at +0x614.
 
 // The side table the bullet managers are kept in, and how far apart its entries are
-static char* th19_side_table = (char*)rebase(0x005D1A60);
+static char* th19_side_table = (char*)th19_rebase(0x005D1A60);
 static const size_t th19_side_stride = 0x3C;
 
 // In a bullet manager: the six layer chains the update walk builds (heads, then tails), and in a
@@ -407,9 +402,9 @@ static const size_t th19_sprite_id = 0x4D8;
 static const size_t th19_sprite_position = 0x614;
 
 // How many of the game's updates it runs per rendered frame, minus one (the game never writes it)
-static unsigned char* th19_frames_per_render = (unsigned char*)rebase(0x0062BDDC);
+static unsigned char* th19_frames_per_render = (unsigned char*)th19_rebase(0x0062BDDC);
 // The game's own thread/state object, whose flags say whether the picture is held
-static void** th19_game_object = (void**)rebase(0x005D1A54);
+static void** th19_game_object = (void**)th19_rebase(0x005D1A54);
 static const size_t th19_game_flags = 0x140;
 
 // The sprite a bullet's id names, or null if there is none (the array branch of the game's own
@@ -622,12 +617,12 @@ struct Th19PlayerMotion {
 static Th19PlayerMotion th19_player_motion[2];
 
 using Th19InputPoll = unsigned int(__fastcall*)(void*);
-static char** const th19_input_manager = (char**)rebase(0x005D19B0);
-static void* const* const th19_input_states = (void* const*)rebase(0x005D19A0);
-static Th19InputPoll const th19_input_poll = (Th19InputPoll)rebase(0x004B7E60);
+static char** const th19_input_manager = (char**)th19_rebase(0x005D19B0);
+static void* const* const th19_input_states = (void* const*)th19_rebase(0x005D19A0);
+static Th19InputPoll const th19_input_poll = (Th19InputPoll)th19_rebase(0x004B7E60);
 using Th19InputUpdate = int(__cdecl*)();
-static Th19InputUpdate const th19_input_update = (Th19InputUpdate)rebase(0x004B8760);
-static float* const th19_time_scale = (float*)rebase(0x005C6418);
+static Th19InputUpdate const th19_input_update = (Th19InputUpdate)th19_rebase(0x004B8760);
+static float* const th19_time_scale = (float*)th19_rebase(0x005C6418);
 static const size_t th19_input_manager_size = 0x2FA0; // input manager allocated by 0x4B8D70
 static const size_t th19_input_state_size = 0x2C0;
 static const size_t th19_input_state_count = 4;
@@ -773,14 +768,14 @@ static void th19_poll_mapped_inputs() {
 	}
 
 	static char* const input_blocks[] = {
-		(char*)rebase(0x00623E40),
-		(char*)rebase(0x00624100),
-		(char*)rebase(0x006243C0),
-		(char*)rebase(0x00624680),
-		(char*)rebase(0x00624940),
-		(char*)rebase(0x00624C00),
-		(char*)rebase(0x00624EC0),
-		(char*)rebase(0x00625180),
+		(char*)th19_rebase(0x00623E40),
+		(char*)th19_rebase(0x00624100),
+		(char*)th19_rebase(0x006243C0),
+		(char*)th19_rebase(0x00624680),
+		(char*)th19_rebase(0x00624940),
+		(char*)th19_rebase(0x00624C00),
+		(char*)th19_rebase(0x00624EC0),
+		(char*)th19_rebase(0x00625180),
 	};
 	const size_t block_count = sizeof(input_blocks) / sizeof(input_blocks[0]);
 	unsigned char block_saved[8][th19_input_state_size];
@@ -914,7 +909,7 @@ static void th19_player_advance(float t) {
 
 // The draw task copies +0x68C to +0x664 immediately before queueing the player. Reading it back
 // after the replay distinguishes a bad projection from the task not having run at all.
-static void th19_player_check_draw_cache() {
+void th19_player_check_draw_cache() {
 	th19_player_draw_cache_matches = 0;
 	for (size_t side = 0; side < 2; ++side) {
 		const Th19PlayerMotion& motion = th19_player_motion[side];
@@ -1341,7 +1336,7 @@ static bool th19_laser_straight(const void* object) {
 	if (object == nullptr)
 		return false;
 	const DWORD vtable = *(const DWORD*)object;
-	return vtable == rebase(0x005A885C) || vtable == rebase(0x005A873C);
+	return vtable == th19_rebase(0x005A885C) || vtable == th19_rebase(0x005A873C);
 }
 
 // One entry per laser in play: where the game's own presentation showed it and how far the game's
@@ -1497,7 +1492,7 @@ static void th19_lasers_advance(float t) {
 
 		motion.written = true;
 		++th19_lasers_projected;
-		if (*(const DWORD*)motion.object == rebase(0x005A885C))
+		if (*(const DWORD*)motion.object == th19_rebase(0x005A885C))
 			++th19_lasers_line;
 		else
 			++th19_lasers_infinite;
@@ -1522,23 +1517,6 @@ static void th19_lasers_undo() {
 		*(float*)((char*)motion.object + th19_laser_length) = motion.length;
 	}
 }
-
-// What the scene is drawn with, taken off the device in the render hook (the frame functions never
-// set it, but the menus do, so an extra presentation has to put back whatever the scene that was
-// just drawn used)
-static D3DVIEWPORT9 th19_scene_viewport = {};
-static D3DMATRIX th19_scene_view = {};
-static D3DMATRIX th19_scene_projection = {};
-static bool th19_scene_transforms = false;
-
-// Where the user's tool builds its frame and where it draws it. thprac's th19 module starts its
-// frame (its NewFrame, its UI code and its EndFrame) from a hook on the return of the scene update
-// at 0x4D715F - the `ret` the update walk 0x4D7000 ends with - and draws the overlay it built from
-// a hook on the return of the object render at 0x4D72C0, the `ret` the render walk 0x4D71A0 ends
-// with. The extra presentations draw the scene again, which erases the overlay the game's own pass
-// drew, so the tool has to draw it again for every one of them (see tool_state.h).
-static unsigned char* th19_tool_frame_address = (unsigned char*)rebase(0x004D715F);
-static unsigned char* th19_tool_draw_address = (unsigned char*)rebase(0x004D72C0);
 
 // ---------------------------------------------------------------------------
 // Frame interpolation: the menus' text
@@ -1568,85 +1546,22 @@ static unsigned char* th19_tool_draw_address = (unsigned char*)rebase(0x004D72C0
 // The other values the appends touch (the style at manager+0x1977C and up) are copied into each
 // record as it is appended; an extra presentation runs the same drawing code and copies the same
 // values again, so the count is all that has to go back.
-static void** th19_text_object = (void**)rebase(0x005D1A34);
-static const size_t th19_text_record_count = 0x19778;
-static unsigned int th19_text_records;        // when the game's own pass of the walk started
-static unsigned int th19_text_records_after;  // ...and what that pass left behind
-static unsigned int th19_text_records_end;    // ...and what the whole frame left behind
+void** th19_text_object = (void**)th19_rebase(0x005D1A34);
+const size_t th19_text_record_count = 0x19778;
+unsigned int th19_text_records_after;  // ...and what that pass left behind
+unsigned int th19_text_records_end;    // ...and what the whole frame left behind
 
-static unsigned int th19_text_count() {
-	void* text = *th19_text_object;
-	return text != nullptr ? *(unsigned int*)((char*)text + th19_text_record_count) : 0;
-}
-
-static void th19_text_records_save() {
-	th19_text_records = th19_text_count();
-}
-
-static void th19_text_records_restore() {
-	void* text = *th19_text_object;
-	if (text != nullptr)
-		*(unsigned int*)((char*)text + th19_text_record_count) = th19_text_records;
-}
-
-// ---------------------------------------------------------------------------
-// Frame interpolation: the stage object's transition state
-// ---------------------------------------------------------------------------
-//
-// The stage object is at [0x5D1A3C] (and the second slot at [0x5D1A38], 0x3638 bytes). Its task
-// registration in FUN_004ED1B0 puts two callbacks on the render chain:
-//
-//   FUN_004EC1B0 -> FUN_004EC1E0 (key 6): at 0x4EC48F, while the stage clear timer at
-//                           [stage+0x3614] is above zero, FUN_00404810 subtracts one per render
-//                           pass
-//   FUN_004EC1C0 -> FUN_004EC550 (key 3): at 0x4EC75B, when that timer is below 30,
-//                           FUN_004B9F00 creates the stage clear fade
-//
-// The game draws once a frame, so those run once a frame; an extra presentation runs the render
-// chain again and advances the transition two or three times per game frame. The fade object's own
-// timer runs on the update chain, once a frame, so only the stage's transition fields and the
-// extra creations matter.
-//
-// An extra pass puts the transition fields back afterwards, and the fade creation call at
-// 0x4EC75B is skipped while an extra is drawing. Only those fields are copied, not the whole
-// object: the draw pass may replace pointers the object holds, and putting those back can leave
-// the next stage loading with stale handles.
-static const ExtraByteRange th19_stage_ranges[] = {
-	{ 0x35E4, 0x04 },
-	{ 0x3600, 0x24 },
-};
-static ExtraRangeState th19_stage_states[] = {
-	{ (void**)rebase(0x005D1A38), th19_stage_ranges, _countof(th19_stage_ranges), 0x3638 },
-	{ (void**)rebase(0x005D1A3C), th19_stage_ranges, _countof(th19_stage_ranges), 0x3638 },
-};
-static bool th19_in_extra;
-
-// FUN_004B9F00 is a seven argument fastcall (ECX/EDX for the first two, the rest on the stack,
-// caller cleans). The call from FUN_004EC550 at 0x4EC75B is the stage clear fade; an extra
-// presentation must skip it. The caller ignores the return value, so 0 is safe.
-static int (__fastcall* th19_fade_create)(int a1, int a2, int a3, int a4, int a5, int a6, int a7) =
-	(int(__fastcall*)(int, int, int, int, int, int, int))rebase(0x004B9F00);
-
-static int __fastcall th19_fade_create_extra_guard(int a1, int a2, int a3, int a4, int a5, int a6, int a7) {
-	if (th19_in_extra)
-		return 0;
-	return th19_fade_create(a1, a2, a3, a4, a5, a6, a7);
-}
+ExtraTextState th19_text = { th19_text_object, th19_text_record_count };
 
 // The device the game draws with. The patch's own D3D9 hook only exists when Config::D3D9Ex
 // installed it, so with that off the game's own pointer is what there is to present with
 // (same as th20_device in touhou20.cpp).
-static IDirect3DDevice9* th19_device() {
+IDirect3DDevice9* th19_device() {
 	IDirect3DDevice9* device = d3d9_hooked_device();
 	if (device == nullptr)
-		device = *(IDirect3DDevice9**)rebase(0x0062BB48);
+		device = *(IDirect3DDevice9**)th19_rebase(0x0062BB48);
 	return device;
 }
-
-// ScreenInf's linear-shake update writes the stage camera offset to these two floats. The game's
-// own draw passes copy them into the stage object, so an extra presentation must not start from a
-// value left by a previous pass.
-static ExtraFloatState th19_shake = { (float*)rebase(0x0062C414), 2 };
 
 // ---------------------------------------------------------------------------
 // The ANM layer index
@@ -1657,11 +1572,11 @@ static ExtraFloatState th19_shake = { (float*)rebase(0x0062C414), 2 };
 // The four lists are partitioned once before a render walk, with the same layer remapping the
 // draw uses; a layer then visits only its bucket. The buckets live outside the VMs because the
 // original draw uses AnmVm+0x51C as a temporary list node.
-static auto th19_anm_prepare_layer = (void(__thiscall*)(void*, int, int))rebase(0x004CC030);
-static auto th19_anm_draw_sprite = (int(__thiscall*)(void*, void*))rebase(0x004C50F0);
-static auto th19_anm_lock_mutex = (int(__cdecl*)(void*))rebase(0x0046230C);
-static auto th19_anm_unlock_mutex = (int(__cdecl*)(void*))rebase(0x0046231D);
-static void* const th19_anm_mutex = (void*)rebase(0x0062AEC8);
+static auto th19_anm_prepare_layer = (void(__thiscall*)(void*, int, int))th19_rebase(0x004CC030);
+static auto th19_anm_draw_sprite = (int(__thiscall*)(void*, void*))th19_rebase(0x004C50F0);
+static auto th19_anm_lock_mutex = (int(__cdecl*)(void*))th19_rebase(0x0046230C);
+static auto th19_anm_unlock_mutex = (int(__cdecl*)(void*))th19_rebase(0x0046231D);
+static void* const th19_anm_mutex = (void*)th19_rebase(0x0062AEC8);
 
 static AnmLayerSortedIndex th19_anm_layers[2][2];
 static bool th19_anm_layers_dirty = true;
@@ -1709,7 +1624,7 @@ static void th19_anm_count_list(void* manager, int side, int list, bool count) {
 }
 
 static void th19_anm_rebuild_layers() {
-	void* manager = *(void**)rebase(0x005D19BC);
+	void* manager = *(void**)th19_rebase(0x005D19BC);
 	for (int side = 0; side < 2; ++side) {
 		th19_anm_layers[side][0].Clear();
 		th19_anm_layers[side][1].Clear();
@@ -1754,53 +1669,20 @@ static int __fastcall th19_anm_draw_layer(void* self, void* unused, int layer) {
 	return 1;
 }
 
-static void th19_anm_mark_layers_dirty() {
+void th19_anm_mark_layers_dirty() {
 	th19_anm_layers_dirty = true;
 }
 
 static void th19_install_anm_layer_index() {
-	BYTE* draw = (BYTE*)rebase(0x004CC5A0);
+	BYTE* draw = (BYTE*)th19_rebase(0x004CC5A0);
 	if (draw[0] == 0x55 && draw[1] == 0x8B && draw[2] == 0xEC) {
-		patch_jmp(rebase(0x004CC5A0), (void*)th19_anm_draw_layer);
+		patch_jmp(th19_rebase(0x004CC5A0), (void*)th19_anm_draw_layer);
 	} else {
 		printf("th19 layer draw at 0x4CC5A0 doesn't look like the known one, skipping!\n");
 	}
 }
 
-// Remembers what the scene is about to be drawn with, then lets the game's own render run exactly
-// as it always did
-static void th19_render_hook() {
-	IDirect3DDevice9* device = th19_device();
-	if (device != nullptr) {
-		device->GetViewport(&th19_scene_viewport);
-		th19_scene_transforms = SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th19_scene_view)) &&
-			SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th19_scene_projection));
-	}
-
-	// The tool's frame is built by now (it runs from the scene update's return, before this) but
-	// not drawn yet (that happens on the return of the render below): the point to watch it from
-	ToolState::WatchFrameReady(th19_tool_frame_address, th19_tool_draw_address);
-
-	// How much text the list holds before the game's own pass of the walk appends anything, and
-	// what it holds once that pass has run - the extra presentations put the first back and have to
-	// come out at the second (see th19_text_record_count above)
-	th19_text_records_save();
-	extra_float_state_save(&th19_shake);
-	th19_anm_mark_layers_dirty();
-	th19_render_objects();
-	th19_text_records_after = th19_text_count();
-}
-
 // Diagnostics: press U to write the presentation timing of the last frames to oilp_diag.txt
-static const unsigned int th19_diag_frames_max = 300;
-static const unsigned int th19_diag_presents_max = 8;
-struct Th19DiagFrame {
-	LARGE_INTEGER base;                                      // the game's own present of the frame
-	unsigned int presents;
-	LARGE_INTEGER present_time[th19_diag_presents_max];      // when each presentation happened
-};
-static Th19DiagFrame th19_diag_frames[th19_diag_frames_max];
-static unsigned int th19_diag_count;
 
 static LARGE_INTEGER th19_perf_freq;
 
@@ -1821,8 +1703,7 @@ void th19_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	unsigned int count = th19_diag_count < th19_diag_frames_max ? th19_diag_count : th19_diag_frames_max;
-	unsigned int start = th19_diag_count < th19_diag_frames_max ? 0 : th19_diag_count % th19_diag_frames_max;
+	const unsigned int count = InterpolationDiag::HistorySize();
 
 	fprintf(file, "oilp frame interpolation diagnostics\n");
 	fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f\n",
@@ -1831,14 +1712,14 @@ void th19_diag_dump() {
 	// input latency setting is the fastest one - at any other setting it presents with vsync on
 	// and paces itself, and the extra presentations end up waiting for the display
 	fprintf(file, "presentation interval: 0x%x, limiter ticked: %s\n",
-		*(DWORD*)rebase(0x0062BC58), th19_limiter_ticked ? "yes" : "no");
+		*(DWORD*)th19_rebase(0x0062BC58), th19_limiter_ticked ? "yes" : "no");
 	fprintf(file, "configured game frame rate: %u, thprac's frame rate: %.2f\n",
 		Config::GameFPS, th19_external_rate());
 	fprintf(file, "frames recorded: %u\n", count);
 	fprintf(file, "bullets: %u in play, %u projected forward (both sides, last presentation)\n",
 		th19_bullets_in_play, th19_bullets_moved);
 	// Not an error either way: a bullet without a sprite id is drawn from its own position (the
-	// draw walk copies it there itself, see th19_extra_presentation), and a bullet whose sprite
+	// draw walk copies it there itself, see FullRedraw::Present9), and a bullet whose sprite
 	// wasn't found is one the game's own update walk doesn't find one for either - it looks the
 	// same id up the same way. Both numbers are here to tell those from a lookup that broke.
 	fprintf(file, "bullets: %u had no sprite id, %u had an id whose sprite wasn't found\n",
@@ -1896,7 +1777,7 @@ void th19_diag_dump() {
 	// laser the draw walk itself leaves out, which is not on screen to project for
 	// The conditional path is installed when the draw entry holds its jump.
 	{
-		const DWORD site = rebase(0x004C9380);
+		const DWORD site = th19_rebase(0x004C9380);
 		fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x%08X holds %02X\n",
 			th19_pixel_snapping_patched, site, *(unsigned char*)site);
 	}
@@ -1909,15 +1790,15 @@ void th19_diag_dump() {
 	// pass put its own (which is the point of putting the count back); the third being the bigger
 	// one is them appending on top of the game's records, which draws the same text twice.
 	fprintf(file, "text: %u record(s) at the game's own pass, %u after it, %u at the end of the frame\n",
-		th19_text_records, th19_text_records_after, th19_text_records_end);
+		th19_text.saved, th19_text_records_after, th19_text_records_end);
 
 	double presents = 0.0;
 	double first = 0.0;
 	double last = 0.0;
 	for (unsigned int i = 0; i < count; ++i) {
-		const Th19DiagFrame& frame = th19_diag_frames[(start + i) % th19_diag_frames_max];
+		const auto& frame = InterpolationDiag::HistoryFrame(i);
 		fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-		for (unsigned int p = 0; p < frame.presents && p < th19_diag_presents_max; ++p)
+		for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
 			fprintf(file, " [%u] %.2fms", p,
 				(double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 / (double)th19_perf_freq.QuadPart);
 		fprintf(file, "\n");
@@ -1934,40 +1815,7 @@ void th19_diag_dump() {
 	printf("Wrote oilp_diag.txt\n");
 }
 
-// One extra presentation of the frame: the render block the game runs, once more, so the state the
-// game is in is drawn and presented again. The game's own presentation is the first one of a frame
-// and the extras are spread over the rest of it, right where the game would otherwise sit and wait
-// for the next one, so they land on the display's refresh evenly.
-//
-// t is where this presentation sits between the game's own one and the next one, i.e. how far the
-// objects it draws are moved forward; t = 0 is the state the game's own presentation showed.
-static void th19_extra_presentation(float t) {
-	IDirect3DDevice9* device = th19_device();
-	if (device == nullptr)
-		return;
-
-	device->BeginScene();
-	// Put back whatever the scene was drawn with (see th19_render_hook)
-	if (th19_scene_transforms) {
-		device->SetTransform(D3DTS_VIEW, &th19_scene_view);
-		device->SetTransform(D3DTS_PROJECTION, &th19_scene_projection);
-	}
-	if (th19_scene_viewport.Width != 0)
-		device->SetViewport(&th19_scene_viewport);
-
-	// The block itself, in the order the game runs it
-	th19_reset_sprite_queue();
-	*th19_render_flag = 0xFF;
-	th19_draw_sprite_queue(*th19_sprite_manager);
-	*th19_render_flag = 0;
-	device->SetRenderState(D3DRS_FOGENABLE, 0);
-
-	// The queue was just reset, so the objects have to be drawn again to fill it. The bullets are
-	// drawn where they will be t frames from now, and so are the player, its shots and the lasers;
-	// the ones whose position is baked into the sprite queue go back right after the render (the
-	// ones the drawing reads itself are put back then just the same, so the game's own logic never
-	// sees a projected one).
-	ToolState::ReadyToDraw();
+void th19_project(float t) {
 	if (Config::InterpolateBulletsAndLasers) {
 		th19_bullets_advance(t);
 	}
@@ -1987,34 +1835,14 @@ static void th19_extra_presentation(float t) {
 		Config::InterpolatePlayerShots ? th19_shots_in_play : 0u,
 		Config::InterpolateBulletsAndLasers ? th19_bullets_moved : 0u,
 		Config::InterpolateBulletsAndLasers ? th19_lasers_projected : 0u);
-	// The text list goes back to how the game's own pass of the walk found it, so this
-	// presentation appends its records where that pass put its own and draws the same text it drew
-	// (see th19_text_record_count above)
-	th19_text_records_restore();
-	// The stage's draw callbacks advance its transition (see th19_stage_save); put the object back
-	// afterwards so an extra pass cannot move the transition a second or third time
-	extra_range_states_save(th19_stage_states);
-	th19_in_extra = true;
-	extra_float_state_begin(&th19_shake);
-	th19_render_objects();
-	extra_float_state_end(&th19_shake);
-	th19_player_check_draw_cache();
-	th19_in_extra = false;
-	extra_range_states_restore(th19_stage_states);
+}
+
+void th19_restore_positions() {
 	th19_lasers_undo();
 	th19_shots_undo();
 	th19_options_undo();
 	th19_player_undo();
 	th19_bullets_undo();
-	th19_draw_sprite_queue(*th19_sprite_manager);
-
-	device->SetTexture(0, nullptr);
-	device->EndScene();
-
-	// The extras are presented with the device's own Present, without the hooks the tools put in
-	// front of it (see d3d9_present_bypassing_hooks)
-	d3d9_present_bypassing_hooks();
-	overlay_mark_presentation();
 }
 
 // Presents the frame the game just drew, and then the extra presentations the config asked for.
@@ -2052,7 +1880,7 @@ static HRESULT th19_present_hook() {
 	static bool pacing_checked = false;
 	if (!pacing_checked) {
 		pacing_checked = true;
-		DWORD interval = *(DWORD*)rebase(0x0062BC58);
+		DWORD interval = *(DWORD*)th19_rebase(0x0062BC58);
 		if (!th19_limiter_ticked || interval != 0x80000000) {
 			printf("th19 is presenting with vsync (presentation interval 0x%x, limiter ticked: %s):\n"
 				"set the game's input latency setting to the fastest one, or the frame interpolation has no pacing to follow!\n",
@@ -2099,65 +1927,18 @@ static HRESULT th19_present_hook() {
 	// The tool has drawn its frame by now: the other half of watching for its frame state
 	ToolState::WatchFrameDrawn();
 
-	unsigned int presents = 1;
-	LARGE_INTEGER present_time[th19_diag_presents_max];
-	present_time[0] = base;
-
-	double rate = Limiter::PresentRate();
-	// Nothing more to present if the presentation that just happened failed (a lost device, for
-	// example) - the game's own code right after this handles that
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 && Limiter::InterpolationAllowed()) {
-		static bool rate_printed = false;
-		if (!rate_printed) {
-			rate_printed = true;
-			printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-				rate, rate / Limiter::game_fps);
-		}
-
-		// How many presentations this frame gets. The game's own present is one of them, and the
-		// fraction is carried over to the next frame, so a rate that isn't a multiple of the
-		// game's frame rate still averages out ("*144" with 60fps logic presents 2 and 3
-		// alternately).
-		// How many presentations this frame gets, and how far apart they sit: the limiter works
-		// both out (see Limiter::ExtraPresentations), carrying a rate that is not a multiple of
-		// the game's frame rate over from frame to frame, so every game behaves the same way here
-		LARGE_INTEGER spacing;
-		unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-		LARGE_INTEGER frame_wait = Limiter::FrameWait();
-		if (extras > 0 && spacing.QuadPart > 0) {
-			// The presentations can't run past the end of the frame either - the game's own
-			// clock is what decides when the next frame is due, and a frame that overruns it
-			// makes the game's catch up run twice. An extra presentation costs about as much
-			// as the game's own pass did, so if the last ones wouldn't fit before the next
-			// frame starts they're dropped (the frame is then presented fewer times, but
-			// never late).
-			const LONGLONG latest_start = frame_start.QuadPart > 0 && game_work.QuadPart > 0
-				? frame_start.QuadPart + frame_wait.QuadPart - game_work.QuadPart : 0;
-
-			for (unsigned int k = 1; k <= extras; ++k) {
-				LARGE_INTEGER target;
-				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (!Limiter::WaitForExtra(target, latest_start))
-					break;
-
-				if (presents < th19_diag_presents_max)
-					QueryPerformanceCounter(&present_time[presents]);
-				++presents;
-
-				// Where this presentation sits between the game's own one and the next one:
-				// the frames of one game frame are spread evenly over it, so the k-th of
-				// extras + 1 of them draws the state k/(extras + 1) frames along
-				th19_extra_presentation((float)k / (float)(extras + 1));
-			}
-		}
-	}
+	using FrameInterpolation::Result;
+	FrameInterpolation::Run(SUCCEEDED(result), base, game_work.QuadPart, [&](float t) {
+		FullRedraw::Present9(t);
+		return Result::Presented;
+	});
 
 	if (interpolating) {
 		// What the frame's presentations left the text list at. The game's own pass is what it is
 		// supposed to end at (see th19_text_record_count above), so a bigger number than that is the
 		// extra presentations having appended on top of the game's records instead of in their place,
 		// which is the text being drawn twice
-		th19_text_records_end = th19_text_count();
+		th19_text_records_end = th19_text.Count();
 
 		// The extra presentations have put the player's position back by now, and this says whether
 		// they really did (see th19_player_check_restored)
@@ -2172,16 +1953,6 @@ static HRESULT th19_present_hook() {
 			Config::InterpolatePlayerShots ? th19_shots_in_play : 0u,
 			Config::InterpolateBulletsAndLasers && th19_players_live != 0 ? th19_bullets_moved : 0u,
 			Config::InterpolateBulletsAndLasers && th19_players_live != 0 ? th19_lasers_projected : 0u);
-	}
-
-	// Record the frame for the diagnostics
-	{
-		Th19DiagFrame& frame = th19_diag_frames[th19_diag_count % th19_diag_frames_max];
-		frame.base = base;
-		frame.presents = presents;
-		for (unsigned int p = 0; p < th19_diag_presents_max; ++p)
-			frame.present_time[p] = p < presents ? present_time[p] : base;
-		++th19_diag_count;
 	}
 
 	// U dumps the diagnostics
@@ -2208,8 +1979,8 @@ static const DWORD th19_present_call_sites[] = {
 // bytes of setup that follow it are jumped over - all five arguments are pushed inside those 14
 // bytes, so skipping them leaves the stack the way the game expects.
 static bool th19_hook_present(DWORD address, DWORD hook_address) {
-	BYTE* site = (BYTE*)rebase(address);
-	DWORD device = rebase(0x0062BB48);
+	BYTE* site = (BYTE*)th19_rebase(address);
+	DWORD device = th19_rebase(0x0062BB48);
 
 	// mov ecx, dword ptr ds:[0062BB48h] : 8B 0D <address>
 	if (site[0] != 0x8B || site[1] != 0x0D || *(DWORD*)(site + 2) != device) {
@@ -2308,7 +2079,7 @@ static __declspec(naked) void th19_draw_hook() {
 }
 
 static void th19_install_bullet_pixel_snapping() {
-	const DWORD draw = rebase(0x004C9380);
+	const DWORD draw = th19_rebase(0x004C9380);
 	static const BYTE draw_expected[] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x14 };
 	th19_pixel_snapping_patched = -1;
 	if (memcmp((const void*)draw, draw_expected, sizeof(draw_expected)) != 0) {
@@ -2331,7 +2102,7 @@ void th19_install_patches() {
 		// code path, and which one the game actually uses is hard to pin down, so disabling
 		// the function itself covers all of them. Our limiter takes over its job.
 		BYTE patch[] = { 0xC3 };
-		patch_bytes(rebase(0x004B6240), patch, sizeof(patch));
+		patch_bytes(th19_rebase(0x004B6240), patch, sizeof(patch));
 	}
 	{
 		// The engine starts reading its frame rate long before the limiter is ticked for the
@@ -2353,11 +2124,11 @@ void th19_install_patches() {
 		// Redirect the Direct3DCreate9 call
 		// IAT is being hooked, but thcrap also hooks Direct3DCreate9 in the same place
 		// This should force our Direct3DCreate9 hook to be loaded no matter what
-		patch_call(rebase(0x004B71A2), Direct3DCreate9_hook);
+		patch_call(th19_rebase(0x004B71A2), Direct3DCreate9_hook);
 
 		// Extra NOP is needed because we're replacing a FF 15 call, which is 6 bytes long
 		BYTE patch[] = { 0x90 };
-		patch_bytes(rebase(0x004B71A7), patch, sizeof(patch));
+		patch_bytes(th19_rebase(0x004B71A7), patch, sizeof(patch));
 	}
 	if (Config::BetterRenderPipeline)
 		th19_install_anm_layer_index();
@@ -2365,15 +2136,15 @@ void th19_install_patches() {
 	// enable it without a restart. th19_present_hook keeps polling the target frame rate as well.
 	{
 		// Take over the object render, only to remember what the scene is drawn with (see
-		// th19_render_hook); the render itself runs exactly the way it always did
+		// FullRedraw::Render9); the render itself runs exactly the way it always did
 		static const DWORD render_calls[] = { 0x004B5E32, 0x004B6189, 0x004B65E5, 0x004B76EB };
 		unsigned int render_patched = 0;
 		for (DWORD address : render_calls) {
-			BYTE* render_call = (BYTE*)rebase(address);
+			BYTE* render_call = (BYTE*)th19_rebase(address);
 			// call 004D71A0
 			if (render_call[0] == 0xE8 &&
-				*(DWORD*)(render_call + 1) == rebase(0x004D71A0) - (rebase(address) + 5)) {
-				patch_call(rebase(address), (void*)th19_render_hook);
+				*(DWORD*)(render_call + 1) == th19_rebase(0x004D71A0) - (th19_rebase(address) + 5)) {
+				patch_call(th19_rebase(address), (void*)FullRedraw::Render9);
 				++render_patched;
 			} else {
 				printf("th19 render call at 0x%x doesn't look like a known one, skipping!\n", address);
@@ -2382,10 +2153,10 @@ void th19_install_patches() {
 
 		// The stage's draw callback creates the stage clear fade at 0x4EC75B; an extra
 		// presentation must skip that (see th19_fade_create_extra_guard)
-		BYTE* fade_call = (BYTE*)rebase(0x004EC75B);
+		BYTE* fade_call = (BYTE*)th19_rebase(0x004EC75B);
 		if (fade_call[0] == 0xE8 &&
-			*(DWORD*)(fade_call + 1) == rebase(0x004B9F00) - (rebase(0x004EC75B) + 5)) {
-			patch_call(rebase(0x004EC75B), (void*)th19_fade_create_extra_guard);
+			*(DWORD*)(fade_call + 1) == th19_rebase(0x004B9F00) - (th19_rebase(0x004EC75B) + 5)) {
+			patch_call(th19_rebase(0x004EC75B), (void*)th19_fade_create_extra_guard);
 		} else {
 			printf("th19 fade creation call at 0x4EC75B doesn't look like the known one, skipping!\n");
 		}
@@ -2443,10 +2214,10 @@ static const DWORD v100a_period_references[] = {
 };
 
 static void patch_period_reference(DWORD address) {
-	DWORD location = rebase(address);
+	DWORD location = th19_rebase(address);
 
 	// Same check as patch_fps_reference: only patch reads of the engine's own constant
-	DWORD frame_period = rebase(v100a_frame_period);
+	DWORD frame_period = th19_rebase(v100a_frame_period);
 	if (*(DWORD*)location != frame_period) {
 		printf("Frame period reference at 0x%x doesn't look like a known one (found 0x%x), skipping!\n",
 			address, *(DWORD*)location);
@@ -2461,7 +2232,7 @@ static void patch_period_reference(DWORD address) {
 static double* external_period = nullptr;
 
 static UINT th19_v100a_external_game_fps() {
-	DWORD* operand = (DWORD*)rebase(0x004A95B6);
+	DWORD* operand = (DWORD*)th19_rebase(0x004A95B6);
 
 	if (*operand != (DWORD)&th19_v100a_frame_period) {
 		double* candidate = (double*)*operand;
@@ -2527,7 +2298,7 @@ void th19_v100a_install_patches() {
 	{
 		// Make the game's frame limiter return immediately, like on v1.10c
 		BYTE patch[] = { 0xC3 };
-		patch_bytes(rebase(0x004A9730), patch, sizeof(patch));
+		patch_bytes(th19_rebase(0x004A9730), patch, sizeof(patch));
 	}
 	{
 		// The engine starts reading its frame period long before the limiter is ticked for the
@@ -2548,11 +2319,11 @@ void th19_v100a_install_patches() {
 	}
 	if (Config::D3D9Ex) {
 		// Redirect the Direct3DCreate9 call, like on v1.10c
-		patch_call(rebase(0x004AA5E7), Direct3DCreate9_hook);
+		patch_call(th19_rebase(0x004AA5E7), Direct3DCreate9_hook);
 
 		// Extra NOP is needed because we're replacing a FF 15 call, which is 6 bytes long
 		BYTE patch[] = { 0x90 };
-		patch_bytes(rebase(0x004AA5EC), patch, sizeof(patch));
+		patch_bytes(th19_rebase(0x004AA5EC), patch, sizeof(patch));
 	}
 	if (Config::Interpolation || Config::InterpolationFPS)
 		printf("Frame interpolation isn't supported on Touhou 19 v1.00a, it stays off\n");

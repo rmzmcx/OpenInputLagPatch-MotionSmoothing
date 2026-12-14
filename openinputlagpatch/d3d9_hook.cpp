@@ -456,9 +456,17 @@ void get_fullscreen_display_mode(D3DPRESENT_PARAMETERS* present_params, D3DDISPL
 }
 
 // Same as CreateDevice_hook but for Reset
+static D3D9Hook::DeviceResetCallback device_reset_callback = nullptr;
+
+void D3D9Hook::SetDeviceResetCallback(DeviceResetCallback callback) {
+	device_reset_callback = callback;
+}
+
 auto Reset_orig = (HRESULT(__stdcall*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*))nullptr;
 HRESULT __stdcall Reset_hook(IDirect3DDevice9* self, D3DPRESENT_PARAMETERS* pPresentationParameters) {
 	printf("Reset intercepted!\n");
+	if (device_reset_callback)
+		device_reset_callback();
 	D3DDEVICE_CREATION_PARAMETERS creation_params = {};
 	self->GetCreationParameters(&creation_params);
 	modify_presentation_parameters(pPresentationParameters, creation_params.AdapterOrdinal);

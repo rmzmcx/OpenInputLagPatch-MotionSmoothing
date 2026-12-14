@@ -88,15 +88,6 @@ public:
 	// The games that had frame interpolation before this worked it out in their own file; the ones
 	// that come after can call this instead.
 	static double PresentRate();
-
-	// How many extra presentations the frame that just presented should get, and how far apart they
-	// should sit (in performance counter units, 0 when there is no room for any). A rate that isn't
-	// a multiple of the game's frame rate has its remainder carried over from frame to frame, so
-	// the presentations still average out ("*144" with 60fps logic presents 2 and 3 alternately).
-	// The carry is bounded to a fraction: it never goes negative, is cleared when the game or
-	// presentation rate changes, and is cleared when the presentation rate is at or below the game
-	// rate because a logic frame cannot present fewer than its own frame.
-	static unsigned int ExtraPresentations(double rate, LARGE_INTEGER& spacing);
 #endif
 
 	// Whether the frame interpolation may add presentations this frame. Only the replay fast
@@ -104,13 +95,6 @@ public:
 	// frames per second as it can get. Every other setting - a plain multiplier, the display
 	// rate, the largest multiple, a forced rate - keeps the interpolation running.
 	static bool InterpolationAllowed();
-
-	// Diagnostics for the games whose presents are thinned out: how many extra presentations the
-	// frames asked for and how many were dropped because they would have overrun the frame. The
-	// games call this once per frame, after working out what they managed to present.
-	static void NoteInterpolationExtras(unsigned int extras, unsigned int dropped);
-	static unsigned int InterpolationExtrasAsked();
-	static unsigned int InterpolationExtrasDropped();
 
 	// Those same games are the ones external tools hook to change the frame rate: thprac, for
 	// example, points the engine's clock at a variable of its own. The per game code reports

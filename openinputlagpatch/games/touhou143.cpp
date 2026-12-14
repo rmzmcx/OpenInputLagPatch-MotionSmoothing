@@ -7,12 +7,17 @@
 #include <TlHelp32.h>
 #include "patch_util.h"
 #include "limiter.h"
+#include "frame_interpolation_method_A/extra_state.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "d3d9_hook.h"
 #include "config.h"
 #include "overlay.h"
-#include "player_interpolation.h"
+#include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/projectile_motion.h"
+#include "frame_interpolation/sprite_motion.h"
 #include "pixel_snapping.h"
 #include "touhou143.h"
+#include "touhou143_render.h"
 
 using namespace Touhou143;
 
@@ -54,246 +59,14 @@ int __fastcall th143_window_update_hook(void* self) {
 // repeats only the draw chain above and calls the unhooked Present, so no update task,
 // input poll, timer, random number consumer, replay step or screenshot code runs.
 
-static auto th143_reset_sprite_queue = (int(*)())0x0047A870;
-static auto th143_draw_sprite_queue = (int(__fastcall*)(void*))0x0047A8C0;
-static auto th143_render_objects = (int(*)())0x00401670;
-static auto th143_prepare_render = (int(__thiscall*)(void*))0x00444910;
-static auto th143_camera_setup = (int(__stdcall*)(void*))0x00445190;
+int (*th143_render_objects)() = (int(*)())0x00401670;
 
-static void** const th143_sprite_manager = (void**)0x00538DE8;
-static DWORD* const th143_render_flag = (DWORD*)0x004E51D0;
-static void* const th143_render_context = (void*)0x004E47D0;
-static void* const th143_camera_object = (void*)0x004E4C58;
-static void** const th143_camera_current = (void**)0x004E4EB0;
-static DWORD* const th143_camera_kind = (DWORD*)0x004E4EB4;
+void** const th143_sprite_manager = (void**)0x00538DE8;
 
-// The scene transforms are taken before the game's object walk. Menus and pause
-// screens can set their own camera, so an extra pass puts the scene values back.
-static D3DVIEWPORT9 th143_scene_viewport = {};
-static D3DMATRIX th143_scene_world = {};
-static D3DMATRIX th143_scene_view = {};
-static D3DMATRIX th143_scene_projection = {};
-static bool th143_scene_transforms = false;
-
-static const D3DRENDERSTATETYPE th143_saved_state_types[] = {
-	D3DRS_ALPHABLENDENABLE,
-	D3DRS_SRCBLEND,
-	D3DRS_DESTBLEND,
-	D3DRS_ZENABLE,
-	D3DRS_ZWRITEENABLE,
-	D3DRS_CULLMODE,
-	D3DRS_LIGHTING,
-	D3DRS_FOGENABLE,
-	D3DRS_SCISSORTESTENABLE,
-	D3DRS_COLORWRITEENABLE,
-};
-static const size_t th143_saved_state_count =
-	sizeof(th143_saved_state_types) / sizeof(th143_saved_state_types[0]);
-static DWORD th143_saved_states[th143_saved_state_count] = {};
-static IDirect3DBaseTexture9* th143_scene_texture = nullptr;
-
-static void th143_capture_scene_state() {
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device == nullptr)
-		return;
-
-	device->GetViewport(&th143_scene_viewport);
-	th143_scene_transforms =
-		SUCCEEDED(device->GetTransform(D3DTS_WORLD, &th143_scene_world)) &&
-		SUCCEEDED(device->GetTransform(D3DTS_VIEW, &th143_scene_view)) &&
-		SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &th143_scene_projection));
-	for (size_t i = 0; i < th143_saved_state_count; ++i)
-		device->GetRenderState(th143_saved_state_types[i], &th143_saved_states[i]);
-
-	if (th143_scene_texture != nullptr) {
-		th143_scene_texture->Release();
-		th143_scene_texture = nullptr;
-	}
-	device->GetTexture(0, &th143_scene_texture);
-}
-
-static void th143_apply_scene_state(IDirect3DDevice9* device) {
-	if (device == nullptr)
-		return;
-	if (th143_scene_transforms) {
-		device->SetTransform(D3DTS_WORLD, &th143_scene_world);
-		device->SetTransform(D3DTS_VIEW, &th143_scene_view);
-		device->SetTransform(D3DTS_PROJECTION, &th143_scene_projection);
-	}
-	if (th143_scene_viewport.Width != 0)
-		device->SetViewport(&th143_scene_viewport);
-	for (size_t i = 0; i < th143_saved_state_count; ++i)
-		device->SetRenderState(th143_saved_state_types[i], th143_saved_states[i]);
-	device->SetTexture(0, th143_scene_texture);
-}
-
-// thprac's th143 module combines GUI construction and rendering in one hook before
-// EndScene. Re-running that hook advances ImGui, while omitting it leaves the overlay
-// out of two of every three presentations. th09.5 solved the same combined-hook case by
-// replaying only ImGui::GetDrawData() with thprac's DX9 RenderDrawData.
-//
-// The supplied thprac_C9.exe is a monolithic build. Its relevant RVAs are:
-//
-//   +0x02A4C0  ImGui::GetDrawData()
-//   +0x08CDB0  ImGui_ImplDX9_Check(device)
-//   +0x08D200  ImGui_ImplDX9_RenderDrawData(draw_data)
-//
-// The functions are cdecl. The byte checks below make each call conditional on the
-// expected code shape, so a mismatched tool build fails safely instead of jumping to a
-// guessed address.
-static HMODULE th143_thprac_module;
-static DWORD th143_thprac_lookup_time;
-static bool th143_thprac_api_checked;
-static bool th143_thprac_api_ready;
-static unsigned int th143_thprac_redraws;
-static unsigned int th143_thprac_module_misses;
-static unsigned int th143_thprac_signature_misses;
-static unsigned int th143_thprac_draw_data_misses;
-
-static bool th143_text_contains_ci(const wchar_t* text, const wchar_t* needle) {
-	for (size_t start = 0; text[start] != L'\0'; ++start) {
-		size_t i = 0;
-		for (; needle[i] != L'\0'; ++i) {
-			wchar_t a = text[start + i];
-			wchar_t b = needle[i];
-			if (a == L'\0')
-				return false;
-			if (a >= L'A' && a <= L'Z')
-				a = (wchar_t)(a - L'A' + L'a');
-			if (b >= L'A' && b <= L'Z')
-				b = (wchar_t)(b - L'A' + L'a');
-			if (a != b)
-				break;
-		}
-		if (needle[i] == L'\0')
-			return true;
-	}
-	return false;
-}
-
-static HMODULE th143_find_thprac_module() {
-	if (th143_thprac_module != nullptr)
-		return th143_thprac_module;
-
-	const DWORD now = GetTickCount();
-	if (th143_thprac_lookup_time != 0 &&
-		(LONG)(now - th143_thprac_lookup_time) < 0) {
-		return nullptr;
-	}
-	th143_thprac_lookup_time = now + 1000;
-
-	HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
-	if (snapshot == INVALID_HANDLE_VALUE) {
-		++th143_thprac_module_misses;
-		return nullptr;
-	}
-
-	MODULEENTRY32W entry = {};
-	entry.dwSize = sizeof(entry);
-	if (Module32FirstW(snapshot, &entry)) {
-		do {
-			if (th143_text_contains_ci(entry.szModule, L"thprac")) {
-				th143_thprac_module = entry.hModule;
-				break;
-			}
-		} while (Module32NextW(snapshot, &entry));
-	}
-	CloseHandle(snapshot);
-	if (th143_thprac_module == nullptr)
-		++th143_thprac_module_misses;
-	return th143_thprac_module;
-}
-
-static bool th143_signature_matches(const unsigned char* address,
-	const unsigned char* signature, const bool* mask, size_t size) {
-	for (size_t i = 0; i < size; ++i) {
-		if (mask[i] && address[i] != signature[i])
-			return false;
-	}
-	return true;
-}
-
-static const unsigned char th143_thprac_get_draw_signature[] = {
-	0xA1, 0x00, 0x00, 0x00, 0x00, 0x33, 0xC9, 0x8B, 0x80,
-	0xF4, 0x1C, 0x00, 0x00, 0x8B, 0x00, 0x83, 0xC0, 0x34,
-	0x38, 0x08, 0x0F, 0x44, 0xC1, 0xC3,
-};
-static const bool th143_thprac_get_draw_mask[] = {
-	true, false, false, false, false, true, true, true, true,
-	true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true,
-};
-
-static const unsigned char th143_thprac_check_signature[] = {
-	0x83, 0xEC, 0x28, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x33, 0xC4,
-	0x89, 0x44, 0x24, 0x24, 0x56, 0x8B, 0x74, 0x24, 0x30, 0x39,
-	0x35, 0x00, 0x00, 0x00, 0x00,
-};
-static const bool th143_thprac_check_mask[] = {
-	true, true, true, true, false, false, false, false, true, true,
-	true, true, true, true, true, true, true, true, true, true,
-	true, false, false, false, false,
-};
-
-static const unsigned char th143_thprac_dx9_renderer_signature[] = {
-	0x83, 0xEC, 0x30, 0xA1, 0x00, 0x00, 0x00, 0x00, 0x33, 0xC4,
-	0x89, 0x44, 0x24, 0x2C, 0x55, 0x8B, 0x6C, 0x24, 0x38, 0x0F,
-	0x57, 0xC0, 0x0F, 0x2F, 0x45, 0x1C,
-};
-static const bool th143_thprac_dx9_renderer_mask[] = {
-	true, true, true, true, false, false, false, false, true, true,
-	true, true, true, true, true, true, true, true, true, true,
-	true, true, true, true, true, true,
-};
-
-static bool th143_prepare_thprac_api(HMODULE module) {
-	if (th143_thprac_api_checked)
-		return th143_thprac_api_ready;
-	th143_thprac_api_checked = true;
-
-	unsigned char* base = (unsigned char*)module;
-	th143_thprac_api_ready =
-		th143_signature_matches(base + 0x02A4C0,
-			th143_thprac_get_draw_signature, th143_thprac_get_draw_mask,
-			sizeof(th143_thprac_get_draw_signature)) &&
-		th143_signature_matches(base + 0x08CDB0,
-			th143_thprac_check_signature, th143_thprac_check_mask,
-			sizeof(th143_thprac_check_signature)) &&
-		th143_signature_matches(base + 0x08D200,
-			th143_thprac_dx9_renderer_signature,
-			th143_thprac_dx9_renderer_mask,
-			sizeof(th143_thprac_dx9_renderer_signature));
-	if (!th143_thprac_api_ready)
-		++th143_thprac_signature_misses;
-	return th143_thprac_api_ready;
-}
-
-static bool th143_draw_thprac_overlay() {
-	HMODULE module = th143_find_thprac_module();
-	if (module == nullptr)
-		return false;
-	if (!th143_prepare_thprac_api(module))
-		return false;
-
-	unsigned char* base = (unsigned char*)module;
-	auto get_draw_data = (void*(*)())(base + 0x02A4C0);
-	auto check_device = (void(__cdecl*)(IDirect3DDevice9*))(base + 0x08CDB0);
-	auto render_draw_data = (void(__cdecl*)(void*))(base + 0x08D200);
-
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device == nullptr)
-		return false;
-	check_device(device);
-	void* draw_data = get_draw_data();
-	if (draw_data == nullptr) {
-		++th143_thprac_draw_data_misses;
-		return false;
-	}
-
-	render_draw_data(draw_data);
-	++th143_thprac_redraws;
-	return true;
-}
+unsigned int th143_thprac_redraws;
+unsigned int th143_thprac_module_misses;
+unsigned int th143_thprac_signature_misses;
+unsigned int th143_thprac_draw_data_misses;
 
 // ---------------------------------------------------------------------------
 // Frame interpolation, stage 1: project the enemy bullets forward
@@ -381,15 +154,7 @@ static void th143_bullets_advance(float t) {
 	if (manager == nullptr || th143_bullets_held())
 		return;
 
-	unsigned int frames_per_render = *th143_frames_per_render;
-	if (frames_per_render > 2)
-		frames_per_render = 2;
-
-	float scale = *th143_time_scale;
-	if (!(scale > 0.0f) || scale > 2.0f)
-		scale = 1.0f;
-
-	const float step = t * (float)(frames_per_render + 1) * scale;
+	const float step = FrameInterpolation::ProjectileStep(t, *th143_frames_per_render, *th143_time_scale);
 	void* node = *(void**)((char*)manager + th143_bullet_list_head);
 	for (size_t guard = 0; node != nullptr && guard < th143_bullets_saved_max * 4; ++guard) {
 		void* bullet = *(void**)node;
@@ -481,14 +246,7 @@ static const float th143_max_step = 48.0f;
 static const size_t th143_tracked_max =
 	1 + th143_player_option_count * 2 + th143_player_shot_count;
 
-struct Th143SpriteMotion {
-	void* sprite;
-	unsigned int frame;
-	float last_x, last_y;
-	float delta_x, delta_y;
-};
-
-static Th143SpriteMotion th143_motions[th143_tracked_max];
+static FrameInterpolation::SpriteMotion th143_motions[th143_tracked_max];
 static unsigned int th143_motion_frame = 1;
 static float* th143_tracked[th143_tracked_max];
 static unsigned int th143_tracked_kind[th143_tracked_max];
@@ -523,34 +281,8 @@ static void* th143_sprite_by_id(unsigned int id) {
 	return sprite;
 }
 
-static Th143SpriteMotion* th143_sprite_motion(void* sprite) {
-	Th143SpriteMotion* empty = nullptr;
-	Th143SpriteMotion* oldest = nullptr;
-	for (size_t i = 0; i < th143_tracked_max; ++i) {
-		Th143SpriteMotion& motion = th143_motions[i];
-		if (motion.sprite == sprite)
-			return &motion;
-		if (motion.sprite == nullptr) {
-			if (empty == nullptr)
-				empty = &motion;
-			continue;
-		}
-		if (motion.frame == th143_motion_frame)
-			continue;
-		if (oldest == nullptr || motion.frame < oldest->frame)
-			oldest = &motion;
-	}
-
-	Th143SpriteMotion* motion = empty != nullptr ? empty : oldest;
-	if (motion == nullptr)
-		return nullptr;
-	motion->sprite = sprite;
-	motion->frame = 0;
-	motion->last_x = 0.0f;
-	motion->last_y = 0.0f;
-	motion->delta_x = 0.0f;
-	motion->delta_y = 0.0f;
-	return motion;
+static FrameInterpolation::SpriteMotion* th143_sprite_motion(void* sprite) {
+	return FrameInterpolation::FindMotion(th143_motions, sprite, th143_motion_frame);
 }
 
 static bool th143_track(float* position, unsigned int kind) {
@@ -561,7 +293,7 @@ static bool th143_track(float* position, unsigned int kind) {
 			return false;
 	}
 
-	Th143SpriteMotion* motion = th143_sprite_motion(position);
+	FrameInterpolation::SpriteMotion* motion = th143_sprite_motion(position);
 	if (motion == nullptr) {
 		++th143_sprites_untracked;
 		return false;
@@ -569,24 +301,7 @@ static bool th143_track(float* position, unsigned int kind) {
 
 	const float x = position[0];
 	const float y = position[1];
-	if (motion->frame + 1 == th143_motion_frame) {
-		const float dx = x - motion->last_x;
-		const float dy = y - motion->last_y;
-		if (dx > -th143_max_step && dx < th143_max_step &&
-			dy > -th143_max_step && dy < th143_max_step) {
-			motion->delta_x = dx;
-			motion->delta_y = dy;
-		} else {
-			motion->delta_x = 0.0f;
-			motion->delta_y = 0.0f;
-		}
-	} else {
-		motion->delta_x = 0.0f;
-		motion->delta_y = 0.0f;
-	}
-	motion->frame = th143_motion_frame;
-	motion->last_x = x;
-	motion->last_y = y;
+	motion->Measure(th143_motion_frame, x, y, th143_max_step);
 
 	th143_tracked[th143_tracked_count] = position;
 	th143_tracked_kind[th143_tracked_count++] = kind;
@@ -610,7 +325,7 @@ static void th143_player_measure() {
 	if (*(unsigned int*)((char*)player + th143_player_state) != 2) {
 		if (th143_track((float*)((char*)player + th143_player_position), th143_kind_body)) {
 			++th143_body_tracked;
-			const Th143SpriteMotion* motion =
+			const FrameInterpolation::SpriteMotion* motion =
 				th143_sprite_motion((char*)player + th143_player_position);
 			if (motion != nullptr) {
 				const float dx = motion->delta_x < 0.0f ? -motion->delta_x : motion->delta_x;
@@ -667,7 +382,7 @@ static unsigned int th143_fresh_input() {
 		(Poll)0x00401FA0, (void*)0x004E19D0);
 }
 
-static const Th143SpriteMotion* th143_body_motion() {
+static const FrameInterpolation::SpriteMotion* th143_body_motion() {
 	void* player = *th143_player;
 	if (player == nullptr || !th143_body_tracked)
 		return nullptr;
@@ -717,14 +432,14 @@ static PlayerInterpolation::Step th143_player_predicted_step() {
 
 static void th143_player_advance(float t) {
 	const PlayerInterpolation::Step predicted = th143_player_predicted_step();
-	const Th143SpriteMotion* body = th143_body_motion();
+	const FrameInterpolation::SpriteMotion* body = th143_body_motion();
 	const float extra_x = predicted.x - (body == nullptr ? 0.0f : body->delta_x);
 	const float extra_y = predicted.y - (body == nullptr ? 0.0f : body->delta_y);
 	for (size_t i = 0; i < th143_tracked_count; ++i) {
 		float* position = th143_tracked[i];
 		for (int axis = 0; axis < 3; ++axis)
 			th143_tracked_saved[i][axis] = position[axis];
-		const Th143SpriteMotion* motion = th143_sprite_motion(position);
+		const FrameInterpolation::SpriteMotion* motion = th143_sprite_motion(position);
 		const bool move = th143_tracked_kind[i] == th143_kind_shot
 		                      ? Config::InterpolatePlayerShots
 		                      : Config::InterpolatePlayerBody;
@@ -949,179 +664,16 @@ static void th143_lasers_undo() {
 	th143_moved_lasers_count = 0;
 }
 
-// The sprite manager's queue is deliberately not recreated here: 0x47A870 owns its
-// initialization, and 0x47A8C0 owns both the state changes and advancement of its
-// command buffers. Save the pre-present queue position and restore it after every
-// extra pass, so the patch never leaves the next game frame with half-drawn batches.
-struct Th143SpriteQueueState {
-	bool valid;
-	void* manager;
-	DWORD queue_count;
-	void* command_head;
-	void* command_tail;
-	DWORD command_count;
-	void* second_head;
-	void* second_tail;
-	BYTE prepared;
-	DWORD draw_counter;
-	float origin[2];
-	DWORD context_pending;
-	void* camera;
-	DWORD camera_kind;
-	DWORD render_flag;
-};
-
-static const size_t th143_queue_count = 0xBC8200;
-static const size_t th143_queue_command_head = 0xF48204;
-static const size_t th143_queue_command_tail = 0xF48208;
-static const size_t th143_queue_command_count = 0xF4820C;
-static const size_t th143_queue_second_head = 0xFE8210;
-static const size_t th143_queue_second_tail = 0xFE8214;
-static const size_t th143_queue_prepared = 0xBC81A3;
-static const size_t th143_queue_draw_counter = 0xCC;
-static const size_t th143_queue_origin = 0xD0;
-static const size_t th143_render_context_pending = 0xA00;
-
-static Th143SpriteQueueState th143_queue_save() {
-	Th143SpriteQueueState saved = {};
-	saved.manager = *th143_sprite_manager;
-	saved.camera = *th143_camera_current;
-	saved.camera_kind = *th143_camera_kind;
-	saved.render_flag = *th143_render_flag;
-	saved.context_pending = *(DWORD*)((char*)th143_render_context + th143_render_context_pending);
-	if (saved.manager == nullptr)
-		return saved;
-
-	const char* manager = (const char*)saved.manager;
-	saved.valid = true;
-	saved.queue_count = *(const DWORD*)(manager + th143_queue_count);
-	saved.command_head = *(void* const*)(manager + th143_queue_command_head);
-	saved.command_tail = *(void* const*)(manager + th143_queue_command_tail);
-	saved.command_count = *(const DWORD*)(manager + th143_queue_command_count);
-	saved.second_head = *(void* const*)(manager + th143_queue_second_head);
-	saved.second_tail = *(void* const*)(manager + th143_queue_second_tail);
-	saved.prepared = *(const BYTE*)(manager + th143_queue_prepared);
-	saved.draw_counter = *(const DWORD*)(manager + th143_queue_draw_counter);
-	saved.origin[0] = *(const float*)(manager + th143_queue_origin);
-	saved.origin[1] = *(const float*)(manager + th143_queue_origin + sizeof(float));
-	return saved;
-}
-
-static void th143_queue_restore(const Th143SpriteQueueState& saved) {
-	*th143_camera_current = saved.camera;
-	*th143_camera_kind = saved.camera_kind;
-	*th143_render_flag = saved.render_flag;
-	*(DWORD*)((char*)th143_render_context + th143_render_context_pending) = saved.context_pending;
-	if (!saved.valid || *th143_sprite_manager != saved.manager)
-		return;
-
-	char* manager = (char*)saved.manager;
-	*(DWORD*)(manager + th143_queue_count) = saved.queue_count;
-	*(void**)(manager + th143_queue_command_head) = saved.command_head;
-	*(void**)(manager + th143_queue_command_tail) = saved.command_tail;
-	*(DWORD*)(manager + th143_queue_command_count) = saved.command_count;
-	*(void**)(manager + th143_queue_second_head) = saved.second_head;
-	*(void**)(manager + th143_queue_second_tail) = saved.second_tail;
-	*(BYTE*)(manager + th143_queue_prepared) = saved.prepared;
-	*(DWORD*)(manager + th143_queue_draw_counter) = saved.draw_counter;
-	*(float*)(manager + th143_queue_origin) = saved.origin[0];
-	*(float*)(manager + th143_queue_origin + sizeof(float)) = saved.origin[1];
-}
-
 // The ASCII manager appends menu text records while drawing. Its update task resets the
 // record count once per game frame, so replaying only the draw task would append on top
 // of the game's records. Restore the count saved before the game's own draw for each
 // extra pass; the extra pass then writes the same records from the same starting count.
-static void** const th143_text_object = (void**)0x004E69F8;
-static const size_t th143_text_record_count = 0x191AC;
-static const size_t th143_text_record_array = 0xBAC;
-static unsigned int th143_text_records;
+void** const th143_text_object = (void**)0x004E69F8;
+const size_t th143_text_record_count = 0x191AC;
+const size_t th143_text_record_array = 0xBAC;
 
-static unsigned int th143_text_count() {
-	void* text = *th143_text_object;
-	return text != nullptr ? *(unsigned int*)((char*)text + th143_text_record_count) : 0;
-}
+ExtraTextState th143_text = { th143_text_object, th143_text_record_count };
 
-static void th143_text_records_save() {
-	th143_text_records = th143_text_count();
-}
-
-static void th143_text_records_restore() {
-	void* text = *th143_text_object;
-	if (text != nullptr)
-		*(unsigned int*)((char*)text + th143_text_record_count) = th143_text_records;
-}
-
-static void th143_render_hook() {
-	th143_capture_scene_state();
-	th143_text_records_save();
-	th143_render_objects();
-}
-
-static bool th143_extra_presentation(float t) {
-	IDirect3DDevice9* device = d3d9_hooked_device();
-	if (device == nullptr)
-		return false;
-
-	const Th143SpriteQueueState queue = th143_queue_save();
-
-	// This is the same order as the scene block: flush the old queue, set up the scene
-	// camera, then begin and fill a fresh queue.
-	void* manager = *th143_sprite_manager;
-	if (manager != nullptr)
-		th143_draw_sprite_queue(manager);
-	*th143_camera_current = th143_camera_object;
-	th143_camera_setup(th143_camera_object);
-	*th143_camera_kind = 2;
-
-	device->BeginScene();
-	th143_apply_scene_state(device);
-	th143_reset_sprite_queue();
-	*th143_render_flag = 0xFF;
-	th143_prepare_render(th143_render_context);
-
-	th143_text_records_restore();
-	if (Config::InterpolateBulletsAndLasers)
-		th143_bullets_advance(t);
-	th143_player_advance(t);
-	if (Config::InterpolateBulletsAndLasers)
-		th143_lasers_advance(t);
-	InterpolationDiag::Report(
-		Config::InterpolatePlayerBody ? th143_body_tracked : 0u,
-		Config::InterpolatePlayerBody ? th143_options_live : 0u,
-		Config::InterpolatePlayerShots ? th143_shot_sprites_tracked : 0u,
-		Config::InterpolateBulletsAndLasers ? th143_bullets_moved : 0u,
-		Config::InterpolateBulletsAndLasers ? th143_lasers_projected : 0u);
-	th143_render_objects();
-	th143_lasers_undo();
-	th143_player_undo();
-	th143_bullets_undo();
-	if (manager != nullptr)
-		th143_draw_sprite_queue(manager);
-	device->SetTexture(0, nullptr);
-	if (Config::THPGuiUpdateFunc != nullptr)
-		Config::THPGuiUpdateFunc();
-	else
-		th143_draw_thprac_overlay();
-	device->EndScene();
-
-	th143_queue_restore(queue);
-	th143_apply_scene_state(device);
-	const HRESULT result = d3d9_present_bypassing_hooks();
-	if (SUCCEEDED(result))
-		overlay_mark_presentation();
-	return SUCCEEDED(result);
-}
-
-static const unsigned int th143_diag_frames_max = 300;
-static const unsigned int th143_diag_presents_max = 8;
-struct Th143DiagFrame {
-	LARGE_INTEGER base;
-	unsigned int presents;
-	LARGE_INTEGER present_time[th143_diag_presents_max];
-};
-static Th143DiagFrame th143_diag_frames[th143_diag_frames_max];
-static unsigned int th143_diag_count;
 static LARGE_INTEGER th143_perf_freq;
 
 // Set by th143_install_bullet_pixel_snapping (defined further down): 4 when the four frndint were
@@ -1141,17 +693,14 @@ void th143_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	unsigned int count = th143_diag_count < th143_diag_frames_max
-		? th143_diag_count : th143_diag_frames_max;
-	unsigned int start = th143_diag_count < th143_diag_frames_max
-		? 0 : th143_diag_count % th143_diag_frames_max;
+	const unsigned int count = InterpolationDiag::HistorySize();
 
 	fprintf(file, "oilp frame interpolation diagnostics\n");
 	fprintf(file, "th143 interpolation build: stage3-lasers-v1\n");
 	fprintf(file, "logic frame rate: %.2f, configured presentation rate: %.2f\n",
 		Limiter::game_fps, Limiter::PresentRate());
 	fprintf(file, "frames recorded: %u\n", count);
-	fprintf(file, "text records saved before scene draw: %u\n", th143_text_records);
+	fprintf(file, "text records saved before scene draw: %u\n", th143_text.saved);
 	fprintf(file, "bullets: %u in play, %u projected forward (last game frame)\n",
 		th143_bullets_in_play, th143_bullets_moved);
 	fprintf(file, "player: body=%u, option sprites=%u moved, %u sprite(s) untracked\n",
@@ -1175,10 +724,9 @@ void th143_diag_dump() {
 	double first = 0.0;
 	double last = 0.0;
 	for (unsigned int i = 0; i < count; ++i) {
-		const Th143DiagFrame& frame =
-			th143_diag_frames[(start + i) % th143_diag_frames_max];
+		const auto& frame = InterpolationDiag::HistoryFrame(i);
 		fprintf(file, "frame %4u: %u present(s)", i, frame.presents);
-		for (unsigned int p = 0; p < frame.presents && p < th143_diag_presents_max; ++p)
+		for (unsigned int p = 0; p < frame.presents && p < InterpolationDiag::MaxTimes; ++p)
 			fprintf(file, " [%u] %.2fms", p,
 				(double)(frame.present_time[p].QuadPart - frame.base.QuadPart) * 1000.0 /
 				(double)th143_perf_freq.QuadPart);
@@ -1195,6 +743,26 @@ void th143_diag_dump() {
 
 	fclose(file);
 	printf("Wrote oilp_diag.txt\n");
+}
+
+void th143_project(float t) {
+	if (Config::InterpolateBulletsAndLasers)
+		th143_bullets_advance(t);
+	th143_player_advance(t);
+	if (Config::InterpolateBulletsAndLasers)
+		th143_lasers_advance(t);
+	InterpolationDiag::Report(
+		Config::InterpolatePlayerBody ? th143_body_tracked : 0u,
+		Config::InterpolatePlayerBody ? th143_options_live : 0u,
+		Config::InterpolatePlayerShots ? th143_shot_sprites_tracked : 0u,
+		Config::InterpolateBulletsAndLasers ? th143_bullets_moved : 0u,
+		Config::InterpolateBulletsAndLasers ? th143_lasers_projected : 0u);
+}
+
+void th143_restore_positions() {
+	th143_lasers_undo();
+	th143_player_undo();
+	th143_bullets_undo();
 }
 
 static HRESULT th143_present_hook() {
@@ -1217,49 +785,10 @@ static HRESULT th143_present_hook() {
 	overlay_mark_presentation();
 	Limiter::MarkFrameWorkEnd();
 
-	unsigned int presents = 1;
-	LARGE_INTEGER present_time[th143_diag_presents_max];
-	present_time[0] = base;
-
-	double rate = Limiter::PresentRate();
-	if (SUCCEEDED(result) && rate > 0.0 && Limiter::game_fps > 0.0 &&
-		Limiter::InterpolationAllowed()) {
-		static bool rate_printed = false;
-		if (!rate_printed) {
-			rate_printed = true;
-			printf("Frame interpolation: %.1f presentations per second (%.2f per game frame)\n",
-				rate, rate / Limiter::game_fps);
-		}
-
-		LARGE_INTEGER spacing;
-		unsigned int extras = Limiter::ExtraPresentations(rate, spacing);
-		LARGE_INTEGER frame_wait = Limiter::FrameWait();
-		if (extras > 0 && spacing.QuadPart > 0) {
-			LARGE_INTEGER frame_start = Limiter::FrameStart();
-			LARGE_INTEGER frame_work = Limiter::FrameWork();
-			const LONGLONG latest_start = frame_start.QuadPart > 0 && frame_work.QuadPart > 0
-				? frame_start.QuadPart + frame_wait.QuadPart - frame_work.QuadPart : 0;
-
-			for (unsigned int k = 1; k <= extras; ++k) {
-				LARGE_INTEGER target;
-				target.QuadPart = base.QuadPart + spacing.QuadPart * (LONGLONG)k;
-				if (!Limiter::WaitForExtra(target, latest_start))
-					break;
-				if (th143_extra_presentation((float)k / (float)(extras + 1))) {
-					if (presents < th143_diag_presents_max)
-						QueryPerformanceCounter(&present_time[presents]);
-					++presents;
-				}
-			}
-		}
-	}
-
-	Th143DiagFrame& frame = th143_diag_frames[th143_diag_count % th143_diag_frames_max];
-	frame.base = base;
-	frame.presents = presents;
-	for (unsigned int p = 0; p < th143_diag_presents_max; ++p)
-		frame.present_time[p] = p < presents ? present_time[p] : base;
-	++th143_diag_count;
+	using FrameInterpolation::Result;
+	FrameInterpolation::Run(SUCCEEDED(result), base, Limiter::FrameWork().QuadPart, [&](float t) {
+		return FullRedraw::Present9(t) ? Result::Presented : Result::Skip;
+	});
 
 	return result;
 }
@@ -1374,7 +903,7 @@ void th143_install_patches() {
 			BYTE* call = (BYTE*)address;
 			if (call[0] == 0xE8 &&
 				address + 5 + *(DWORD*)(call + 1) == (DWORD)th143_render_objects) {
-				patch_call(address, (void*)th143_render_hook);
+				patch_call(address, (void*)Th143FullRedraw::Render);
 				++render_patched;
 			} else {
 				printf("th143 render call at 0x%x doesn't look like the known one, skipping!\n",
