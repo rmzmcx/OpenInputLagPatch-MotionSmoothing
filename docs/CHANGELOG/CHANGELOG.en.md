@@ -7,6 +7,18 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-14
+
+### Added
+
+- **Optional layer caching for th15 (Method B)** (`45eb2d1`)
+  Set `InterpolationMethod` to `1` under `[Rendering]` and restart the game. Method B caches layers such as backgrounds and UI, then composites them and redraws moving objects in the original draw order to reduce repeated work. The default value of `0` selects full redraw (Method A). Other games continue to use Method A.
+
+### Changed
+
+- **Shared interpolation scheduling and full redraw across 19 games** (`45eb2d1`)
+  The games now share scheduling, time checks and diagnostics. Method A uses separate D3D8 and D3D9 redraw routines with per-game address tables and special handling for photography, screen shake and stage transitions. Time checks still use the next logic frame deadline. The scheduler does not yet reduce interpolation based on measured logic frame rates.
+
 ## 2026-12-13
 
 ### Fixed

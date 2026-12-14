@@ -5,6 +5,13 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2026-12-14
+
+### Changed
+
+- **Shared D3D11 interpolation scheduling and full redraw entry point for th06c and th06nc** (`698df69`)
+  The patch selects the draw routine at startup. Both games share calculations for the number of extra frames, their spacing and the latest start time. th06c checks the time budget before copying state and restores it after the batch. th06nc checks the logic state and restores modified regions after each extra frame is presented. Both games still use Method A only. Replay slow motion continues to skip logic updates.
+
 ## 2026-12-13
 
 ### Fixed
