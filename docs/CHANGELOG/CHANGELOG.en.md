@@ -7,6 +7,16 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2026-12-15
+
+### Fixed
+
+- **Fixed the th12 score and high score displays wrapping past 4,294,967,295** (`381d51a`)
+
+  The previous fix prevented negative scores, but the game still used 32-bit arithmetic to multiply the score by ten and add the final digit before formatting. Both HUD rows now use 64-bit arithmetic for this step.
+
+  In-game testing confirmed that the score rolled smoothly from the minimum to the original cap. This display fix leaves scoring, the score cap and replay data unchanged.
+
 ## 2026-12-14
 
 ### Added
