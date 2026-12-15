@@ -22,51 +22,69 @@ using namespace Touhou12;
 // accidentally copied here when th13 support was added.
 CReplayManager** CReplayManager::InstancePtr = (CReplayManager**)0x004B4518;
 
-// The game's score formatter at 0x401610 uses signed comparisons and "%d". UFO can construct a
-// displayed score above INT_MAX, at which point that formatter shows a negative value and the
-// readout appears to count backwards. VsyncPatch fixed the same bug by replacing the formatting
-// path with an unsigned decimal writer; this is the same conversion.
-static char* __fastcall th12_format_score(unsigned int score, char* output) {
-	char* cursor = output;
+// The HUD has already truncated units * 10 + continues to ECX before calling 0x401610.
+// Rebuild it from the original operands, including the game's animated score.
+static char* __fastcall th12_format_score(unsigned int units, unsigned int continues, char* end) {
+	unsigned long long score = 10ULL * units + continues;
+	*--end = '\0';
 	unsigned int digits = 0;
-	for (;;) {
-		*cursor++ = (char)('0' + score % 10);
+	do {
+		if (digits && digits % 3 == 0)
+			*--end = ',';
+		*--end = (char)('0' + score % 10);
 		score /= 10;
 		++digits;
-		if (score == 0)
-			break;
-		if (digits % 3 == 0)
-			*cursor++ = ',';
+	} while (score);
+	return end;
+}
+
+// EBX holds the original HUD position. The text queue copies the string from EAX.
+static __declspec(naked) void th12_draw_score() {
+	__asm {
+		mov eax, esp
+		sub esp, 16
+		push eax
+		call th12_format_score
+		mov ecx, dword ptr ds:[004B43B8h]
+		mov edx, 004014F0h
+		call edx
+		add esp, 16
+		ret
 	}
-	*cursor = '\0';
-	return _strrev(output);
+}
+
+static __declspec(naked) void th12_high_score_hook() {
+	__asm {
+		mov ecx, eax  // EDX already holds the selected high score's last digit
+		jmp th12_draw_score
+	}
+}
+
+static __declspec(naked) void th12_current_score_hook() {
+	__asm {
+		mov ecx, esi
+		mov edx, eax
+		jmp th12_draw_score
+	}
 }
 
 static void th12_fix_score_display() {
-	BYTE* site = (BYTE*)0x00401631;
-	static const BYTE expected[] = {
-		0x7D, 0x18, 0x51, 0x8D, 0x44, 0x24, 0x08, 0x68, 0x84,
-		0xF4, 0x49, 0x00, 0x50, 0xE8, 0x78, 0xB5, 0x06, 0x00,
+	// Check both operand layouts and calls before redirecting either score row.
+	static const BYTE high[] = {
+		0x8D, 0x0C, 0x80, 0x8D, 0x0C, 0x4A, 0x8D, 0x5C, 0x24, 0x1C,
+		0xE8, 0xED, 0x20, 0xFE, 0xFF
 	};
-	if (memcmp(site, expected, sizeof(expected)) != 0) {
-		printf("th12 score formatter at 0x401631 doesn't look like the known one, skipping!\n");
+	static const BYTE current[] = {
+		0x8D, 0x14, 0xB6, 0x89, 0x4C, 0x24, 0x24, 0x8D, 0x0C, 0x50,
+		0xE8, 0x9B, 0x20, 0xFE, 0xFF
+	};
+	if (memcmp((void*)0x0041F514, high, sizeof(high)) ||
+		memcmp((void*)0x0041F566, current, sizeof(current))) {
+		printf("th12 HUD score calls don't match, skipping score display fix!\n");
 		return;
 	}
-
-	// At this point the caller still has the score in ECX and its 256-byte text buffer starts at
-	// [ESP+4]. The original signed/formatting branch is replaced with a direct call to the unsigned
-	// formatter, then jumps to the common text enqueue at 0x4016F3.
-	BYTE patch[sizeof(expected)];
-	patch[0] = 0x8D;
-	patch[1] = 0x54;
-	patch[2] = 0x24;
-	patch[3] = 0x04;
-	patch[4] = 0xE8;
-	*(DWORD*)(patch + 5) = (DWORD)th12_format_score - (0x00401631 + 9);
-	patch[9] = 0xE9;
-	*(DWORD*)(patch + 10) = 0x004016F3 - (0x00401631 + 14);
-	memset(patch + 14, 0x90, 4);
-	patch_bytes(site, patch, sizeof(patch));
+	patch_call(0x0041F51E, th12_high_score_hook);
+	patch_call(0x0041F570, th12_current_score_hook);
 	printf("th12 score display fix installed\n");
 }
 
