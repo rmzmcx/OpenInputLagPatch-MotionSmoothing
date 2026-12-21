@@ -5,6 +5,16 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2026-12-21
+
+### Changed
+
+- **Shared interpolation scheduling, motion calculations and state snapshots between th06c and th06nc** (`928567e`)
+
+  To keep the two games in sync as the code evolves, scheduling now runs independently of the D3D11 redraw routine. Both games share sprite motion sampling, player shot slot reuse detection, enemy bullet extrapolation and snapshot copying. Each game retains its own movement thresholds, state restoration timing and replay slow motion behavior.
+
+  Diagnostics now report planned extra frames, completed draws and frames skipped due to deadlines separately. A completed draw means the draw callback reported success. It does not confirm that the frame reached the display.
+
 ## 2026-12-14
 
 ### Changed
