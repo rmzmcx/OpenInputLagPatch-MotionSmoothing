@@ -11,7 +11,10 @@
 #include "frame_interpolation_method_A/full_redraw.h"
 #include "touhou6nc_render.h"
 #include "patch_util.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/projectile_motion.h"
+#include "frame_interpolation/sprite_motion.h"
 #include "tool_state_x64.h"
 #include "touhou6nc.h"
 #include "x64_config.h"
@@ -145,13 +148,9 @@ constexpr uintptr_t kBulletVelocityOffset = 0x08;
 constexpr uintptr_t kBulletPositionOffset = 0x30;
 constexpr uintptr_t kBulletStateOffset = 0x44;
 constexpr uint16_t kBulletStateInactive = 0;
-constexpr uint16_t kBulletStateSpawningFast = 2;
-constexpr uint16_t kBulletStateSpawningNormal = 3;
-constexpr uint16_t kBulletStateSpawningSlow = 4;
-constexpr uint16_t kBulletStateDespawning = 5;
 constexpr unsigned int kDiagFrameCapacity = 300;
-uintptr_t kLogicStateRegions[10][2];
-size_t kLogicStateSize;
+
+FullRedraw::SnapshotRegion kLogicStateRegions[10];
 
 bool kInlineRenderChain;
 uintptr_t kInlineRenderSkipRva;
@@ -179,10 +178,8 @@ constexpr ThpracInterpolationVersion kThpracInterpolationVersions[] = {
 
 void configure_th06nc_version(X64Game game) {
 	game_version = game;
-	for (auto& region : kLogicStateRegions) {
-		region[0] = 0;
-		region[1] = 0;
-	}
+	for (auto& region : kLogicStateRegions)
+		region = {};
 	kGameUpdatesBlockedRva = 0;
 	kTimeStopRva = 0;
 	if (game == X64Game::Th06ncV108) {
@@ -259,25 +256,17 @@ void configure_th06nc_version(X64Game game) {
 		// clears the player context (0x594840, 0xA2B0). The scene block
 		// ends where the enemy manager starts; the HUD text object's
 		// queue starts at +0x7BC8 and has 256 entries of 0x60 bytes.
-		kLogicStateRegions[0][0] = 0x48F620;
-		kLogicStateRegions[0][1] = 0xF5010;
-		kLogicStateRegions[1][0] = 0x584638;
-		kLogicStateRegions[1][1] = 0x10108;
-		kLogicStateRegions[2][0] = 0x594840;
-		kLogicStateRegions[2][1] = 0xA2B0;
-		kLogicStateRegions[3][0] = 0x48DFC0;
-		kLogicStateRegions[3][1] = 0x1660;
-		kLogicStateRegions[4][0] = 0x47F5A0;
-		kLogicStateRegions[4][1] = 0xDBC8;
+		kLogicStateRegions[0] = { 0x48F620, 0xF5010 };
+		kLogicStateRegions[1] = { 0x584638, 0x10108 };
+		kLogicStateRegions[2] = { 0x594840, 0xA2B0 };
+		kLogicStateRegions[3] = { 0x48DFC0, 0x1660 };
+		kLogicStateRegions[4] = { 0x47F5A0, 0xDBC8 };
 		// The old simulation owns a parallel player/manager group. Keep
 		// both groups in the snapshot so the active group can be selected
 		// per replay without losing the other group's state.
-		kLogicStateRegions[5][0] = 0x59F190;
-		kLogicStateRegions[5][1] = 0xF5010;
-		kLogicStateRegions[6][0] = 0x6941A8;
-		kLogicStateRegions[6][1] = 0x10108;
-		kLogicStateRegions[7][0] = 0x6A4330;
-		kLogicStateRegions[7][1] = 0xA2B0;
+		kLogicStateRegions[5] = { 0x59F190, 0xF5010 };
+		kLogicStateRegions[6] = { 0x6941A8, 0x10108 };
+		kLogicStateRegions[7] = { 0x6A4330, 0xA2B0 };
 		kInlineRenderChain = false;
 		kInlineRenderSkipRva = 0;
 		kInlineRenderResumeRva = 0;
@@ -356,18 +345,12 @@ void configure_th06nc_version(X64Game game) {
 		kPlayerBoundsRva = 0x549D30;
 		kLaserSlotsRva = 0x52BF08;
 		kBulletSlotsRva = 0x436EF8;
-		kLogicStateRegions[0][0] = 0x436EF8;
-		kLogicStateRegions[0][1] = 0xF5000;
-		kLogicStateRegions[1][0] = 0x52BF08;
-		kLogicStateRegions[1][1] = 0xA600;
-		kLogicStateRegions[2][0] = 0x549FF0;
-		kLogicStateRegions[2][1] = 0xA2B8;
-		kLogicStateRegions[3][0] = 0xAEE0B0;
-		kLogicStateRegions[3][1] = 0x10B000;
-		kLogicStateRegions[4][0] = 0xC53460;
-		kLogicStateRegions[4][1] = 0x1A728;
-		kLogicStateRegions[5][0] = 0xC71740;
-		kLogicStateRegions[5][1] = 0x3D18;
+		kLogicStateRegions[0] = { 0x436EF8, 0xF5000 };
+		kLogicStateRegions[1] = { 0x52BF08, 0xA600 };
+		kLogicStateRegions[2] = { 0x549FF0, 0xA2B8 };
+		kLogicStateRegions[3] = { 0xAEE0B0, 0x10B000 };
+		kLogicStateRegions[4] = { 0xC53460, 0x1A728 };
+		kLogicStateRegions[5] = { 0xC71740, 0x3D18 };
 		kInlineRenderChain = true;
 		kInlineRenderSkipRva = 0x3DA02;
 		kInlineRenderResumeRva = 0x3DB06;
@@ -448,18 +431,12 @@ void configure_th06nc_version(X64Game game) {
 		kPlayerBoundsRva = 0x4FF0E0;
 		kLaserSlotsRva = 0x4E12B8;
 		kBulletSlotsRva = 0x3EC2A8;
-		kLogicStateRegions[0][0] = 0x3EC2A8;
-		kLogicStateRegions[0][1] = 0xF5000;
-		kLogicStateRegions[1][0] = 0x4E12B8;
-		kLogicStateRegions[1][1] = 0xA600;
-		kLogicStateRegions[2][0] = 0x4FF3A0;
-		kLogicStateRegions[2][1] = 0xA2B8;
-		kLogicStateRegions[3][0] = 0xAA1E90;
-		kLogicStateRegions[3][1] = 0x10B000;
-		kLogicStateRegions[4][0] = 0xC07240;
-		kLogicStateRegions[4][1] = 0x1A728;
-		kLogicStateRegions[5][0] = 0xC25520;
-		kLogicStateRegions[5][1] = 0x3D18;
+		kLogicStateRegions[0] = { 0x3EC2A8, 0xF5000 };
+		kLogicStateRegions[1] = { 0x4E12B8, 0xA600 };
+		kLogicStateRegions[2] = { 0x4FF3A0, 0xA2B8 };
+		kLogicStateRegions[3] = { 0xAA1E90, 0x10B000 };
+		kLogicStateRegions[4] = { 0xC07240, 0x1A728 };
+		kLogicStateRegions[5] = { 0xC25520, 0x3D18 };
 		kInlineRenderChain = false;
 		kInlineRenderSkipRva = 0;
 		kInlineRenderResumeRva = 0;
@@ -477,9 +454,6 @@ void configure_th06nc_version(X64Game game) {
 		kInputUpdateIsDetour = false;
 	}
 	kReplayFastLoopImmediateRva = kReplayFastLoopCompareRva + 2;
-	kLogicStateSize = 0;
-	for (const auto& region : kLogicStateRegions)
-		kLogicStateSize += region[1];
 }
 
 uintptr_t game_base;
@@ -521,7 +495,6 @@ uint32_t current_frame_lasers_projected;
 uint32_t current_frame_player_shots_projected;
 uint32_t current_frame_state_restores;
 bool current_frame_player_projected;
-uint64_t interpolation_extra_count;
 uint64_t total_logic_updates;
 uint64_t extra_logic_updates;
 bool extra_presentation_active;
@@ -574,21 +547,9 @@ struct ProjectedBullet {
 ProjectedBullet projected_bullets[kBulletSlotCount];
 unsigned int projected_bullet_count;
 
-struct MeasuredStep {
-	float last_x;
-	float last_y;
-	float step_x;
-	float step_y;
-	bool known;
-};
-
-struct PlayerShotMotion {
-	MeasuredStep step;
-	float last_logical_x;
-	float last_logical_y;
-	uint16_t last_type;
-	bool active_last;
-};
+using FrameInterpolation::MeasuredStep;
+using FrameInterpolation::PlayerShotMotion;
+using FrameInterpolation::StepLimit;
 
 struct PlayerDiagnostic {
 	uint32_t input;
@@ -703,7 +664,7 @@ bool game_window_is_foreground() {
 void update_foreground_state() {
 	const bool foreground = game_window_is_foreground();
 	if (game_foreground_known && foreground != game_foreground) {
-		FullRedraw::ResetPhase();
+		FrameInterpolation::ResetPhase();
 	}
 	game_foreground = foreground;
 	game_foreground_known = true;
@@ -1066,20 +1027,6 @@ double ticks_to_ms(uint64_t ticks) {
 
 // The update at RVA 0x10870 scales the velocity by 1/2, 1/2.5 or
 // 1/3 while a bullet is spawning, and by 1/2 while it is despawning.
-float bullet_step_scale(uint16_t state) {
-	switch (state) {
-	case kBulletStateSpawningFast:
-	case kBulletStateDespawning:
-		return 0.5f;
-	case kBulletStateSpawningNormal:
-		return 0.4f;
-	case kBulletStateSpawningSlow:
-		return 1.0f / 3.0f;
-	default:
-		return 1.0f;
-	}
-}
-
 void advance_bullets(float t) {
 	projected_bullet_count = 0;
 	for (unsigned int i = 0; i < kBulletSlotCount; ++i) {
@@ -1095,13 +1042,10 @@ void advance_bullets(float t) {
 		projected.slot = bullet;
 		float* position = (float*)(bullet + kBulletPositionOffset);
 		const float* velocity = (const float*)(bullet + kBulletVelocityOffset);
-		const float scale = bullet_step_scale(state);
+		const float scale = FrameInterpolation::BulletScale(state, 1.0f);
 		memcpy(projected.original_position, position,
 			sizeof(projected.original_position));
-		for (unsigned int axis = 0; axis < 3; ++axis) {
-			position[axis] = position[axis] +
-				velocity[axis] * scale * t;
-		}
+		FrameInterpolation::AdvanceBullet(position, velocity, scale, t);
 	}
 	current_frame_bullets_projected = projected_bullet_count;
 }
@@ -1125,16 +1069,6 @@ void read_laser_fields(const uint8_t* slot, float* values) {
 	values[5] = *(const float*)(slot + kLaserWidthOffset);
 }
 
-float wrap_angle_step(float step) {
-	constexpr float two_pi = 6.2831853072f;
-	constexpr float pi = 3.1415926536f;
-	while (step > pi)
-		step -= two_pi;
-	while (step < -pi)
-		step += two_pi;
-	return step;
-}
-
 void reset_laser_measurements() {
 	memset(laser_motion, 0, sizeof(laser_motion));
 	laser_angle_jumps = 0;
@@ -1154,7 +1088,7 @@ void measure_lasers() {
 		const float dx = values[0] - motion.last[0];
 		const float dy = values[1] - motion.last[1];
 		const float angle_step =
-			wrap_angle_step(values[2] - motion.last[2]);
+			FrameInterpolation::WrapAngleStep(values[2] - motion.last[2], true);
 		const bool position_reused =
 			dx * dx + dy * dy >= kLaserMaxStep * kLaserMaxStep;
 		const bool angle_jump =
@@ -1226,27 +1160,6 @@ void restore_lasers() {
 	projected_laser_count = 0;
 }
 
-void measure_step(MeasuredStep* motion, const float* position,
-	float max_step) {
-	if (motion->known) {
-		motion->step_x = position[0] - motion->last_x;
-		motion->step_y = position[1] - motion->last_y;
-		if (max_step > 0.0f &&
-			motion->step_x * motion->step_x +
-				motion->step_y * motion->step_y >=
-			max_step * max_step) {
-			motion->step_x = 0.0f;
-			motion->step_y = 0.0f;
-		}
-	} else {
-		motion->step_x = 0.0f;
-		motion->step_y = 0.0f;
-		motion->known = true;
-	}
-	motion->last_x = position[0];
-	motion->last_y = position[1];
-}
-
 void reset_player_measurements() {
 	memset(&measured_player_step, 0, sizeof(measured_player_step));
 	memset(measured_option_steps, 0, sizeof(measured_option_steps));
@@ -1280,16 +1193,17 @@ void measure_player_and_shots() {
 	player_diagnostic.max_y = bounds[1] + bounds[3];
 	player_diagnostic.state =
 		*(const uint32_t*)(player + kPlayerStateOffset);
-	measure_step(&measured_player_step, (float*)(player + kPlayerX),
-		kPlayerMaxStep);
+	const float* player_position = (const float*)(player + kPlayerX);
+	measured_player_step.Measure(player_position[0], player_position[1],
+		kPlayerMaxStep, StepLimit::Distance);
 	player_diagnostic.measured_x = measured_player_step.step_x;
 	player_diagnostic.measured_y = measured_player_step.step_y;
 	for (unsigned int option = 0; option < 2; ++option) {
 		float* option_position = (float*)(
 			player + kPlayerOptionsOffset +
 			option * kPlayerOptionSize);
-		measure_step(&measured_option_steps[option], option_position,
-			kPlayerMaxStep);
+		measured_option_steps[option].Measure(option_position[0], option_position[1],
+			kPlayerMaxStep, StepLimit::Distance);
 		player_diagnostic.option_x[option] = option_position[0];
 		player_diagnostic.option_y[option] = option_position[1];
 		player_diagnostic.option_step_x[option] =
@@ -1305,9 +1219,7 @@ void measure_player_and_shots() {
 		const uint16_t state = *(const uint16_t*)(
 			shot + kPlayerShotStateOffset);
 		if (state == 0) {
-			motion.active_last = false;
 			motion.step.known = false;
-			motion.last_type = 0;
 			continue;
 		}
 
@@ -1317,28 +1229,7 @@ void measure_player_and_shots() {
 			shot + kPlayerShotLogicalPositionOffset);
 		const uint16_t type = *(const uint16_t*)(
 			shot + kPlayerShotTypeOffset);
-		const float logical_dx =
-			logical[0] - motion.last_logical_x;
-		const float logical_dy =
-			logical[1] - motion.last_logical_y;
-		const bool reused =
-			motion.active_last && (
-				type != motion.last_type ||
-				logical_dx * logical_dx + logical_dy * logical_dy >=
-					kPlayerShotMaxStep * kPlayerShotMaxStep);
-		if (!motion.active_last || reused) {
-			motion.step.last_x = position[0];
-			motion.step.last_y = position[1];
-			motion.step.step_x = 0.0f;
-			motion.step.step_y = 0.0f;
-			motion.step.known = true;
-			motion.active_last = true;
-		} else {
-			measure_step(&motion.step, position, kPlayerShotMaxStep);
-		}
-		motion.last_logical_x = logical[0];
-		motion.last_logical_y = logical[1];
-		motion.last_type = type;
+		motion.Measure(position, logical, kPlayerShotMaxStep, StepLimit::Distance, type);
 	}
 }
 
@@ -2265,10 +2156,11 @@ void write_diagnostic() {
 		"state snapshot %d, owed %.3f, window foreground %d\n",
 		interpolation_eligible() ? 1 : 0,
 		Limiter::PresentRate(),
-		(unsigned long long)interpolation_extra_count,
+		InterpolationDiag::Completed(),
 		HasSnapshot() ? 1 : 0,
-		FullRedraw::Phase(),
+		FrameInterpolation::Phase(),
 		game_foreground ? 1 : 0);
+	InterpolationDiag::WriteTotals(file);
 	fprintf(file, "player: position %.3f,%.3f\n",
 		*(const float*)(player + kPlayerX),
 		*(const float*)(player + kPlayerY));

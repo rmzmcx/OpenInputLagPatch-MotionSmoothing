@@ -12,7 +12,6 @@ constexpr size_t kTransitionProgress = 1980;
 constexpr size_t kDrawStateSize = 64;
 extern uintptr_t game_base;
 extern bool extra_render_active;
-extern uint32_t extra_presentations_total;
 void* draw_task_context(uintptr_t callback_rva);
 bool interpolation_eligible();
 bool save_normal_draw(uint8_t* normal_draw_state);

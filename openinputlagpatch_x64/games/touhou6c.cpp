@@ -12,7 +12,11 @@
 #include "frame_interpolation_method_A/full_redraw.h"
 #include "touhou6c_render.h"
 #include "patch_util.h"
+#include "frame_interpolation/interpolation_manager.h"
 #include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/projectile_motion.h"
+#include "frame_interpolation/sprite_motion.h"
+#include "frame_interpolation_method_A/extra_state.h"
 #include "x64_config.h"
 #include "x64_games.h"
 #include "touhou6c.h"
@@ -193,26 +197,12 @@ CreateSwapChainFunction legacy_create_swapchain_original;
 bool extra_render_active;
 uint32_t logic_updates_this_frame;
 uint32_t current_frame_updates;
-uint32_t extra_presentations_total;
 uint32_t swapchain_creation_path;
 HRESULT swapchain_creation_result;
 
-
-struct MeasuredStep {
-	bool known;
-	float x;
-	float y;
-};
-
-struct PlayerShotMotion {
-	uint16_t state;
-	uint16_t type;
-	MeasuredStep draw;
-	float last_draw_x;
-	float last_draw_y;
-	float last_logical_x;
-	float last_logical_y;
-};
+using FrameInterpolation::MeasuredStep;
+using FrameInterpolation::PlayerShotMotion;
+using FrameInterpolation::StepLimit;
 
 struct LaserMotion {
 	bool known;
@@ -225,9 +215,6 @@ unsigned int projected_player_shot_count;
 
 MeasuredStep player_step;
 MeasuredStep option_step[2];
-float player_last_x;
-float player_last_y;
-float option_last[2][2];
 PlayerShotMotion player_shot_motion[kPlayerShotCount];
 
 LaserMotion laser_motion[kLaserCount];
@@ -236,10 +223,7 @@ unsigned int laser_angle_jumps;
 
 // Slow playback needs only the regions mutated during drawing. Extra
 // presentations also project bullets, lasers and the player.
-struct SnapshotRegion {
-	uintptr_t rva;
-	size_t size;
-};
+using FullRedraw::SnapshotRegion;
 constexpr SnapshotRegion draw_regions[] = {
 	{ kBulletEffectStateRva, kBulletEffectStateRegionSize },
 	{ kEffectStateRva, kEffectStateRegionSize },
@@ -253,8 +237,8 @@ constexpr SnapshotRegion motion_regions[] = {
 };
 
 struct Snapshot {
-	uint8_t* draw;
-	uint8_t* motion;
+	FullRedraw::RegionSnapshot draw;
+	FullRedraw::RegionSnapshot motion;
 };
 Snapshot logic_snapshot;
 Snapshot post_draw_snapshot;
@@ -321,17 +305,6 @@ bool hook_matches(uintptr_t rva, const uint8_t* expected, size_t size) {
 		memcmp((const void*)(game_base + rva), expected, size) == 0;
 }
 
-float bullet_step_scale(uint16_t state) {
-	switch (state) {
-	case 1: return 1.0f;
-	case 2: return 0.5f;
-	case 3: return 0.4f;
-	case 4: return 1.0f / 3.0f;
-	case 5: return 0.5f;
-	default: return 0.0f;
-	}
-}
-
 void advance_bullets(float t) {
 	projected_bullet_count = 0;
 	uint8_t* manager = (uint8_t*)(game_base + kBulletManagerRva);
@@ -339,15 +312,13 @@ void advance_bullets(float t) {
 		uint8_t* slot = manager + kBulletSlotsOffset +
 			(size_t)i * kBulletSize;
 		const uint16_t state = *(const uint16_t*)(slot + kBulletState);
-		const float scale = bullet_step_scale(state);
+		const float scale = FrameInterpolation::BulletScale(state, 0.0f);
 		if (scale == 0.0f)
 			continue;
 		++projected_bullet_count;
 		float* position = (float*)(slot + kBulletPosition);
 		const float* velocity = (const float*)(slot + kBulletVelocity);
-		position[0] += velocity[0] * scale * t;
-		position[1] += velocity[1] * scale * t;
-		position[2] += velocity[2] * scale * t;
+		FrameInterpolation::AdvanceBullet(position, velocity, scale, t);
 	}
 }
 
@@ -369,14 +340,6 @@ void write_laser_fields(uint8_t* slot, const float values[6]) {
 	*(float*)(slot + kLaserWidth) = values[5];
 }
 
-float wrap_angle_step(float step) {
-	if (step > 3.1415927f)
-		step -= 6.2831855f;
-	if (step < -3.1415927f)
-		step += 6.2831855f;
-	return step;
-}
-
 void measure_lasers() {
 	laser_angle_jumps = 0;
 	uint8_t* slots = (uint8_t*)(game_base + kLaserSlotsRva);
@@ -393,7 +356,7 @@ void measure_lasers() {
 			float step[6];
 			for (unsigned int field = 0; field < 6; ++field)
 				step[field] = values[field] - motion.last[field];
-			step[2] = wrap_angle_step(step[2]);
+			step[2] = FrameInterpolation::WrapAngleStep(step[2]);
 			if (fabsf(step[0]) > kLaserMaxStep ||
 				fabsf(step[1]) > kLaserMaxStep ||
 				fabsf(step[2]) > kLaserMaxAngleStep)
@@ -426,41 +389,18 @@ void advance_lasers(float t) {
 	}
 }
 
-void measure_step(MeasuredStep* motion, float current_x, float current_y,
-	float* last_x, float* last_y, float max_step) {
-	if (!motion->known) {
-		motion->known = true;
-		motion->x = 0.0f;
-		motion->y = 0.0f;
-	} else {
-		float step_x = current_x - *last_x;
-		float step_y = current_y - *last_y;
-		if (fabsf(step_x) > max_step || fabsf(step_y) > max_step) {
-			step_x = 0.0f;
-			step_y = 0.0f;
-		}
-		motion->x = step_x;
-		motion->y = step_y;
-	}
-	*last_x = current_x;
-	*last_y = current_y;
-}
-
 void measure_player_and_shots() {
 	uint8_t* player = (uint8_t*)(game_base + kPlayerRva);
 	const float player_x = *(const float*)(player + kPlayerX);
 	const float player_y = *(const float*)(player + kPlayerY);
-	measure_step(&player_step, player_x, player_y,
-		&player_last_x, &player_last_y, kPlayerMaxStep);
+	player_step.Measure(player_x, player_y, kPlayerMaxStep, StepLimit::Axis);
 
 	for (unsigned int option = 0; option < 2; ++option) {
 		const uintptr_t offset = option == 0
 			? kPlayerOption0 : kPlayerOption1;
 		const float x = *(const float*)(player + offset);
 		const float y = *(const float*)(player + offset + 4);
-		measure_step(&option_step[option], x, y,
-			&option_last[option][0], &option_last[option][1],
-			kPlayerMaxStep);
+		option_step[option].Measure(x, y, kPlayerMaxStep, StepLimit::Axis);
 	}
 
 	uint8_t* shots = player + kPlayerShots;
@@ -475,26 +415,9 @@ void measure_player_and_shots() {
 		}
 		const float* logical =
 			(const float*)(shot + kPlayerShotLogicalPosition);
-		if (motion.state != state || motion.type != type ||
-			fabsf(logical[0] - motion.last_logical_x) >
-				kPlayerShotMaxStep ||
-			fabsf(logical[1] - motion.last_logical_y) >
-				kPlayerShotMaxStep) {
-			motion.draw.known = false;
-			motion.draw.x = 0.0f;
-			motion.draw.y = 0.0f;
-		}
-		motion.state = state;
-		motion.type = type;
 		const float* draw =
 			(const float*)(shot + kPlayerShotDrawPosition);
-		measure_step(&motion.draw, draw[0], draw[1],
-			&motion.last_draw_x, &motion.last_draw_y,
-			kPlayerShotMaxStep);
-		// The draw position is the measured field; logical position is
-		// only used for slot-reuse detection.
-		motion.last_logical_x = logical[0];
-		motion.last_logical_y = logical[1];
+		motion.Measure(draw, logical, kPlayerShotMaxStep, StepLimit::Axis, type, state);
 	}
 }
 
@@ -541,17 +464,17 @@ bool advance_player_and_options(float t) {
 		(const float*)(player + kPlayerX), (const float*)(player + kPlayerSpeed),
 		(const float*)(player + kPlayerMoveMultiplierX),
 		(const float*)(game_base + kPlayerLeftLevelRva));
-	const float extra_x = (predicted.x - player_step.x) * t;
-	const float extra_y = (predicted.y - player_step.y) * t;
+	const float extra_x = (predicted.x - player_step.step_x) * t;
+	const float extra_y = (predicted.y - player_step.step_y) * t;
 	*(float*)(player + kPlayerX) += predicted.x * t;
 	*(float*)(player + kPlayerY) += predicted.y * t;
 	for (unsigned int option = 0; option < 2; ++option) {
 		const uintptr_t offset = option == 0
 			? kPlayerOption0 : kPlayerOption1;
 		*(float*)(player + offset) +=
-			option_step[option].x * t + extra_x;
+			option_step[option].step_x * t + extra_x;
 		*(float*)(player + offset + 4) +=
-			option_step[option].y * t + extra_y;
+			option_step[option].step_y * t + extra_y;
 	}
 	return true;
 }
@@ -565,47 +488,21 @@ void advance_player_shots(float t) {
 			continue;
 		const PlayerShotMotion& motion = player_shot_motion[i];
 		float* draw = (float*)(shot + kPlayerShotDrawPosition);
-		draw[0] += motion.draw.x * t;
-		draw[1] += motion.draw.y * t;
+		draw[0] += motion.step.step_x * t;
+		draw[1] += motion.step.step_y * t;
 		++projected_player_shot_count;
 	}
 }
 
-template<size_t N>
-bool save_regions(uint8_t*& buffer, const SnapshotRegion (&regions)[N]) {
-	if (!buffer) {
-		size_t size = 0;
-		for (const auto& region : regions)
-			size += region.size;
-		buffer = (uint8_t*)VirtualAlloc(nullptr, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-		if (!buffer)
-			return false;
-	}
-	uint8_t* dst = buffer;
-	for (const auto& region : regions) {
-		memcpy(dst, (const void*)(game_base + region.rva), region.size);
-		dst += region.size;
-	}
-	return true;
-}
-
-template<size_t N>
-void restore_regions(const uint8_t* src, const SnapshotRegion (&regions)[N]) {
-	for (const auto& region : regions) {
-		memcpy((void*)(game_base + region.rva), src, region.size);
-		src += region.size;
-	}
-}
-
 bool save_snapshot(Snapshot& snapshot, bool full) {
-	return save_regions(snapshot.draw, draw_regions) &&
-		(!full || save_regions(snapshot.motion, motion_regions));
+	return snapshot.draw.Save(game_base, draw_regions) &&
+		(!full || snapshot.motion.Save(game_base, motion_regions));
 }
 
 void restore_snapshot(const Snapshot& snapshot, bool full) {
-	restore_regions(snapshot.draw, draw_regions);
+	snapshot.draw.Restore(game_base, draw_regions);
 	if (full)
-		restore_regions(snapshot.motion, motion_regions);
+		snapshot.motion.Restore(game_base, motion_regions);
 }
 
 // The stage owns the VM array. Its pointer and count are identity checks only.
@@ -983,11 +880,12 @@ void write_diagnostic() {
 	d3d11_write_diagnostics(file);
 	fprintf(file,
 		"frame %u: updates %u, logic fps %.2f, display %uHz, "
-		"rate %.3f, extras total %u, owed %.3f, eligible %d\n",
+		"rate %.3f, extras total %llu, owed %.3f, eligible %d\n",
 		frame_number, current_frame_updates, Limiter::game_fps,
 		Limiter::DisplayRefresh(), Limiter::PresentRate(),
-		extra_presentations_total,
-		FullRedraw::Phase(), interpolation_eligible() ? 1 : 0);
+		InterpolationDiag::Completed(),
+		FrameInterpolation::Phase(), interpolation_eligible() ? 1 : 0);
+	InterpolationDiag::WriteTotals(file);
 	fprintf(file, "input 0x%08lX, previous 0x%08lX, mode %u, blocked %u\n",
 		(unsigned long)input, (unsigned long)previous,
 		*(const uint32_t*)(game_base + kGameModeRva),
@@ -1035,15 +933,15 @@ void write_diagnostic() {
 		*(const float*)(player + kPlayerX),
 		*(const float*)(player + kPlayerY),
 		(unsigned int)*(const uint8_t*)(player + kPlayerState),
-		player_step.x, player_step.y);
+		player_step.step_x, player_step.step_y);
 	fprintf(file, "options: %.3f,%.3f step %.4f,%.4f; "
 		"%.3f,%.3f step %.4f,%.4f\n",
 		*(const float*)(player + kPlayerOption0),
 		*(const float*)(player + kPlayerOption0 + 4),
-		option_step[0].x, option_step[0].y,
+		option_step[0].step_x, option_step[0].step_y,
 		*(const float*)(player + kPlayerOption1),
 		*(const float*)(player + kPlayerOption1 + 4),
-		option_step[1].x, option_step[1].y);
+		option_step[1].step_x, option_step[1].step_y);
 	unsigned int active_shots = 0;
 	for (unsigned int i = 0; i < kPlayerShotCount; ++i) {
 		const uint8_t* shot = player + kPlayerShots +

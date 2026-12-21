@@ -87,11 +87,11 @@ static bool render_draw_tasks() {
 
 namespace Th06nc {
 
-static uint8_t* logic_state_snapshot;
+static FullRedraw::RegionSnapshot logic_state_snapshot;
 static uint64_t logic_state_snapshot_hash;
 
 bool HasSnapshot() {
-	return logic_state_snapshot != nullptr;
+	return logic_state_snapshot.data != nullptr;
 }
 
 struct NativeFpsState {
@@ -123,43 +123,17 @@ static uint64_t hash_bytes(uint64_t hash, const void* data, size_t size) {
 static uint64_t hash_logic_state() {
 	uint64_t hash = 1469598103934665603ull;
 	for (const auto& region : kLogicStateRegions) {
-		hash = hash_bytes(hash, game_address(region[0]), region[1]);
+		hash = hash_bytes(hash, game_address(region.rva), region.size);
 	}
 	return hash;
 }
 
-static bool ensure_logic_state_snapshot() {
-	if (logic_state_snapshot != nullptr)
-		return true;
-	logic_state_snapshot = (uint8_t*)VirtualAlloc(nullptr, kLogicStateSize,
-		MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-	return logic_state_snapshot != nullptr;
-}
-
-static void save_logic_state_snapshot() {
-	size_t offset = 0;
-	for (const auto& region : kLogicStateRegions) {
-		memcpy(logic_state_snapshot + offset, game_address(region[0]),
-			region[1]);
-		offset += region[1];
-	}
-	logic_state_snapshot_hash = hash_bytes(1469598103934665603ull,
-		logic_state_snapshot, kLogicStateSize);
-}
-
 static void restore_logic_state_if_changed() {
-	if (logic_state_snapshot == nullptr)
-		return;
 	const uint64_t current_hash = hash_logic_state();
 	if (current_hash == logic_state_snapshot_hash)
 		return;
 
-	size_t offset = 0;
-	for (const auto& region : kLogicStateRegions) {
-		memcpy(game_address(region[0]), logic_state_snapshot + offset,
-			region[1]);
-		offset += region[1];
-	}
+	logic_state_snapshot.Restore(game_base, kLogicStateRegions);
 	++current_frame_state_restores;
 }
 
@@ -211,8 +185,6 @@ bool DrawC() {
 	if (complete)
 		compose_and_present();
 	extra_render_active = false;
-	if (complete)
-		++extra_presentations_total;
 	return complete;
 }
 
@@ -222,11 +194,12 @@ void EndC(DrawState& state) {
 
 bool BeginNC(DrawState&) {
 	using namespace Th06nc;
-	if (!ensure_logic_state_snapshot()) {
+	if (!logic_state_snapshot.Save(game_base, kLogicStateRegions)) {
 		printf("TH06NC: logic-state snapshot allocation failed\n");
 		return false;
 	}
-	save_logic_state_snapshot();
+	logic_state_snapshot_hash = hash_bytes(1469598103934665603ull,
+		logic_state_snapshot.data, logic_state_snapshot.size);
 	return true;
 }
 
@@ -247,7 +220,6 @@ bool DrawNC() {
 	extra_presentation_active = false;
 	restore_native_fps_state(&native_fps);
 	restore_logic_state_if_changed();
-	++interpolation_extra_count;
 	return true;
 }
 }

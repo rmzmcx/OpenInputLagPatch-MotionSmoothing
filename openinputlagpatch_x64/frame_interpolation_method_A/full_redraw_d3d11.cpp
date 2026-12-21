@@ -1,6 +1,6 @@
 #include "full_redraw.h"
 #include "game_specific.h"
-#include "frame_interpolation/presentation_schedule.h"
+#include "frame_interpolation/interpolation_manager.h"
 
 namespace FullRedraw {
 namespace {
@@ -23,7 +23,6 @@ const Layout th06nc = {
 	Th06nc::project, DrawNC, nullptr, false
 };
 const Layout* active;
-FrameInterpolation::Schedule schedule;
 }
 
 void Select(X64Game game) {
@@ -43,49 +42,23 @@ void Select(X64Game game) {
 	}
 }
 
-double Phase() {
-	return schedule.phase;
-}
-
-void ResetPhase() {
-	schedule.phase = 0.0;
-}
-
 unsigned int Present11(LARGE_INTEGER base) {
 	if (!active)
 		return 0;
 	const Layout& pass = *active;
-	FrameInterpolation::Batch batch = {};
-	batch.count = schedule.Plan(pass.eligible() ? Limiter::PresentRate() : 0,
-		Limiter::game_fps, batch.spacing);
+	auto batch = FrameInterpolation::Begin(pass.eligible(), base, pass.check_before_snapshot);
 	if (!batch.count)
 		return 0;
-
-	const LONGLONG start = Limiter::FrameStart().QuadPart;
-	const LONGLONG work = base.QuadPart - start;
-	batch.base = base;
-	batch.latest_start = FrameInterpolation::LatestStart(start, work);
-	if (pass.check_before_snapshot) {
-		// th06c can skip the full snapshot when even the first extra is too late.
-		if (!start || work < 0)
-			return 0;
-		if (!work)
-			batch.latest_start = start + Limiter::FrameWait().QuadPart;
-		if (base.QuadPart + batch.spacing.QuadPart > batch.latest_start)
-			return 0;
-	}
 
 	DrawState state = {};
 	if (!pass.begin(state))
 		return 0;
-	float t;
-	while (batch.Next(t)) {
+	FrameInterpolation::Run(batch, [&pass](float t) {
 		if (pass.prepare && !pass.prepare())
-			break;
+			return false;
 		pass.project(t);
-		if (!pass.draw())
-			break;
-	}
+		return pass.draw();
+	});
 	if (pass.end)
 		pass.end(state);
 	// Diagnostics distinguish scheduled extras from completed screen flips.
