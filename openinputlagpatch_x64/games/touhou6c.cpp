@@ -25,33 +25,7 @@
 #endif
 
 namespace Th06c {
-constexpr uintptr_t kUpdateChainRva = 0x256B0;
-constexpr uintptr_t kPresentThunkRva = 0x755C0;
-constexpr uintptr_t kPresentCallRva = 0x25B0B;
-constexpr uintptr_t kMainLoopCallRva = 0x2C627;
-constexpr uintptr_t kMainLoopRva = 0x258A0;
-constexpr uintptr_t kInlineLimiterRva = 0x25B10;
-constexpr uintptr_t kNativeFpsRva = 0x25C61;
-constexpr uintptr_t kReplayFastLimitRva = 0x25957;
-constexpr uintptr_t kInputUpdateCallRva = 0x583C4;
-constexpr uintptr_t kInputUpdateRva = 0xFA80;
-constexpr uintptr_t kComposeRva = 0x592D0;
-constexpr uintptr_t kCreateSwapChainForHwndRva = 0x252200;
-constexpr uintptr_t kLegacySwapChainRva = 0x252530;
-constexpr uintptr_t kLegacySwapChainCallRva = 0x234EBD;
-constexpr uintptr_t kScreenChangeModeRva = 0x72180;
-constexpr uintptr_t kDwUserRva = 0xBC2580;
 
-constexpr uintptr_t kAsciiTextCursorRva = 0x3E64A0;
-
-constexpr uintptr_t kResetDrawStateRva = 0x591D0;
-constexpr uintptr_t kSaveDrawStateRva = 0x55730;
-constexpr uintptr_t kRestoreDrawStateRva = 0x55830;
-constexpr uintptr_t kGetDrawScreenRva = 0x63A60;
-constexpr uintptr_t kSetDrawScreenRva = 0x76220;
-constexpr uintptr_t kSetViewMatrixRva = 0x77750;
-constexpr uintptr_t kSetProjectionMatrixRva = 0x775F0;
-constexpr uintptr_t kClearDepthRva = 0x5F380;
 constexpr uintptr_t kAnmCurrentTexture = 0x1CB50;
 constexpr uintptr_t kAnmBlendMode = 0x1CB54;
 constexpr uintptr_t kAnmColorOp = 0x1CB55;
@@ -60,13 +34,7 @@ constexpr uintptr_t kAnmFocusFlag = 0x1CB57;
 constexpr uintptr_t kAnmCurrentSprite = 0x1CB58;
 
 constexpr size_t kFadeManagerSize = 0x1178;
-constexpr uintptr_t kDrawOriginRva = 0xBC28FC;
-constexpr uintptr_t kDrawWidthRva = 0xBC2904;
-constexpr uintptr_t kDrawHeightRva = 0xBC2908;
-constexpr uintptr_t kDrawDepthRva = 0xBC2910;
-constexpr uintptr_t kSceneMatricesRva = 0xBC2828;
 constexpr size_t kSceneMatricesSize = 0x80;
-constexpr uintptr_t kBackgroundManagerRva = 0x3EEF30;
 constexpr uintptr_t kBackgroundColorDirty = 0x9C;
 constexpr uintptr_t kBackgroundVmCount = 0xA0;
 constexpr uintptr_t kBackgroundVmPointer = 0x88;
@@ -75,11 +43,8 @@ constexpr size_t kBackgroundVmStride = 0x110;
 // skipped the whole VM snapshot, leaving the extra pass with positions that
 // the normal pass had already projected.
 constexpr size_t kBackgroundVmMax = 1024;
-constexpr uintptr_t kGameManagerContextRva = 0xBA73C0;
-constexpr uintptr_t kStageTransitionStateRva = 0x3ED010;
 constexpr size_t kStageTransitionStateSize = 0x7A0;
 
-constexpr uintptr_t kBulletManagerRva = 0x955410;
 constexpr uintptr_t kBulletSlotsOffset = 0x08;
 constexpr unsigned int kBulletCount = 640;
 constexpr size_t kBulletSize = 0x5D0;
@@ -87,7 +52,6 @@ constexpr uintptr_t kBulletVelocity = 0x08;
 constexpr uintptr_t kBulletPosition = 0x30;
 constexpr uintptr_t kBulletState = 0x44;
 
-constexpr uintptr_t kLaserSlotsRva = 0xA3DC28;
 constexpr unsigned int kLaserCount = 64;
 constexpr size_t kLaserSize = 0x278;
 constexpr uintptr_t kLaserWidth = 0x04;
@@ -97,7 +61,6 @@ constexpr uintptr_t kLaserAngle = 0x240;
 constexpr uintptr_t kLaserActive = 0x254;
 constexpr uintptr_t kLaserPosition = 0x258;
 
-constexpr uintptr_t kPlayerRva = 0xBB89F0;
 constexpr uintptr_t kPlayerX = 0x7248;
 constexpr uintptr_t kPlayerY = 0x724C;
 constexpr uintptr_t kPlayerMoveMultiplierX = 0x7228;
@@ -118,35 +81,11 @@ constexpr float kPlayerShotMaxStep = 16.0f;
 constexpr float kLaserMaxStep = 48.0f;
 constexpr float kLaserMaxAngleStep = 0.7853981634f;
 
-constexpr uintptr_t kInputStateRva = 0x955390;
-constexpr uintptr_t kReplayManagerRva = 0x955380;
-constexpr uintptr_t kInputHistoryRva = 0x9552D8;
-constexpr uintptr_t kControllerButtonsRva = 0xA7E1DC;
-constexpr uintptr_t kPlayerLeftLevelRva = 0x3EE7F4;
-constexpr uintptr_t kPreviousInputStateRva = 0x955394;
-constexpr uintptr_t kGameModeRva = 0xBC28AC;
-constexpr uintptr_t kAudioStreamRva = 0x3EEA3C;
-constexpr uintptr_t kAudioActiveRva = 0x3EEA4C;
-constexpr uintptr_t kAudioLoopFlagRva = 0x3EEA4D;
-constexpr uintptr_t kAudioLoopPointsRva = 0x3EEA50;
-constexpr uintptr_t kAudioPositionRva = 0xA4600;
-constexpr uintptr_t kAudioSampleRateRva = 0xA4700;
-constexpr uintptr_t kAudioLengthRva = 0xA4CE0;
-constexpr uintptr_t kAudioSeekRva = 0xA9660;
-constexpr uintptr_t kReplayModeRva = 0x3ED7B8;
-constexpr uintptr_t kReplaySpeedBlockedRva = 0x3ED7D1;
-constexpr uintptr_t kReplayFastBlockedRva = 0x3ED7CC;
-constexpr uintptr_t kUpdateBlockedRva = 0x3ED7D2;
-constexpr uintptr_t kRendererBackendRva = 0x7E370C;
-
 constexpr size_t kBulletStateRegionSize = 0xE8810;
 constexpr size_t kLaserStateRegionSize = 0xF408;
-constexpr uintptr_t kEffectStateRva = 0xA4D030;
 constexpr size_t kEffectStateRegionSize = 0x31190;
-constexpr uintptr_t kEnemyStateRva = 0xA7E1E0;
 constexpr size_t kEnemyStateRegionSize = 0xFF020;
 constexpr size_t kPlayerStateRegionSize = 0x9C00;
-constexpr uintptr_t kBulletEffectStateRva = 0xB7D368;
 constexpr size_t kBulletEffectStateRegionSize = 0x2A000;
 constexpr size_t kGameManagerStateRegionSize = 0x11628;
 
@@ -221,20 +160,231 @@ LaserMotion laser_motion[kLaserCount];
 unsigned int projected_laser_count;
 unsigned int laser_angle_jumps;
 
-// Slow playback needs only the regions mutated during drawing. Extra
-// presentations also project bullets, lasers and the player.
-using FullRedraw::SnapshotRegion;
-constexpr SnapshotRegion draw_regions[] = {
-	{ kBulletEffectStateRva, kBulletEffectStateRegionSize },
-	{ kEffectStateRva, kEffectStateRegionSize },
-	{ kEnemyStateRva, kEnemyStateRegionSize },
-	{ kGameManagerContextRva, kGameManagerStateRegionSize },
+struct GameRvas {
+	uintptr_t update_chain;
+	uintptr_t present_thunk;
+	uintptr_t present_call;
+	uintptr_t main_loop_call;
+	uintptr_t main_loop;
+	uintptr_t inline_limiter;
+	uintptr_t limiter_clock_slot;
+	uintptr_t native_fps;
+	uintptr_t replay_fast_limit;
+	uintptr_t input_update_call;
+	uintptr_t input_update;
+	uintptr_t compose;
+	uintptr_t create_swap_chain_for_hwnd;
+	uintptr_t legacy_swap_chain;
+	uintptr_t legacy_swap_chain_call;
+	uintptr_t screen_change_mode;
+	uintptr_t dw_user;
+	uintptr_t ascii_text_cursor;
+	uintptr_t reset_draw_state;
+	uintptr_t save_draw_state;
+	uintptr_t restore_draw_state;
+	uintptr_t get_draw_screen;
+	uintptr_t set_draw_screen;
+	uintptr_t set_view_matrix;
+	uintptr_t set_projection_matrix;
+	uintptr_t clear_depth;
+	uintptr_t draw_origin;
+	uintptr_t draw_width;
+	uintptr_t draw_height;
+	uintptr_t draw_depth;
+	uintptr_t scene_matrices;
+	uintptr_t background_manager;
+	uintptr_t game_manager_context;
+	uintptr_t stage_transition_state;
+	uintptr_t bullet_manager;
+	uintptr_t laser_slots;
+	uintptr_t player;
+	uintptr_t input_state;
+	uintptr_t replay_manager;
+	uintptr_t input_history;
+	uintptr_t controller_buttons;
+	uintptr_t player_left_level;
+	uintptr_t previous_input_state;
+	uintptr_t game_mode;
+	uintptr_t audio_stream;
+	uintptr_t audio_active;
+	uintptr_t audio_loop_flag;
+	uintptr_t audio_loop_points;
+	uintptr_t audio_position;
+	uintptr_t audio_sample_rate;
+	uintptr_t audio_length;
+	uintptr_t audio_seek;
+	uintptr_t replay_mode;
+	uintptr_t replay_speed_blocked;
+	uintptr_t replay_fast_blocked;
+	uintptr_t update_blocked;
+	uintptr_t renderer_backend;
+	uintptr_t effect_state;
+	uintptr_t enemy_state;
+	uintptr_t bullet_effect_state;
+	RenderRvas render;
+
+	// Slow playback needs only the regions mutated during drawing. Extra
+	// presentations also project bullets, lasers and the player.
+	FullRedraw::SnapshotRegion draw_regions[4] = {
+		{ bullet_effect_state, kBulletEffectStateRegionSize },
+		{ effect_state, kEffectStateRegionSize },
+		{ enemy_state, kEnemyStateRegionSize },
+		{ game_manager_context, kGameManagerStateRegionSize },
+	};
+	FullRedraw::SnapshotRegion motion_regions[3] = {
+		{ bullet_manager, kBulletStateRegionSize },
+		{ laser_slots, kLaserStateRegionSize },
+		{ player, kPlayerStateRegionSize },
+	};
 };
-constexpr SnapshotRegion motion_regions[] = {
-	{ kBulletManagerRva, kBulletStateRegionSize },
-	{ kLaserSlotsRva, kLaserStateRegionSize },
-	{ kPlayerRva, kPlayerStateRegionSize },
+
+constexpr GameRvas kV103a = {
+	0x0256B0, // update_chain
+	0x0755C0, // present_thunk
+	0x025B0B, // present_call
+	0x02C627, // main_loop_call
+	0x0258A0, // main_loop
+	0x025B10, // inline_limiter
+	0xBC2A80, // limiter_clock_slot
+	0x025C61, // native_fps
+	0x025957, // replay_fast_limit
+	0x0583C4, // input_update_call
+	0x00FA80, // input_update
+	0x0592D0, // compose
+	0x252200, // create_swap_chain_for_hwnd
+	0x252530, // legacy_swap_chain
+	0x234EBD, // legacy_swap_chain_call
+	0x072180, // screen_change_mode
+	0xBC2580, // dw_user
+	0x3E64A0, // ascii_text_cursor
+	0x0591D0, // reset_draw_state
+	0x055730, // save_draw_state
+	0x055830, // restore_draw_state
+	0x063A60, // get_draw_screen
+	0x076220, // set_draw_screen
+	0x077750, // set_view_matrix
+	0x0775F0, // set_projection_matrix
+	0x05F380, // clear_depth
+	0xBC28FC, // draw_origin
+	0xBC2904, // draw_width
+	0xBC2908, // draw_height
+	0xBC2910, // draw_depth
+	0xBC2828, // scene_matrices
+	0x3EEF30, // background_manager
+	0xBA73C0, // game_manager_context
+	0x3ED010, // stage_transition_state
+	0x955410, // bullet_manager
+	0xA3DC28, // laser_slots
+	0xBB89F0, // player
+	0x955390, // input_state
+	0x955380, // replay_manager
+	0x9552D8, // input_history
+	0xA7E1DC, // controller_buttons
+	0x3EE7F4, // player_left_level
+	0x955394, // previous_input_state
+	0xBC28AC, // game_mode
+	0x3EEA3C, // audio_stream
+	0x3EEA4C, // audio_active
+	0x3EEA4D, // audio_loop_flag
+	0x3EEA50, // audio_loop_points
+	0x0A4600, // audio_position
+	0x0A4700, // audio_sample_rate
+	0x0A4CE0, // audio_length
+	0x0A9660, // audio_seek
+	0x3ED7B8, // replay_mode
+	0x3ED7D1, // replay_speed_blocked
+	0x3ED7CC, // replay_fast_blocked
+	0x3ED7D2, // update_blocked
+	0x7E370C, // renderer_backend
+	0xA4D030, // effect_state
+	0xA7E1E0, // enemy_state
+	0xB7D368, // bullet_effect_state
+	{
+		0x3EC5B0, // draw_task_root
+		0x018AA0, // fade_draw_callback
+		0x024100, // stage_transition_draw_callback
+		0x9552D0, // ascii_manager
+		0x0366D0, // game_draw_callback
+		0x062330, // flush_text
+	},
 };
+
+constexpr GameRvas kV103b = {
+	0x0256B0, // update_chain
+	0x075550, // present_thunk
+	0x025B0B, // present_call
+	0x02C5C7, // main_loop_call
+	0x0258A0, // main_loop
+	0x025B10, // inline_limiter
+	0xBC2A70, // limiter_clock_slot
+	0x025C61, // native_fps
+	0x025957, // replay_fast_limit
+	0x058384, // input_update_call
+	0x00FA80, // input_update
+	0x059290, // compose
+	0x252190, // create_swap_chain_for_hwnd
+	0x2524C0, // legacy_swap_chain
+	0x234E4D, // legacy_swap_chain_call
+	0x072110, // screen_change_mode
+	0xBC2570, // dw_user
+	0x3E64A0, // ascii_text_cursor
+	0x059190, // reset_draw_state
+	0x0556F0, // save_draw_state
+	0x0557F0, // restore_draw_state
+	0x0639F0, // get_draw_screen
+	0x0761B0, // set_draw_screen
+	0x0776E0, // set_view_matrix
+	0x077580, // set_projection_matrix
+	0x05F310, // clear_depth
+	0xBC28EC, // draw_origin
+	0xBC28F4, // draw_width
+	0xBC28F8, // draw_height
+	0xBC2900, // draw_depth
+	0xBC2818, // scene_matrices
+	0x3EEF30, // background_manager
+	0xBA73B0, // game_manager_context
+	0x3ED010, // stage_transition_state
+	0x955400, // bullet_manager
+	0xA3DC18, // laser_slots
+	0xBB89E0, // player
+	0x955380, // input_state
+	0x955370, // replay_manager
+	0x9552C8, // input_history
+	0xA7E1CC, // controller_buttons
+	0x3EE7F4, // player_left_level
+	0x955384, // previous_input_state
+	0xBC289C, // game_mode
+	0x3EEA3C, // audio_stream
+	0x3EEA4C, // audio_active
+	0x3EEA4D, // audio_loop_flag
+	0x3EEA50, // audio_loop_points
+	0x0A4590, // audio_position
+	0x0A4690, // audio_sample_rate
+	0x0A4C70, // audio_length
+	0x0A95F0, // audio_seek
+	0x3ED7B8, // replay_mode
+	0x3ED7D1, // replay_speed_blocked
+	0x3ED7CC, // replay_fast_blocked
+	0x3ED7D2, // update_blocked
+	0x7E36FC, // renderer_backend
+	0xA4D020, // effect_state
+	0xA7E1D0, // enemy_state
+	0xB7D358, // bullet_effect_state
+	{
+		0x3EC5B0, // draw_task_root
+		0x018AA0, // fade_draw_callback
+		0x024100, // stage_transition_draw_callback
+		0x9552C0, // ascii_manager
+		0x036690, // game_draw_callback
+		0x0622C0, // flush_text
+	},
+};
+
+static const GameRvas* rvas;
+
+const RenderRvas& render_rvas() {
+	return rvas->render;
+}
 
 struct Snapshot {
 	FullRedraw::RegionSnapshot draw;
@@ -289,14 +439,14 @@ bool transition_draw_active();
 void clear_game_depth() {
 	if (game_base == 0)
 		return;
-	((ClearDepthFunction)(game_base + kClearDepthRva))(nullptr);
+	((ClearDepthFunction)(game_base + rvas->clear_depth))(nullptr);
 }
 
 void apply_scene_matrices(const uint8_t* matrices) {
 	if (game_base == 0 || matrices == nullptr)
 		return;
-	((SetMatrixFunction)(game_base + kSetViewMatrixRva))(matrices);
-	((SetMatrixFunction)(game_base + kSetProjectionMatrixRva))(
+	((SetMatrixFunction)(game_base + rvas->set_view_matrix))(matrices);
+	((SetMatrixFunction)(game_base + rvas->set_projection_matrix))(
 		matrices + 0x40);
 }
 
@@ -307,7 +457,7 @@ bool hook_matches(uintptr_t rva, const uint8_t* expected, size_t size) {
 
 void advance_bullets(float t) {
 	projected_bullet_count = 0;
-	uint8_t* manager = (uint8_t*)(game_base + kBulletManagerRva);
+	uint8_t* manager = (uint8_t*)(game_base + rvas->bullet_manager);
 	for (unsigned int i = 0; i < kBulletCount; ++i) {
 		uint8_t* slot = manager + kBulletSlotsOffset +
 			(size_t)i * kBulletSize;
@@ -342,7 +492,7 @@ void write_laser_fields(uint8_t* slot, const float values[6]) {
 
 void measure_lasers() {
 	laser_angle_jumps = 0;
-	uint8_t* slots = (uint8_t*)(game_base + kLaserSlotsRva);
+	uint8_t* slots = (uint8_t*)(game_base + rvas->laser_slots);
 	for (unsigned int i = 0; i < kLaserCount; ++i) {
 		uint8_t* slot = slots + (size_t)i * kLaserSize;
 		LaserMotion& motion = laser_motion[i];
@@ -374,7 +524,7 @@ void measure_lasers() {
 
 void advance_lasers(float t) {
 	projected_laser_count = 0;
-	uint8_t* slots = (uint8_t*)(game_base + kLaserSlotsRva);
+	uint8_t* slots = (uint8_t*)(game_base + rvas->laser_slots);
 	for (unsigned int i = 0; i < kLaserCount; ++i) {
 		uint8_t* slot = slots + (size_t)i * kLaserSize;
 		if (*(const uint8_t*)(slot + kLaserActive) == 0 ||
@@ -390,7 +540,7 @@ void advance_lasers(float t) {
 }
 
 void measure_player_and_shots() {
-	uint8_t* player = (uint8_t*)(game_base + kPlayerRva);
+	uint8_t* player = (uint8_t*)(game_base + rvas->player);
 	const float player_x = *(const float*)(player + kPlayerX);
 	const float player_y = *(const float*)(player + kPlayerY);
 	player_step.Measure(player_x, player_y, kPlayerMaxStep, StepLimit::Axis);
@@ -430,27 +580,27 @@ void reset_player_measurements() {
 unsigned int poll_player_input() {
 	// The game poller also updates the shared shot/focus hold counter,
 	// the input latch immediately after it, and the controller button mask.
-	auto* buttons = (uint32_t*)(game_base + kControllerButtonsRva);
+	auto* buttons = (uint32_t*)(game_base + rvas->controller_buttons);
 	const uint32_t saved_buttons = *buttons;
 	const unsigned int input = PlayerInterpolation::PollWithoutState<3>(
-		input_update_original, (void*)(game_base + kInputHistoryRva));
+		input_update_original, (void*)(game_base + rvas->input_history));
 	*buttons = saved_buttons;
 	return input;
 }
 
 bool advance_player_and_options(float t) {
 	if (current_frame_updates != 1 || replay_slow_active ||
-		*(const uint32_t*)(game_base + kGameModeRva) != 2 ||
-		*(const uint8_t*)(game_base + kUpdateBlockedRva))
+		*(const uint32_t*)(game_base + rvas->game_mode) != 2 ||
+		*(const uint8_t*)(game_base + rvas->update_blocked))
 		return false;
-	uint8_t* player = (uint8_t*)(game_base + kPlayerRva);
+	uint8_t* player = (uint8_t*)(game_base + rvas->player);
 	const uint8_t state = player[kPlayerState];
 	if (state == 1 || state == 2)
 		return false;
 
 	unsigned int input;
-	if (*(const uint8_t*)(game_base + kReplayModeRva)) {
-		const auto* manager = *(const uint8_t* const*)(game_base + kReplayManagerRva);
+	if (*(const uint8_t*)(game_base + rvas->replay_mode)) {
+		const auto* manager = *(const uint8_t* const*)(game_base + rvas->replay_manager);
 		if (!PlayerInterpolation::ReplayNextInput(manager, &input))
 			return false;
 	} else {
@@ -463,7 +613,7 @@ bool advance_player_and_options(float t) {
 	const auto predicted = PlayerInterpolation::PredictStep(input,
 		(const float*)(player + kPlayerX), (const float*)(player + kPlayerSpeed),
 		(const float*)(player + kPlayerMoveMultiplierX),
-		(const float*)(game_base + kPlayerLeftLevelRva));
+		(const float*)(game_base + rvas->player_left_level));
 	const float extra_x = (predicted.x - player_step.step_x) * t;
 	const float extra_y = (predicted.y - player_step.step_y) * t;
 	*(float*)(player + kPlayerX) += predicted.x * t;
@@ -481,7 +631,7 @@ bool advance_player_and_options(float t) {
 
 void advance_player_shots(float t) {
 	projected_player_shot_count = 0;
-	uint8_t* shots = (uint8_t*)(game_base + kPlayerRva + kPlayerShots);
+	uint8_t* shots = (uint8_t*)(game_base + rvas->player + kPlayerShots);
 	for (unsigned int i = 0; i < kPlayerShotCount; ++i) {
 		uint8_t* shot = shots + (size_t)i * kPlayerShotSize;
 		if (*(const uint16_t*)(shot + kPlayerShotState) == 0)
@@ -495,42 +645,42 @@ void advance_player_shots(float t) {
 }
 
 bool save_snapshot(Snapshot& snapshot, bool full) {
-	return snapshot.draw.Save(game_base, draw_regions) &&
-		(!full || snapshot.motion.Save(game_base, motion_regions));
+	return snapshot.draw.Save(game_base, rvas->draw_regions) &&
+		(!full || snapshot.motion.Save(game_base, rvas->motion_regions));
 }
 
 void restore_snapshot(const Snapshot& snapshot, bool full) {
-	snapshot.draw.Restore(game_base, draw_regions);
+	snapshot.draw.Restore(game_base, rvas->draw_regions);
 	if (full)
-		snapshot.motion.Restore(game_base, motion_regions);
+		snapshot.motion.Restore(game_base, rvas->motion_regions);
 }
 
 // The stage owns the VM array. Its pointer and count are identity checks only.
 bool same_scene(const SceneState& state) {
-	const auto* background = (const uint8_t*)(game_base + kBackgroundManagerRva);
+	const auto* background = (const uint8_t*)(game_base + rvas->background_manager);
 	return state.valid &&
 		*(void* const*)(background + kBackgroundVmPointer) == state.background_vm_pointer &&
 		*(const uint32_t*)(background + kBackgroundVmCount) == state.background_vm_count &&
-		draw_task_context(kFadeDrawCallbackRva) == state.fade_context &&
-		draw_task_context(kStageTransitionDrawCallbackRva) == state.transition_context;
+		draw_task_context(rvas->render.fade_draw_callback) == state.fade_context &&
+		draw_task_context(rvas->render.stage_transition_draw_callback) == state.transition_context;
 }
 
 void capture_scene_state(SceneState& state) {
 	state.draw_origin =
-		*(const uint64_t*)(game_base + kDrawOriginRva);
+		*(const uint64_t*)(game_base + rvas->draw_origin);
 	state.draw_width =
-		*(const uint32_t*)(game_base + kDrawWidthRva);
+		*(const uint32_t*)(game_base + rvas->draw_width);
 	state.draw_height =
-		*(const uint64_t*)(game_base + kDrawHeightRva);
+		*(const uint64_t*)(game_base + rvas->draw_height);
 	state.draw_depth =
-		*(const uint32_t*)(game_base + kDrawDepthRva);
+		*(const uint32_t*)(game_base + rvas->draw_depth);
 	state.draw_screen = get_draw_screen_original();
 	state.text_cursor =
-		*(const uint32_t*)(game_base + kAsciiTextCursorRva);
+		*(const uint32_t*)(game_base + rvas->ascii_text_cursor);
 	memcpy(state.matrices,
-		(const void*)(game_base + kSceneMatricesRva),
+		(const void*)(game_base + rvas->scene_matrices),
 		kSceneMatricesSize);
-	const auto* background = (const uint8_t*)(game_base + kBackgroundManagerRva);
+	const auto* background = (const uint8_t*)(game_base + rvas->background_manager);
 	state.background_color_dirty = *(const uint32_t*)(background + kBackgroundColorDirty);
 	state.background_vm_count = *(const uint32_t*)(background + kBackgroundVmCount);
 	state.background_vm_pointer = *(void* const*)(background + kBackgroundVmPointer);
@@ -539,13 +689,13 @@ void capture_scene_state(SceneState& state) {
 		state.background_vm_size = (size_t)state.background_vm_count * kBackgroundVmStride;
 		memcpy(state.background_vms, state.background_vm_pointer, state.background_vm_size);
 	}
-	state.transition_context = draw_task_context(kStageTransitionDrawCallbackRva);
+	state.transition_context = draw_task_context(rvas->render.stage_transition_draw_callback);
 	if (state.transition_context)
 		state.transition_progress = *((const uint8_t*)state.transition_context + kTransitionProgress);
 	memcpy(state.transition,
-		(const void*)(game_base + kStageTransitionStateRva),
+		(const void*)(game_base + rvas->stage_transition_state),
 		kStageTransitionStateSize);
-	state.fade_context = draw_task_context(kFadeDrawCallbackRva);
+	state.fade_context = draw_task_context(rvas->render.fade_draw_callback);
 	if (state.fade_context != nullptr) {
 		memcpy(state.fade, state.fade_context,
 			kFadeManagerSize);
@@ -554,22 +704,22 @@ void capture_scene_state(SceneState& state) {
 }
 
 void restore_scene_state(const SceneState& state) {
-	*(uint64_t*)(game_base + kDrawOriginRva) = state.draw_origin;
-	*(uint32_t*)(game_base + kDrawWidthRva) = state.draw_width;
-	*(uint64_t*)(game_base + kDrawHeightRva) = state.draw_height;
-	*(uint32_t*)(game_base + kDrawDepthRva) = state.draw_depth;
+	*(uint64_t*)(game_base + rvas->draw_origin) = state.draw_origin;
+	*(uint32_t*)(game_base + rvas->draw_width) = state.draw_width;
+	*(uint64_t*)(game_base + rvas->draw_height) = state.draw_height;
+	*(uint32_t*)(game_base + rvas->draw_depth) = state.draw_depth;
 	set_draw_screen_original(state.draw_screen);
-	*(uint32_t*)(game_base + kAsciiTextCursorRva) =
+	*(uint32_t*)(game_base + rvas->ascii_text_cursor) =
 		state.text_cursor;
-	memcpy((void*)(game_base + kSceneMatricesRva),
+	memcpy((void*)(game_base + rvas->scene_matrices),
 		state.matrices, kSceneMatricesSize);
 	if (!same_scene(state))
 		return;
-	*(uint32_t*)(game_base + kBackgroundManagerRva + kBackgroundColorDirty) =
+	*(uint32_t*)(game_base + rvas->background_manager + kBackgroundColorDirty) =
 		state.background_color_dirty;
 	if (state.background_vm_size)
 		memcpy(state.background_vm_pointer, state.background_vms, state.background_vm_size);
-	memcpy((void*)(game_base + kStageTransitionStateRva),
+	memcpy((void*)(game_base + rvas->stage_transition_state),
 		state.transition, kStageTransitionStateSize);
 	if (state.transition_context)
 		*((uint8_t*)state.transition_context + kTransitionProgress) = state.transition_progress;
@@ -581,14 +731,14 @@ void restore_scene_state(const SceneState& state) {
 
 void prepare_scene_draw() {
 	restore_scene_state(scene_state);
-	((ResetDrawStateFunction)(game_base + kResetDrawStateRva))();
+	((ResetDrawStateFunction)(game_base + rvas->reset_draw_state))();
 	if (frame_draw_state_valid)
-		((RestoreDrawStateFunction)(game_base + kRestoreDrawStateRva))(frame_draw_state);
+		((RestoreDrawStateFunction)(game_base + rvas->restore_draw_state))(frame_draw_state);
 	apply_scene_matrices(scene_state.matrices);
 }
 
 void forget_anm_cache() {
-	uint8_t* anm = *(uint8_t**)(game_base + kAsciiManagerRva);
+	uint8_t* anm = *(uint8_t**)(game_base + rvas->render.ascii_manager);
 	if (anm == nullptr)
 		return;
 	*(int*)(anm + kAnmCurrentTexture) = -1;
@@ -600,7 +750,7 @@ void forget_anm_cache() {
 }
 
 void* draw_task_context(uintptr_t callback_rva) {
-	uint8_t* task = (uint8_t*)(game_base + kDrawTaskRootRva);
+	uint8_t* task = (uint8_t*)(game_base + rvas->render.draw_task_root);
 	while (task != nullptr) {
 		if (*(uintptr_t*)(task + 0x08) == game_base + callback_rva)
 			return *(void**)(task + 0x38);
@@ -610,12 +760,12 @@ void* draw_task_context(uintptr_t callback_rva) {
 }
 
 bool transition_draw_active() {
-	void* fade_context = draw_task_context(kFadeDrawCallbackRva);
+	void* fade_context = draw_task_context(rvas->render.fade_draw_callback);
 	if (fade_context != nullptr &&
 		*(const int*)((const uint8_t*)fade_context + 0x30) != 0)
 		return true;
 	void* transition_context =
-		draw_task_context(kStageTransitionDrawCallbackRva);
+		draw_task_context(rvas->render.stage_transition_draw_callback);
 	return transition_context != nullptr &&
 		*((const uint8_t*)transition_context + kTransitionProgress) != 0;
 }
@@ -641,7 +791,7 @@ bool interpolation_eligible() {
 		return false;
 	if (current_frame_updates > 1)
 		return false;
-	if (*(const uint8_t*)(game_base + kUpdateBlockedRva) != 0)
+	if (*(const uint8_t*)(game_base + rvas->update_blocked) != 0)
 		return false;
 	return Limiter::PresentRate() > Limiter::game_fps;
 }
@@ -649,27 +799,27 @@ bool interpolation_eligible() {
 bool replay_slow_requested() {
 	if (!Config::ReplaySpeedControl)
 		return false;
-	if (*(const uint8_t*)(game_base + kReplayModeRva) == 0 ||
-		*(const uint8_t*)(game_base + kReplaySpeedBlockedRva) != 0 ||
-		*(const uint8_t*)(game_base + kReplayFastBlockedRva) != 0 ||
-		*(const uint32_t*)(game_base + kGameModeRva) != 2 ||
-		*(const uint8_t*)(game_base + kUpdateBlockedRva) != 0) {
+	if (*(const uint8_t*)(game_base + rvas->replay_mode) == 0 ||
+		*(const uint8_t*)(game_base + rvas->replay_speed_blocked) != 0 ||
+		*(const uint8_t*)(game_base + rvas->replay_fast_blocked) != 0 ||
+		*(const uint32_t*)(game_base + rvas->game_mode) != 2 ||
+		*(const uint8_t*)(game_base + rvas->update_blocked) != 0) {
 		return false;
 	}
 	if (transition_draw_active())
 		return false;
 	const uint32_t input =
-		*(const uint32_t*)(game_base + kInputStateRva);
+		*(const uint32_t*)(game_base + rvas->input_state);
 	if ((input & 0x8000) != 0)
 		return false;
 	return (physical_input_state & 0x04) != 0;
 }
 
 void begin_replay_slow() {
-	replay_slow_stream = *(const int*)(game_base + kAudioStreamRva);
+	replay_slow_stream = *(const int*)(game_base + rvas->audio_stream);
 	replay_slow_bgm_start = replay_slow_stream >= 0 &&
-		*(const uint8_t*)(game_base + kAudioActiveRva) != 0
-		? ((AudioPositionFunction)(game_base + kAudioPositionRva))(
+		*(const uint8_t*)(game_base + rvas->audio_active) != 0
+		? ((AudioPositionFunction)(game_base + rvas->audio_position))(
 			replay_slow_stream)
 		: -1;
 	replay_slow_frames = 0;
@@ -681,14 +831,14 @@ void begin_replay_slow() {
 void track_replay_slow_bgm() {
 	if (!replay_slow_active)
 		return;
-	const int stream = *(const int*)(game_base + kAudioStreamRva);
+	const int stream = *(const int*)(game_base + rvas->audio_stream);
 	if (stream == replay_slow_stream) {
 		if (stream >= 0 &&
-			*(const uint8_t*)(game_base + kAudioActiveRva) != 0 &&
+			*(const uint8_t*)(game_base + rvas->audio_active) != 0 &&
 			replay_slow_bgm_start < 0) {
 			const int64_t position =
 				((AudioPositionFunction)(game_base +
-					kAudioPositionRva))(stream);
+					rvas->audio_position))(stream);
 			if (position >= 0) {
 				replay_slow_bgm_start = position;
 				replay_slow_frames = 0;
@@ -700,8 +850,8 @@ void track_replay_slow_bgm() {
 	}
 	replay_slow_stream = stream;
 	replay_slow_bgm_start = stream >= 0 &&
-		*(const uint8_t*)(game_base + kAudioActiveRva) != 0
-		? ((AudioPositionFunction)(game_base + kAudioPositionRva))(stream)
+		*(const uint8_t*)(game_base + rvas->audio_active) != 0
+		? ((AudioPositionFunction)(game_base + rvas->audio_position))(stream)
 		: -1;
 	replay_slow_frames = 0;
 	replay_slow_ticks = 0;
@@ -713,12 +863,12 @@ void end_replay_slow() {
 		(replay_slow_frames > 0 || replay_slow_bgm_start >= 0)) {
 		int64_t sample_rate =
 			((AudioSampleRateFunction)(game_base +
-				kAudioSampleRateRva))(replay_slow_stream);
+				rvas->audio_sample_rate))(replay_slow_stream);
 		if (sample_rate <= 0)
 			sample_rate = 44100;
 		const int64_t bytes_per_frame = sample_rate / 60;
 		const int64_t position =
-			((AudioPositionFunction)(game_base + kAudioPositionRva))(
+			((AudioPositionFunction)(game_base + rvas->audio_position))(
 				replay_slow_stream);
 		if (position >= 0) {
 			int64_t target = replay_slow_bgm_start >= 0
@@ -729,12 +879,12 @@ void end_replay_slow() {
 			if (target < 0)
 				target = 0;
 			const bool looping =
-				*(const uint8_t*)(game_base + kAudioLoopFlagRva) != 0;
+				*(const uint8_t*)(game_base + rvas->audio_loop_flag) != 0;
 			if (looping) {
 				const int64_t loop_start =
-					*(const int64_t*)(game_base + kAudioLoopPointsRva);
+					*(const int64_t*)(game_base + rvas->audio_loop_points);
 				const int64_t loop_end = *(const int64_t*)(
-					game_base + kAudioLoopPointsRva + sizeof(int64_t));
+					game_base + rvas->audio_loop_points + sizeof(int64_t));
 				if (loop_end > loop_start) {
 					const int64_t loop_length = loop_end - loop_start;
 					while (target >= loop_end)
@@ -743,12 +893,12 @@ void end_replay_slow() {
 			} else {
 				const int64_t length =
 					((AudioLengthFunction)(game_base +
-						kAudioLengthRva))(replay_slow_stream);
+						rvas->audio_length))(replay_slow_stream);
 				if (length > 0 && target >= length)
 					target = -1;
 			}
 			if (target >= 0) {
-				((AudioSeekFunction)(game_base + kAudioSeekRva))(
+				((AudioSeekFunction)(game_base + rvas->audio_seek))(
 					target, replay_slow_stream);
 			}
 		}
@@ -764,11 +914,11 @@ void end_replay_slow() {
 static SceneState normal_scene;
 
 bool save_normal_draw(uint8_t* normal_draw_state) {
-	auto* anm = *(uint8_t**)(game_base + kAsciiManagerRva);
+	auto* anm = *(uint8_t**)(game_base + rvas->render.ascii_manager);
 	if (!anm || !same_scene(scene_state))
 		return false;
 	capture_scene_state(normal_scene);
-	((SaveDrawStateFunction)(game_base + kSaveDrawStateRva))(
+	((SaveDrawStateFunction)(game_base + rvas->save_draw_state))(
 		normal_draw_state, (char)*(anm + kAnmFocusFlag));
 	return save_snapshot(post_draw_snapshot, true);
 }
@@ -797,9 +947,9 @@ void project(float t) {
 	InterpolationDiag::Report(
 		player_projected ? 1u : 0u,
 		player_projected &&
-			*(const uint8_t*)(game_base + kPlayerRva + kPlayerOptionsVisible) != 0 &&
-			(*(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 0 ||
-			 *(const uint8_t*)(game_base + kPlayerRva + kPlayerState) == 3)
+			*(const uint8_t*)(game_base + rvas->player + kPlayerOptionsVisible) != 0 &&
+			(*(const uint8_t*)(game_base + rvas->player + kPlayerState) == 0 ||
+			 *(const uint8_t*)(game_base + rvas->player + kPlayerState) == 3)
 			? 2u
 			: 0u,
 		!replay_slow_active && X64Config::InterpolatePlayerShots
@@ -814,7 +964,7 @@ void project(float t) {
 }
 
 void compose_and_present() {
-	compose_original((void*)(game_base + kDwUserRva));
+	compose_original((void*)(game_base + rvas->dw_user));
 	present_thunk_original();
 }
 
@@ -822,7 +972,7 @@ void restore_normal_draw(uint8_t* normal_draw_state) {
 	restore_snapshot(post_draw_snapshot, true);
 	restore_scene_state(normal_scene);
 	apply_scene_matrices(normal_scene.matrices);
-	((RestoreDrawStateFunction)(game_base + kRestoreDrawStateRva))(normal_draw_state);
+	((RestoreDrawStateFunction)(game_base + rvas->restore_draw_state))(normal_draw_state);
 	forget_anm_cache();
 }
 
@@ -839,11 +989,11 @@ void write_diagnostic() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	const uint8_t* player = (const uint8_t*)(game_base + kPlayerRva);
+	const uint8_t* player = (const uint8_t*)(game_base + rvas->player);
 	const uint32_t input =
-		*(const uint32_t*)(game_base + kInputStateRva);
+		*(const uint32_t*)(game_base + rvas->input_state);
 	const uint32_t previous =
-		*(const uint32_t*)(game_base + kPreviousInputStateRva);
+		*(const uint32_t*)(game_base + rvas->previous_input_state);
 	fprintf(file, "OpenInputLagPatch x64 diagnostics\n");
 	fprintf(file, "version: th06c, module base 0x%p, process %lu\n",
 		(void*)game_base, (unsigned long)GetCurrentProcessId());
@@ -872,7 +1022,7 @@ void write_diagnostic() {
 	fprintf(file,
 		"renderer backend %u, swap chain path %u, result 0x%08lX, "
 		"FLIP_DISCARD %d, windowed %d, tearing %d\n",
-		*(const uint32_t*)(game_base + kRendererBackendRva),
+		*(const uint32_t*)(game_base + rvas->renderer_backend),
 		swapchain_creation_path, (unsigned long)swapchain_creation_result,
 		d3d11_swapchain_is_flip_discard() ? 1 : 0,
 		d3d11_swapchain_is_windowed() ? 1 : 0,
@@ -888,16 +1038,16 @@ void write_diagnostic() {
 	InterpolationDiag::WriteTotals(file);
 	fprintf(file, "input 0x%08lX, previous 0x%08lX, mode %u, blocked %u\n",
 		(unsigned long)input, (unsigned long)previous,
-		*(const uint32_t*)(game_base + kGameModeRva),
-		(unsigned int)*(const uint8_t*)(game_base + kUpdateBlockedRva));
+		*(const uint32_t*)(game_base + rvas->game_mode),
+		(unsigned int)*(const uint8_t*)(game_base + rvas->update_blocked));
 	fprintf(file, "physical input 0x%08lX, scene state %d\n",
 		(unsigned long)physical_input_state, scene_state.valid ? 1 : 0);
 	fprintf(file, "replay mode %u, speed blocked %u, fast blocked %u\n",
-		(unsigned int)*(const uint8_t*)(game_base + kReplayModeRva),
+		(unsigned int)*(const uint8_t*)(game_base + rvas->replay_mode),
 		(unsigned int)*(const uint8_t*)(game_base +
-			kReplaySpeedBlockedRva),
+			rvas->replay_speed_blocked),
 		(unsigned int)*(const uint8_t*)(game_base +
-			kReplayFastBlockedRva));
+			rvas->replay_fast_blocked));
 	fprintf(file, "replay slow requested %d, skip counter %u\n",
 		replay_slow_requested() ? 1 : 0, replay_slow_skip_counter);
 	fprintf(file, "replay slow active %d, stream %d, start %lld, "
@@ -908,11 +1058,11 @@ void write_diagnostic() {
 		(unsigned long long)replay_slow_ticks, replay_slow_debt);
 	if (replay_slow_stream >= 0) {
 		const int64_t position =
-			((AudioPositionFunction)(game_base + kAudioPositionRva))(
+			((AudioPositionFunction)(game_base + rvas->audio_position))(
 				replay_slow_stream);
 		const int64_t sample_rate =
 			((AudioSampleRateFunction)(game_base +
-				kAudioSampleRateRva))(replay_slow_stream);
+				rvas->audio_sample_rate))(replay_slow_stream);
 		fprintf(file, "bgm position %lld, sample rate %lld\n",
 			(long long)position, (long long)sample_rate);
 	} else {
@@ -952,7 +1102,7 @@ void write_diagnostic() {
 	fprintf(file, "player shots active %u, lasers active ", active_shots);
 	unsigned int active_lasers = 0;
 	for (unsigned int i = 0; i < kLaserCount; ++i) {
-		if (*(const uint8_t*)(game_base + kLaserSlotsRva +
+		if (*(const uint8_t*)(game_base + rvas->laser_slots +
 				(size_t)i * kLaserSize + kLaserActive) != 0)
 			++active_lasers;
 	}
@@ -1003,12 +1153,12 @@ char __fastcall update_chain_hook(void* chain) {
 	const char result = update_chain_original(chain);
 	const bool interpolate = result == 0 && logic_updates_this_frame == 1 &&
 		Limiter::PresentRate() > Limiter::game_fps &&
-		!*(const uint8_t*)(game_base + kUpdateBlockedRva) && !transition_draw_active();
+		!*(const uint8_t*)(game_base + rvas->update_blocked) && !transition_draw_active();
 	if (result == 0 && (interpolate || replay_slow_active) &&
 		save_snapshot(logic_snapshot, interpolate)) {
-		uint8_t* anm = *(uint8_t**)(game_base + kAsciiManagerRva);
+		uint8_t* anm = *(uint8_t**)(game_base + rvas->render.ascii_manager);
 		if (anm != nullptr) {
-			((SaveDrawStateFunction)(game_base + kSaveDrawStateRva))(
+			((SaveDrawStateFunction)(game_base + rvas->save_draw_state))(
 				frame_draw_state, (char)*(anm + kAnmFocusFlag));
 			frame_draw_state_valid = true;
 		}
@@ -1026,7 +1176,7 @@ int __fastcall input_update_hook() {
 #ifdef OILP_UI_TEXT_EDITOR
 	if (EditorInput::Blocked()) {
 		physical_input_state = 0;
-		*(uint32_t*)(game_base + kInputStateRva) = 0;
+		*(uint32_t*)(game_base + rvas->input_state) = 0;
 		return 0;
 	}
 #endif
@@ -1051,9 +1201,9 @@ int64_t __fastcall present_call_hook() {
 	current_frame_updates = logic_updates_this_frame;
 	logic_updates_this_frame = 0;
 	const uint32_t input =
-		*(const uint32_t*)(game_base + kInputStateRva);
+		*(const uint32_t*)(game_base + rvas->input_state);
 	const bool replay_fast =
-		*(const uint8_t*)(game_base + kReplayModeRva) != 0 &&
+		*(const uint8_t*)(game_base + rvas->replay_mode) != 0 &&
 		(input & 0x8000) != 0;
 	if (replay_fast_was_active && !replay_fast)
 		Limiter::Resync();
@@ -1242,89 +1392,85 @@ HRESULT __fastcall legacy_create_swapchain_hook(
 	return result;
 }
 
+// The call sites and their targets move independently between builds.
+static bool call_matches(uintptr_t site, uintptr_t target) {
+	const auto* code = (const uint8_t*)(game_base + site);
+	int32_t displacement;
+	memcpy(&displacement, code + 1, sizeof(displacement));
+	return code[0] == 0xE8 && site + 5 + displacement == target;
+}
+
+static bool limiter_matches() {
+	const auto* code = (const uint8_t*)(game_base + rvas->inline_limiter);
+	int32_t displacement;
+	memcpy(&displacement, code + 2, sizeof(displacement));
+	return code[0] == 0xFF && code[1] == 0x15 &&
+		rvas->inline_limiter + 6 + displacement == rvas->limiter_clock_slot;
+}
+
 bool install_hooks() {
 	static const uint8_t update_expected[] = {
 		0x40, 0x57, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x28,
 	};
-	static const uint8_t limiter_expected[] = {
-		0xFF, 0x15, 0x6A, 0xCF, 0xB9, 0x00,
-	};
-	static const uint8_t main_loop_expected[] = {
-		0xE8, 0x74, 0x92, 0xFF, 0xFF,
-	};
-	static const uint8_t present_expected[] = {
-		0xE8, 0xB0, 0xFA, 0x04, 0x00,
-	};
 	static const uint8_t swapchain_expected[] = {
 		0x48, 0x83, 0xEC, 0x48, 0x4C, 0x8B, 0xD9,
-	};
-	static const uint8_t legacy_swapchain_expected[] = {
-		0xE8, 0x6E, 0xD6, 0x01, 0x00,
 	};
 	static const uint8_t replay_fast_expected[] = {
 		0x83, 0xFB, 0x07,
 	};
-	static const uint8_t input_update_expected[] = {
-		0xE8, 0xB7, 0x76, 0xFB, 0xFF,
-	};
-	if (!hook_matches(kUpdateChainRva, update_expected,
+	if (!hook_matches(rvas->update_chain, update_expected,
 			sizeof(update_expected)) ||
-		!hook_matches(kInlineLimiterRva, limiter_expected,
-			sizeof(limiter_expected)) ||
-		!hook_matches(kMainLoopCallRva, main_loop_expected,
-			sizeof(main_loop_expected)) ||
-		!hook_matches(kPresentCallRva, present_expected,
-			sizeof(present_expected)) ||
-		!hook_matches(kInputUpdateCallRva, input_update_expected,
-			sizeof(input_update_expected)) ||
-		!hook_matches(kCreateSwapChainForHwndRva, swapchain_expected,
+		!limiter_matches() ||
+		!call_matches(rvas->main_loop_call, rvas->main_loop) ||
+		!call_matches(rvas->present_call, rvas->present_thunk) ||
+		!call_matches(rvas->input_update_call, rvas->input_update) ||
+		!hook_matches(rvas->create_swap_chain_for_hwnd, swapchain_expected,
 			sizeof(swapchain_expected)) ||
-		!hook_matches(kReplayFastLimitRva - 2, replay_fast_expected,
+		!hook_matches(rvas->replay_fast_limit - 2, replay_fast_expected,
 			sizeof(replay_fast_expected))) {
 		printf("TH06C: hook prologue mismatch\n");
 		return false;
 	}
 
-	compose_original = (ComposeFunction)(game_base + kComposeRva);
-	main_loop_original = (MainLoopFunction)(game_base + kMainLoopRva);
+	compose_original = (ComposeFunction)(game_base + rvas->compose);
+	main_loop_original = (MainLoopFunction)(game_base + rvas->main_loop);
 	present_thunk_original =
-		(PresentThunkFunction)(game_base + kPresentThunkRva);
+		(PresentThunkFunction)(game_base + rvas->present_thunk);
 	get_draw_screen_original =
-		(GetDrawScreenFunction)(game_base + kGetDrawScreenRva);
+		(GetDrawScreenFunction)(game_base + rvas->get_draw_screen);
 	set_draw_screen_original =
-		(SetDrawScreenFunction)(game_base + kSetDrawScreenRva);
+		(SetDrawScreenFunction)(game_base + rvas->set_draw_screen);
 	input_update_original =
-		(InputUpdateFunction)(game_base + kInputUpdateRva);
+		(InputUpdateFunction)(game_base + rvas->input_update);
 	update_chain_original = (UpdateChainFunction)install_x64_detour(
-		(void*)(game_base + kUpdateChainRva), (void*)&update_chain_hook,
+		(void*)(game_base + rvas->update_chain), (void*)&update_chain_hook,
 		sizeof(update_expected));
-	patch_jmp((void*)(game_base + kInlineLimiterRva),
-		(void*)(game_base + kNativeFpsRva));
+	patch_jmp((void*)(game_base + rvas->inline_limiter),
+		(void*)(game_base + rvas->native_fps));
 	inline_limiter_patched = true;
-	patch_call((void*)(game_base + kMainLoopCallRva),
+	patch_call((void*)(game_base + rvas->main_loop_call),
 		(void*)&main_loop_hook);
 	main_loop_hook_installed = true;
-	patch_call((void*)(game_base + kPresentCallRva),
+	patch_call((void*)(game_base + rvas->present_call),
 		(void*)&present_call_hook);
 	present_call_hook_installed = true;
-	patch_call((void*)(game_base + kInputUpdateCallRva),
+	patch_call((void*)(game_base + rvas->input_update_call),
 		(void*)&input_update_hook);
 	input_update_hook_installed = true;
 	create_swapchain_original =
 		(CreateSwapChainForHwndFunction)install_x64_detour(
-			(void*)(game_base + kCreateSwapChainForHwndRva),
+			(void*)(game_base + rvas->create_swap_chain_for_hwnd),
 			(void*)&create_swapchain_hook,
 			sizeof(swapchain_expected));
 	if (!d3d11_install_screen_change_hook(
-			game_base + kScreenChangeModeRva)) {
+			game_base + rvas->screen_change_mode)) {
 		printf("TH06C: screen mode change at RVA 0x%llX does not match\n",
-			(unsigned long long)kScreenChangeModeRva);
+			(unsigned long long)rvas->screen_change_mode);
 	}
-	if (hook_matches(kLegacySwapChainCallRva, legacy_swapchain_expected,
-			sizeof(legacy_swapchain_expected))) {
+	if (call_matches(rvas->legacy_swap_chain_call, rvas->legacy_swap_chain)) {
 		legacy_create_swapchain_original =
-			(CreateSwapChainFunction)(game_base + kLegacySwapChainRva);
-		patch_call((void*)(game_base + kLegacySwapChainCallRva),
+			(CreateSwapChainFunction)(game_base + rvas->legacy_swap_chain);
+		patch_call((void*)(game_base + rvas->legacy_swap_chain_call),
 			(void*)&legacy_create_swapchain_hook);
 		legacy_swapchain_hook_installed = true;
 	}
@@ -1343,16 +1489,17 @@ void apply_replay_fast_rate() {
 	if (!update_chain_hook_installed || !present_call_hook_installed)
 		return;
 	uint8_t limit = (uint8_t)(X64Config::EffectiveReplayFastRate() - 1);
-	patch_bytes((void*)(game_base + kReplayFastLimitRva),
+	patch_bytes((void*)(game_base + rvas->replay_fast_limit),
 		&limit, sizeof(limit));
 }
 }
 
-void th06c_install_patches() {
+static void install_patches(const Th06c::GameRvas& version) {
 	using namespace Th06c;
 	if (installed)
 		return;
 	installed = true;
+	rvas = &version;
 	game_base = (uintptr_t)GetModuleHandleW(nullptr);
 	if (game_base == 0) {
 		printf("TH06C: game module is unavailable\n");
@@ -1370,6 +1517,14 @@ void th06c_install_patches() {
 		X64Config::InterpolateBulletsAndLasers ? 1 : 0,
 		X64Config::InterpolatePlayerBody ? 1 : 0,
 		X64Config::InterpolatePlayerShots ? 1 : 0);
+}
+
+void th06c_install_patches_103a() {
+	install_patches(Th06c::kV103a);
+}
+
+void th06c_install_patches_103b() {
+	install_patches(Th06c::kV103b);
 }
 
 FPSTarget th06c_replay_callback() {

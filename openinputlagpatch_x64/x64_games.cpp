@@ -44,11 +44,18 @@ const X64GameVersion versions[] = {
 		"v1.08",
 	},
 	{
-		X64Game::Th06c,
+		X64Game::Th06cV103a,
 		"581f6c679100eebe2baf33cc786ad8c2d6306b86e0ee1b3cb945692320067ed6",
-		L"th06c",
+		L"th06c v1.03a",
 		"TH06C",
-		"",
+		"v1.03a",
+	},
+	{
+		X64Game::Th06cV103b,
+		"aeca09e93af7a4c74e2ee29a57bb75a022b37516c57f05315b1553c5db32562d",
+		L"th06c v1.03b",
+		"TH06C",
+		"v1.03b",
 	},
 };
 
@@ -71,8 +78,14 @@ X64GameDetection match_game_name(const wchar_t* path) {
 		_wcsicmp(name, L"th06nc_v1.08.exe") == 0) {
 		return { X64Game::Th06ncV108, false };
 	}
-	if (_wcsicmp(name, L"th06c.exe") == 0) {
-		return { X64Game::Th06c, false };
+	if (_wcsicmp(name, L"th06c v1.03b.exe") == 0 ||
+		_wcsicmp(name, L"th06c_v1.03b.exe") == 0) {
+		return { X64Game::Th06cV103b, false };
+	}
+	if (_wcsicmp(name, L"th06c.exe") == 0 ||
+		_wcsicmp(name, L"th06c v1.03a.exe") == 0 ||
+		_wcsicmp(name, L"th06c_v1.03a.exe") == 0) {
+		return { X64Game::Th06cV103a, false };
 	}
 	return { X64Game::Unknown, false };
 }
@@ -128,8 +141,10 @@ const wchar_t* game_steam_appid(X64Game game) {
 	case X64Game::Th06ncV107a:
 	case X64Game::Th06ncV107b:
 	case X64Game::Th06ncV108:
-	case X64Game::Th06c:
+	case X64Game::Th06cV103a:
 		return L"4659620";
+	case X64Game::Th06cV103b:
+		return L"4924840";
 	default:
 		return nullptr;
 	}
@@ -144,8 +159,10 @@ X64GamePatchFunction game_patch_function(X64Game game) {
 		return th06nc_install_patches_107b;
 	case X64Game::Th06ncV108:
 		return th06nc_install_patches_108;
-	case X64Game::Th06c:
-		return th06c_install_patches;
+	case X64Game::Th06cV103a:
+		return th06c_install_patches_103a;
+	case X64Game::Th06cV103b:
+		return th06c_install_patches_103b;
 	default:
 		return nullptr;
 	}
@@ -157,7 +174,8 @@ ReplayCallback game_replay_callback(X64Game game) {
 	case X64Game::Th06ncV107b:
 	case X64Game::Th06ncV108:
 		return th06nc_replay_callback;
-	case X64Game::Th06c:
+	case X64Game::Th06cV103a:
+	case X64Game::Th06cV103b:
 		return th06c_replay_callback;
 	default:
 		return nullptr;
@@ -171,7 +189,8 @@ void x64_apply_replay_fast_rate() {
 	case X64Game::Th06ncV108:
 		th06nc_apply_replay_fast_rate();
 		break;
-	case X64Game::Th06c:
+	case X64Game::Th06cV103a:
+	case X64Game::Th06cV103b:
 		th06c_apply_replay_fast_rate();
 		break;
 	default:

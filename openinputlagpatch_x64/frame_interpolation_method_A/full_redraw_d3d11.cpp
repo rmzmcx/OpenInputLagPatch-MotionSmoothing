@@ -29,7 +29,8 @@ void Select(X64Game game) {
 	// The patch installer binds the version-specific RVAs before any draw.
 	// Do not read or copy those addresses while selecting the pass.
 	switch (game) {
-	case X64Game::Th06c:
+	case X64Game::Th06cV103a:
+	case X64Game::Th06cV103b:
 		active = &th06c;
 		break;
 	case X64Game::Th06ncV107a:

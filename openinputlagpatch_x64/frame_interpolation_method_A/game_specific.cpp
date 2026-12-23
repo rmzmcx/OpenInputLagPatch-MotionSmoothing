@@ -5,32 +5,32 @@
 
 namespace Th06c {
 
-constexpr uintptr_t kGameDrawCallbackRva = 0x366D0;
 constexpr uintptr_t kAsciiTextCount = 0x32B9C;
 constexpr uintptr_t kAsciiTextData = 0x22C3C;
 constexpr uintptr_t kAsciiTextStride = 0x32BA0;
-constexpr uintptr_t kFlushTextRva = 0x62330;
 constexpr size_t kFadeDrawStateSize = 0x40;
 using DrawTaskFunction = int64_t(__fastcall*)(void*);
 using FlushTextFunction = int64_t(__fastcall*)(void*, int, int, int, int);
 
 static void flush_draw_text() {
-	uint8_t* ascii = *(uint8_t**)(game_base + kAsciiManagerRva);
+	const auto& rvas = render_rvas();
+	uint8_t* ascii = *(uint8_t**)(game_base + rvas.ascii_manager);
 	if (ascii == nullptr)
 		return;
 	const int count = *(int*)(ascii + kAsciiTextCount);
 	if (count <= 0)
 		return;
-	((FlushTextFunction)(game_base + kFlushTextRva))(
+	((FlushTextFunction)(game_base + rvas.flush_text))(
 		ascii + kAsciiTextData, count, 4,
 		*(int*)(ascii + kAsciiTextStride), 1);
 	*(int*)(ascii + kAsciiTextCount) = 0;
 }
 
 static bool render_draw_tasks() {
+	const auto& rvas = render_rvas();
 	const uintptr_t game_draw_callback =
-		game_base + kGameDrawCallbackRva;
-	uint8_t* task = (uint8_t*)(game_base + kDrawTaskRootRva);
+		game_base + rvas.game_draw_callback;
+	uint8_t* task = (uint8_t*)(game_base + rvas.draw_task_root);
 	while (task != nullptr) {
 		DrawTaskFunction callback =
 			*(DrawTaskFunction*)(task + 0x08);
@@ -53,12 +53,12 @@ static bool render_draw_tasks() {
 				fade[0] = before;
 			}
 			if ((uintptr_t)callback ==
-				game_base + kFadeDrawCallbackRva) {
+				game_base + rvas.fade_draw_callback) {
 				memcpy(fade_draw_state, context, kFadeDrawStateSize);
 				have_fade_draw_state = true;
 			}
 			if ((uintptr_t)callback ==
-				game_base + kStageTransitionDrawCallbackRva) {
+				game_base + rvas.stage_transition_draw_callback) {
 				transition_state = *((uint8_t*)context + kTransitionProgress);
 				have_transition_state = true;
 			}

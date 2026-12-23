@@ -4,10 +4,16 @@
 #include <stdint.h>
 
 namespace Th06c {
-constexpr uintptr_t kDrawTaskRootRva = 0x3EC5B0;
-constexpr uintptr_t kFadeDrawCallbackRva = 0x18AA0;
-constexpr uintptr_t kStageTransitionDrawCallbackRva = 0x24100;
-constexpr uintptr_t kAsciiManagerRva = 0x9552D0;
+struct RenderRvas {
+	uintptr_t draw_task_root;
+	uintptr_t fade_draw_callback;
+	uintptr_t stage_transition_draw_callback;
+	uintptr_t ascii_manager;
+	uintptr_t game_draw_callback;
+	uintptr_t flush_text;
+};
+const RenderRvas& render_rvas();
+
 constexpr size_t kTransitionProgress = 1980;
 constexpr size_t kDrawStateSize = 64;
 extern uintptr_t game_base;
