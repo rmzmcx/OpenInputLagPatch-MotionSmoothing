@@ -5,6 +5,14 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2026-12-23
+
+### Added
+
+- **Added support for th06c v1.03b alongside v1.03a** (`66c8798`)
+
+  Both builds report the same internal version number, but some functions and game state data moved in v1.03b. The loader and patch identify each build automatically and select the corresponding address table. Both builds share the same frame interpolation, frame limiting and replay controls. Both have been tested in-game. Other builds remain unverified.
+
 ## 2026-12-21
 
 ### Changed
