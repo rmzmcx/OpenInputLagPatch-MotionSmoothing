@@ -9,6 +9,10 @@ from the changelogs for the x86 games.
 
 ### Added
 
+- **Added support for th06nc v1.09** (`ad31385`)
+
+  The loader and patch now recognize th06nc v1.09 automatically, and ImGui displays the version number. The hook locations, game state layout and replay format match v1.08, so both versions share the same address table, frame interpolation, frame limiter and replay controls. Version 1.09 has been tested in-game. This update adds no new thprac integration.
+
 - **Added support for th06c v1.03b alongside v1.03a** (`66c8798`)
 
   Both builds report the same internal version number, but some functions and game state data moved in v1.03b. The loader and patch identify each build automatically and select the corresponding address table. Both builds share the same frame interpolation, frame limiting and replay controls. Both have been tested in-game. Other builds remain unverified.
