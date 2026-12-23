@@ -36,6 +36,7 @@ void Select(X64Game game) {
 	case X64Game::Th06ncV107a:
 	case X64Game::Th06ncV107b:
 	case X64Game::Th06ncV108:
+	case X64Game::Th06ncV109:
 		active = &th06nc;
 		break;
 	default:

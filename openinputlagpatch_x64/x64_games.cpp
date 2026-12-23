@@ -44,6 +44,13 @@ const X64GameVersion versions[] = {
 		"v1.08",
 	},
 	{
+		X64Game::Th06ncV109,
+		"aaaf4bb974a4e652cd5a7a573af6c28104d5d413d7594df9115358c053f23b55",
+		L"th06nc v1.09",
+		"TH06NC",
+		"v1.09",
+	},
+	{
 		X64Game::Th06cV103a,
 		"581f6c679100eebe2baf33cc786ad8c2d6306b86e0ee1b3cb945692320067ed6",
 		L"th06c v1.03a",
@@ -77,6 +84,10 @@ X64GameDetection match_game_name(const wchar_t* path) {
 	if (_wcsicmp(name, L"th06nc v1.08.exe") == 0 ||
 		_wcsicmp(name, L"th06nc_v1.08.exe") == 0) {
 		return { X64Game::Th06ncV108, false };
+	}
+	if (_wcsicmp(name, L"th06nc v1.09.exe") == 0 ||
+		_wcsicmp(name, L"th06nc_v1.09.exe") == 0) {
+		return { X64Game::Th06ncV109, false };
 	}
 	if (_wcsicmp(name, L"th06c v1.03b.exe") == 0 ||
 		_wcsicmp(name, L"th06c_v1.03b.exe") == 0) {
@@ -141,6 +152,7 @@ const wchar_t* game_steam_appid(X64Game game) {
 	case X64Game::Th06ncV107a:
 	case X64Game::Th06ncV107b:
 	case X64Game::Th06ncV108:
+	case X64Game::Th06ncV109:
 	case X64Game::Th06cV103a:
 		return L"4659620";
 	case X64Game::Th06cV103b:
@@ -159,6 +171,8 @@ X64GamePatchFunction game_patch_function(X64Game game) {
 		return th06nc_install_patches_107b;
 	case X64Game::Th06ncV108:
 		return th06nc_install_patches_108;
+	case X64Game::Th06ncV109:
+		return th06nc_install_patches_109;
 	case X64Game::Th06cV103a:
 		return th06c_install_patches_103a;
 	case X64Game::Th06cV103b:
@@ -173,6 +187,7 @@ ReplayCallback game_replay_callback(X64Game game) {
 	case X64Game::Th06ncV107a:
 	case X64Game::Th06ncV107b:
 	case X64Game::Th06ncV108:
+	case X64Game::Th06ncV109:
 		return th06nc_replay_callback;
 	case X64Game::Th06cV103a:
 	case X64Game::Th06cV103b:
@@ -187,6 +202,7 @@ void x64_apply_replay_fast_rate() {
 	case X64Game::Th06ncV107a:
 	case X64Game::Th06ncV107b:
 	case X64Game::Th06ncV108:
+	case X64Game::Th06ncV109:
 		th06nc_apply_replay_fast_rate();
 		break;
 	case X64Game::Th06cV103a:

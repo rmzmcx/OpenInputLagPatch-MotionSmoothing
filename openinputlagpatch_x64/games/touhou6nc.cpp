@@ -164,6 +164,13 @@ uint8_t kReplayFastBranchOffset;
 bool kInputUpdateIsDetour;
 X64Game game_version;
 
+// v1.09 changes the build metadata and Steam AppID, but shares all hook
+// sites, runtime data and replay layouts with v1.08.
+static bool uses_v108_layout() {
+	return game_version == X64Game::Th06ncV108 ||
+		game_version == X64Game::Th06ncV109;
+}
+
 struct ThpracInterpolationVersion {
 	const char* sha256;
 	uintptr_t game_gui_progress_rva;
@@ -182,7 +189,7 @@ void configure_th06nc_version(X64Game game) {
 		region = {};
 	kGameUpdatesBlockedRva = 0;
 	kTimeStopRva = 0;
-	if (game == X64Game::Th06ncV108) {
+	if (uses_v108_layout()) {
 		kRenderChainRva = 0x26900;
 		kUpdateChainRva = 0x26730;
 		kScreenFlipRva = 0xE0150;
@@ -1377,7 +1384,7 @@ bool replay_is_active(const void* controller) {
 }
 
 void select_simulation_state() {
-	if (game_version != X64Game::Th06ncV108) {
+	if (!uses_v108_layout()) {
 		kTimeStopRva = 0;
 		return;
 	}
@@ -1590,7 +1597,7 @@ int64_t __fastcall replay_indicator_hook(
 		return 0;
 	if (thprac_loaded())
 		return replay_indicator_original(controller, render, extra);
-	if (game_version == X64Game::Th06ncV108 &&
+	if (uses_v108_layout() &&
 		replay_slow_active && replay_slow_native_ready &&
 		replay_rate_text_patch_installed &&
 		replay_rate_text != nullptr) {
@@ -1746,7 +1753,7 @@ bool replay_slow_requested() {
 	// v1.08 keeps the physical action mask in this global during replay. Older
 	// builds replace it with the recorded replay input, which must not trigger
 	// slowdown on its own.
-	if (game_version == X64Game::Th06ncV108 && kInputStateRva != 0)
+	if (uses_v108_layout() && kInputStateRva != 0)
 		input |= *(const uint32_t*)game_address(kInputStateRva);
 	return (input & kInputFocusMask) != 0;
 }
@@ -1878,10 +1885,10 @@ bool install_logic_update_hook() {
 		0x56, 0x57, 0x41, 0x54, 0x41, 0x56,
 	};
 	const uint8_t* expected_prologue =
-		game_version == X64Game::Th06ncV108
+		uses_v108_layout()
 			? expected_prologue_108 : expected_prologue_107;
 	const size_t expected_size =
-		game_version == X64Game::Th06ncV108
+		uses_v108_layout()
 			? sizeof(expected_prologue_108)
 			: sizeof(expected_prologue_107);
 	uint8_t* target = game_address(kUpdateChainRva);
@@ -2301,7 +2308,7 @@ void draw_replay_slow_indicator() {
 		*(const uint32_t*)(ascii + kAsciiQueueCountOffset);
 	*(uint32_t*)(ascii + kAsciiColorOffset) = 0xFFFFFFFFu;
 	Float3 position = kInlineRenderChain ||
-		game_version == X64Game::Th06ncV108
+		uses_v108_layout()
 		? Float3{ 300.0f, 444.0f, 0.0f }
 		: Float3{ 305.0f, 439.0f, 0.0f };
 	((void(__fastcall*)(void*, Float3*, const char*, ...))
@@ -2746,10 +2753,10 @@ void th06nc_install_patches() {
 			0x00, 0x00, 0x48, 0x8B, 0xF9,
 		};
 		const uint8_t* expected_input_task =
-			game_version == X64Game::Th06ncV108
+			uses_v108_layout()
 				? expected_input_task_108 : expected_input_task_107;
 		const size_t expected_input_task_size =
-			game_version == X64Game::Th06ncV108
+			uses_v108_layout()
 				? sizeof(expected_input_task_108)
 				: sizeof(expected_input_task_107);
 		uint8_t* input_task = game_address(kInputTaskRva);
@@ -2798,7 +2805,7 @@ void th06nc_install_patches() {
 			0x40, 0x55, 0x41, 0x56, 0x48, 0x8D, 0x6C, 0x24, 0x98,
 		};
 		const uint8_t* expected_indicator =
-			game_version == X64Game::Th06ncV108
+			uses_v108_layout()
 				? expected_indicator_108
 				: kInlineRenderChain ? expected_indicator_107b
 					: expected_indicator_107a;
@@ -2813,7 +2820,7 @@ void th06nc_install_patches() {
 				replay_indicator_original != nullptr;
 		}
 	}
-	if (game_version == X64Game::Th06ncV108 &&
+	if (uses_v108_layout() &&
 		!install_replay_slow_native_branch()) {
 		printf("TH06NC: replay slow native branch at RVA 0x%llX "
 			"does not match\n",
@@ -2922,7 +2929,7 @@ void th06nc_install_patches() {
 
 	if (kInlineRenderChain) {
 		transition_gate_installed = true;
-	} else if (game_version == X64Game::Th06ncV108) {
+	} else if (uses_v108_layout()) {
 		transition_gate_installed = install_transition_gate_108();
 		if (!transition_gate_installed) {
 			printf("TH06NC: transition gate at RVA 0x26A87 "
@@ -3006,5 +3013,10 @@ void th06nc_install_patches_107b() {
 
 void th06nc_install_patches_108() {
 	Th06nc::configure_th06nc_version(X64Game::Th06ncV108);
+	th06nc_install_patches();
+}
+
+void th06nc_install_patches_109() {
+	Th06nc::configure_th06nc_version(X64Game::Th06ncV109);
 	th06nc_install_patches();
 }

@@ -8,6 +8,7 @@ enum class X64Game {
 	Th06ncV107a,
 	Th06ncV107b,
 	Th06ncV108,
+	Th06ncV109,
 	Th06cV103a,
 	Th06cV103b,
 };
