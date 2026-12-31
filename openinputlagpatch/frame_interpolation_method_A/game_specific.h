@@ -2,8 +2,6 @@
 
 #include "full_redraw.h"
 
-struct ExtraFloatState;
-
 // The stage hooks and the menu fade run inside the original game callbacks.
 namespace FullRedraw {
 	extern bool in_extra;
@@ -14,7 +12,7 @@ namespace FullRedraw {
 	void RestoreText13();
 	void SaveText20();
 	void RestoreText20();
-	bool CanShake20(ExtraFloatState* back, ExtraFloatState* front);
+	void Draw20(void* scene);
 	int BeginMenuFade6();
 	void EndMenuFade6(int after);
 	bool PhotoPass125(IDirect3DDevice9* device, float t);

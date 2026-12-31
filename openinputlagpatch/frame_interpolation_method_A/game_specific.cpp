@@ -149,21 +149,38 @@ void FullRedraw::RestoreText13() {
 	*(unsigned int*)((char*)text + 0x1915C) = th13_text_pool.counter;
 }
 
-bool FullRedraw::CanShake20(ExtraFloatState* back, ExtraFloatState* front) {
-	ExtraFloatState* const states[2] = { back, front };
-	for (int s = 0; s < 2; ++s) {
-		for (int i = 0; i < states[s]->count; ++i) {
-			MEMORY_BASIC_INFORMATION info = {};
-			if (VirtualQuery(states[s]->address + i, &info, sizeof(info)) != sizeof(info))
-				return false;
-			if (info.State != MEM_COMMIT || (info.Protect & (PAGE_READWRITE | PAGE_WRITECOPY)) == 0)
-				return false;
-			const float value = states[s]->address[i];
-			if (!(value > -100.0f && value < 100.0f))
-				return false;
-		}
+// ScreenInf writes into the executable's camera array. The draw callback at
+// 0x4DC7C0 clears three XY pairs in each of groups 0..3, leaving group 5 alone.
+struct Th20Shake {
+	float offsets[4][3][2];
+
+	static void* group(size_t index) {
+		static const DWORD first = th20_rebase(0x005C50E4);
+		return (void*)(first + index * 0x16C);
 	}
-	return true;
+
+	void Save() {
+		for (size_t i = 0; i < _countof(offsets); ++i)
+			memcpy(offsets[i], group(i), sizeof(offsets[i]));
+	}
+
+	void Restore() const {
+		for (size_t i = 0; i < _countof(offsets); ++i)
+			memcpy(group(i), offsets[i], sizeof(offsets[i]));
+	}
+};
+
+void FullRedraw::Draw20(void* scene) {
+	static Th20Shake before, after;
+	if (!in_extra) {
+		before.Save();
+		th20_render_objects(scene);
+		after.Save();
+		return;
+	}
+	before.Restore();
+	th20_render_objects(scene);
+	after.Restore();
 }
 
 void FullRedraw::SaveText20() {
@@ -826,6 +843,36 @@ static void th125_capture_draw_state(Th125DrawSnapshot& snapshot,
 	}
 }
 
+static bool th125_background_matches(const Th125DrawSnapshot& snapshot) {
+	auto* background = *(unsigned char**)0x004B6778;
+	if (background != snapshot.background)
+		return false;
+	if (!snapshot.background_vms_valid)
+		return true;
+	const auto* data = *(const unsigned char**)(background + th125_background_data);
+	return data && *(const short*)(data + 2) == (int)snapshot.background_vm_count &&
+		*(void**)(background + th125_background_vm_pool) == snapshot.background_vms;
+}
+
+// A repeat needs both snapshots to belong to the same objects. Check every
+// slot before rewinding any of them, including slots absent in the first pass.
+static bool th125_snapshots_match() {
+	const auto& start = th125_render_start;
+	const auto& live = th125_live;
+	if (start.text != live.text || live.text != *th125_text_manager ||
+		start.queue != live.queue || live.queue != *th125_sprite_queue ||
+		start.background != live.background || start.background_vms != live.background_vms ||
+		start.background_vm_count != live.background_vm_count ||
+		!th125_background_matches(live))
+		return false;
+	for (size_t i = 0; i < th125_fixed_render_anm_count; ++i) {
+		if (th125_render_start_anms[i] != th125_live_anms[i] ||
+			th125_live_anms[i] != *(void**)th125_fixed_render_anm_slots[i])
+			return false;
+	}
+	return true;
+}
+
 static bool th125_restore_draw_state(
 	const Th125DrawSnapshot& snapshot, const unsigned char* text_storage,
 	const unsigned char* background_vm_storage) {
@@ -858,12 +905,8 @@ static bool th125_restore_draw_state(
 	}
 
 	if (snapshot.background_vms_valid) {
-		void* background = *(void**)0x004B6778;
-		void* vms = background != nullptr
-			? *(void**)((unsigned char*)background + th125_background_vm_pool)
-			: nullptr;
-		if (background == snapshot.background && vms == snapshot.background_vms) {
-			memcpy(vms, background_vm_storage,
+		if (th125_background_matches(snapshot)) {
+			memcpy(snapshot.background_vms, background_vm_storage,
 				snapshot.background_vm_count * th125_background_vm_size);
 		} else {
 			++th125_state_mismatches;
@@ -904,16 +947,11 @@ static void th125_measure_queue_cache_changes() {
 }
 
 static void th125_measure_background_vm_changes() {
-	void* background = *(void**)0x004B6778;
-	void* vms = background != nullptr
-		? *(void**)((unsigned char*)background + th125_background_vm_pool)
-		: nullptr;
 	th125_background_vm_count_seen = th125_live.background_vm_count;
-	if (!th125_live.background_vms_valid || background != th125_live.background ||
-		vms != th125_live.background_vms) {
+	if (!th125_live.background_vms_valid || !th125_background_matches(th125_live)) {
 		return;
 	}
-	const unsigned char* current = (const unsigned char*)vms;
+	const unsigned char* current = (const unsigned char*)th125_live.background_vms;
 	unsigned int changed = 0;
 	const size_t bytes = th125_live.background_vm_count * th125_background_vm_size;
 	for (size_t byte = 0; byte < bytes; ++byte) {
@@ -1363,6 +1401,11 @@ bool FullRedraw::PhotoPass125(IDirect3DDevice9* device, float t) {
 		th125_frame_ready = false;
 		return false;
 	}
+	if (!th125_snapshots_match()) {
+		++th125_state_mismatches;
+		th125_frame_ready = false;
+		return false;
+	}
 
 	D3DVIEWPORT9 live_viewport = {};
 	device->GetViewport(&live_viewport);
@@ -1372,31 +1415,30 @@ bool FullRedraw::PhotoPass125(IDirect3DDevice9* device, float t) {
 	if (live_device_state == nullptr)
 		++th125_live_state_capture_failures;
 
-	// Start from the same state the game's own draw callbacks saw. The text
-	// manager needs more than a record count restored: its draw advances record
-	// lifetimes and compacts the live records in the same pass.
-	if (!th125_restore_draw_state(th125_render_start, th125_render_start_text,
-		th125_render_start_background_vms)) {
-		th125_frame_ready = false;
-		if (live_device_state != nullptr)
-			live_device_state->Release();
-		return false;
-	}
-	if (!th125_restore_fixed_render_anms(th125_render_start_anms,
-		th125_render_start_anm_valid, th125_render_start_anm_data)) {
-		th125_frame_ready = false;
-		if (live_device_state != nullptr)
+	// BeginScene can fail on a lost device. Leave the live game state intact.
+	if (FAILED(device->BeginScene())) {
+		if (live_device_state)
 			live_device_state->Release();
 		return false;
 	}
 
-	if (FAILED(device->BeginScene())) {
+	// Start from the same state the game's own draw callbacks saw. The text
+	// manager needs more than a record count restored: its draw advances record
+	// lifetimes and compacts the live records in the same pass.
+	if (!th125_restore_draw_state(th125_render_start, th125_render_start_text,
+		th125_render_start_background_vms) ||
+		!th125_restore_fixed_render_anms(th125_render_start_anms,
+			th125_render_start_anm_valid, th125_render_start_anm_data)) {
+		// A slot changed after the preflight. Undo all writes to surviving
+		// objects before abandoning this batch. No device state was set yet.
+		th125_frame_ready = false;
+		th125_restore_fixed_render_anms(th125_live_anms, th125_live_anm_valid,
+			th125_live_anm_data);
 		th125_restore_draw_state(th125_live, th125_live_text,
 			th125_live_background_vms);
-		if (live_device_state != nullptr)
+		device->EndScene();
+		if (live_device_state)
 			live_device_state->Release();
-		if (live_viewport.Width != 0)
-			device->SetViewport(&live_viewport);
 		return false;
 	}
 	th125_reset_sprite_queue();

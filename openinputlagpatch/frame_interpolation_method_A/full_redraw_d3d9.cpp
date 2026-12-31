@@ -1032,30 +1032,6 @@ static unsigned char* th20_tool_frame_address = (unsigned char*)th20_rebase(0x00
 static unsigned char* th20_tool_draw_address = (unsigned char*)th20_rebase(0x00412CEA);
 
 // ---------------------------------------------------------------------------
-// The screen shake
-// ---------------------------------------------------------------------------
-// The game shakes the screen by adding a pair of offsets to what the stage's background layers draw
-// with: two Float2s, one per layer, at 0xE950E4 and 0xE95250. They were found by diffing the
-// process's writable data around a shaking spell - each pair goes from (+-6,+-6) to (0,0) inside the
-// game's own draw pass, and the first vertex of the sprite queue moves by exactly that much in the
-// pass that loses it.
-//
-// The clear is deliberate on the game's part: a pass applies the offset and then zeroes it, so the
-// next pass does not apply it twice. That is fine for a game that draws once per frame, but an extra
-// presentation starts from the cleared value and draws the frame without any shake - one shaken
-// picture and two still ones per frame, which is what made the shake read as weaker.
-//
-// The values are therefore taken where the game's own pass starts and put back around every extra
-// pass, the same way th08's AnmManager::screenShakeOffset is handled (games/touhou8.cpp,
-// th8_scene_shake). They are plain struct fields in the object heap, so there is no vtable in front
-// of them to walk from; the addresses are checked before use (committed, writable, small finite
-// values) and nothing is written when they do not look right, so a build where the layout moved
-// loses the shake instead of corrupting something.
-static ExtraFloatState th20_shake_back = { (float*)0x00E950E4, 2 };
-
-static ExtraFloatState th20_shake_front = { (float*)0x00E95250, 2 };
-
-// ---------------------------------------------------------------------------
 // Frame interpolation: the stage object's transition state
 // ---------------------------------------------------------------------------
 //
@@ -1096,7 +1072,6 @@ struct Scene {
 	bool transforms;
 	DWORD context;
 	DWORD offset[2];
-	bool shake_valid;
 };
 
 // Only the detected executable supplies addresses. Late games relocate their
@@ -1133,7 +1108,6 @@ struct Layout {
 	void* context;
 	void* manager_slot;
 	size_t offset;
-	bool (*can_shake)(ExtraFloatState*, ExtraFloatState*);
 };
 
 static Scene scene;
@@ -1238,11 +1212,11 @@ static const Layout* select_layout() {
 			nullptr, nullptr, 0 },
 		{ TouhouGame::Th20, th20_device, th20_tool_frame_address, th20_tool_draw_address,
 			th20_project, th20_restore_positions, th20_stage_states,
-			{ SaveText20, RestoreText20 }, &th20_shake_back, &th20_shake_front,
+			{ SaveText20, RestoreText20 }, nullptr, nullptr,
 			[] { th20_reset_sprite_queue(*th20_sprite_manager); }, nullptr, th20_render_flag,
 			[](IDirect3DDevice9*) { th20_flush_sprite_queue(th20_renderer); },
-			[] { th20_anm_mark_layers_dirty(); th20_render_objects(*th20_scene); }, [] { th20_draw_sprite_queue(*th20_sprite_manager); },
-			nullptr, nullptr, 0, CanShake20 },
+			[] { th20_anm_mark_layers_dirty(); Draw20(*th20_scene); }, [] { th20_draw_sprite_queue(*th20_sprite_manager); },
+			nullptr, nullptr, 0 },
 	};
 	const auto game = detect_game();
 	for (const auto& layout : layouts)
@@ -1274,9 +1248,6 @@ static void save_scene(const Layout& layout) {
 		ToolState::WatchFrameReady(layout.tool_frame, layout.tool_draw);
 
 	layout.text.save();
-	scene.shake_valid = !layout.can_shake || layout.can_shake(layout.shake, layout.front);
-	if (!scene.shake_valid)
-		return;
 	if (layout.shake)
 		extra_float_state_save(layout.shake);
 	if (layout.front)
@@ -1288,15 +1259,14 @@ static void draw_scene(const Layout& layout) {
 		return;
 	extra_range_states_save(layout.stages);
 	in_extra = true;
-	const bool shake = scene.shake_valid;
-	if (shake && layout.shake)
+	if (layout.shake)
 		extra_float_state_begin(layout.shake);
-	if (shake && layout.front)
+	if (layout.front)
 		extra_float_state_begin(layout.front);
 	layout.draw();
-	if (shake && layout.front)
+	if (layout.front)
 		extra_float_state_end(layout.front);
-	if (shake && layout.shake)
+	if (layout.shake)
 		extra_float_state_end(layout.shake);
 	if (layout.game == TouhouGame::Th19)
 		th19_player_check_draw_cache();
@@ -1392,6 +1362,6 @@ void __fastcall Th20FullRedraw::Render(void* scene) {
 	th20_anm_mark_layers_dirty();
 	if (const auto* layout = FullRedraw::current())
 		FullRedraw::save_scene(*layout);
-	th20_render_objects(scene);
+	FullRedraw::Draw20(scene);
 	th20_text_records_after = th20_text_count();
 }
