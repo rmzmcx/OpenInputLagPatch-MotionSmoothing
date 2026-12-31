@@ -786,7 +786,7 @@ static HRESULT th143_present_hook() {
 	Limiter::MarkFrameWorkEnd();
 
 	using FrameInterpolation::Result;
-	FrameInterpolation::Run(SUCCEEDED(result), base, Limiter::FrameWork().QuadPart, [&](float t) {
+	FrameInterpolation::Run(SUCCEEDED(result), base, [&](float t) {
 		return FullRedraw::Present9(t) ? Result::Presented : Result::Skip;
 	});
 

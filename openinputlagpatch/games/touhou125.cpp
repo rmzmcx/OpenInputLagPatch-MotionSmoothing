@@ -930,7 +930,7 @@ static HRESULT th125_present_hook() {
 	Limiter::MarkFrameWorkEnd();
 
 	using FrameInterpolation::Result;
-	FrameInterpolation::Run(SUCCEEDED(result) && th125_frame_ready, base, Limiter::FrameWork().QuadPart, [&](float t) {
+	FrameInterpolation::Run(SUCCEEDED(result) && th125_frame_ready, base, [&](float t) {
 		return FullRedraw::Present9(t, device) ? Result::Presented : Result::Stop;
 	});
 	th125_release_background_surface();

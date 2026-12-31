@@ -1062,7 +1062,7 @@ static HRESULT th16_present_hook() {
 	ToolState::WatchFrameDrawn();
 
 	using FrameInterpolation::Result;
-	FrameInterpolation::Run(SUCCEEDED(result), base, Limiter::FrameWork().QuadPart, [&](float t) {
+	FrameInterpolation::Run(SUCCEEDED(result), base, [&](float t) {
 		FullRedraw::Present9(t);
 		return Result::Presented;
 	});

@@ -20,8 +20,7 @@ LARGE_INTEGER Limiter::blt_prepare_time;
 LARGE_INTEGER Limiter::perf_freq;
 ReplayCallback Limiter::replay_callback = nullptr;
 LARGE_INTEGER Limiter::frame_start;
-LARGE_INTEGER Limiter::frame_end;
-LARGE_INTEGER Limiter::frame_work;
+LONGLONG Limiter::frame_deadline;
 static HWND display_window;
 static bool refresh_queried;
 bool Limiter::replay_skipping = false;
@@ -66,7 +65,7 @@ void Limiter::Initialize(ReplayCallback callback) {
 
 	last_wait_amount.QuadPart = 0;
 	frame_start.QuadPart = 0;
-	frame_end.QuadPart = 0;
+	frame_deadline = 0;
 
 	initialized = true;
 }
@@ -170,15 +169,25 @@ inline void half_spin_wait(__int64 target) {
 
 // Re-reads the current frame-rate target (see limiter.h)
 void Limiter::PollTargetFPS() {
-	if (initialized)
+	if (initialized) {
+		const LONGLONG period = wait_amount.QuadPart;
 		UpdateTargetFPS();
+		if (period != wait_amount.QuadPart)
+			frame_deadline = 0;
+	}
+}
+
+LONGLONG Limiter::TakeFrameDeadline() {
+	const LONGLONG deadline = frame_deadline;
+	frame_deadline = 0;
+	return deadline;
 }
 
 // TODO: Implement https://blat-blatnik.github.io/computerBear/making-accurate-sleep-function/
 
 // A late wake-up leaves less time to draw, even when the planned target fit.
-bool Limiter::WaitForExtra(LARGE_INTEGER target, LONGLONG latest_start) {
-	if (latest_start && target.QuadPart > latest_start)
+bool Limiter::WaitForExtra(LARGE_INTEGER target, LONGLONG latest_start, LARGE_INTEGER& started) {
+	if (target.QuadPart > latest_start)
 		return false;
 	switch (Config::Sleep) {
 		case SleepType::Spin:
@@ -188,9 +197,8 @@ bool Limiter::WaitForExtra(LARGE_INTEGER target, LONGLONG latest_start) {
 			half_spin_wait(target.QuadPart);
 			break;
 	}
-	LARGE_INTEGER now;
-	QueryPerformanceCounter(&now);
-	return !latest_start || now.QuadPart <= latest_start;
+	QueryPerformanceCounter(&started);
+	return started.QuadPart <= latest_start;
 }
 
 // How long one of the limiter's frames is (see limiter.h)
@@ -296,11 +304,6 @@ LARGE_INTEGER Limiter::FrameStart() {
 	return frame_start;
 }
 
-// How long the game's own part of the last frame took (see limiter.h)
-LARGE_INTEGER Limiter::FrameWork() {
-	return frame_work;
-}
-
 // Same as Tick, but waits for a specific amount of time instead of the limiter's own schedule.
 // th19 and th20 keep a clock of their own and only run a frame once that clock says one is due.
 // Instead of building a schedule of its own - which can and does end up out of phase with the
@@ -323,7 +326,6 @@ void Limiter::TickUntil(double seconds) {
 		__int64 frame_end_time = frame_work_end.QuadPart != 0 ? frame_work_end.QuadPart : now.QuadPart;
 		frame_work_end.QuadPart = 0;
 		__int64 frame_elapsed = frame_end_time - frame_start.QuadPart;
-		frame_work.QuadPart = frame_elapsed;
 		// The render time line is one of the overlay's two readouts and can be turned off on its own
 		// (see Config::ShowOverlay); frame_num is counted either way, the limiter paces by it
 		const bool show_time_text = (++frame_num % 30) == 0 && (Config::ShowOverlay & 2) != 0;
@@ -340,9 +342,12 @@ void Limiter::TickUntil(double seconds) {
 	UpdateTargetFPS();
 
 	// Wait out whatever the game's clock says is left of the frame
+	frame_deadline = 0;
 	if (seconds > 0.0) {
 		LARGE_INTEGER target;
 		target.QuadPart = now.QuadPart + (LONGLONG)(seconds * (double)perf_freq.QuadPart);
+		// th19/th20 supply the scheduled boundary, independent of Tick's timeline.
+		frame_deadline = target.QuadPart + wait_amount.QuadPart;
 
 		switch (Config::Sleep) {
 			case SleepType::Spin:
@@ -379,7 +384,6 @@ void Limiter::Tick() {
 		__int64 frame_end_time = frame_work_end.QuadPart != 0 ? frame_work_end.QuadPart : now.QuadPart;
 		frame_work_end.QuadPart = 0;
 		frame_elapsed = frame_end_time - frame_start.QuadPart;
-		frame_work.QuadPart = frame_elapsed;
 
 		// See the note on the same block in TickUntil above: the render time line can be off on its own
 		if ((Config::ShowOverlay & 2) != 0 && frame_num % 30 == 0) {
@@ -424,8 +428,12 @@ void Limiter::Tick() {
 		QueryPerformanceCounter(&cur_time);
 		start_time.QuadPart = cur_time.QuadPart;
 		frame_num = 0;
+		target = start_time.QuadPart - (temp_fps_change ? 0 : blt_prepare_time.QuadPart);
 	}
 
+	// A late wake-up consumes time from the current frame. It must not shift
+	// the next scheduled tick, including the first tick after a resync.
+	frame_deadline = target + wait_amount.QuadPart;
 	// Record the frame start time
 	QueryPerformanceCounter(&frame_start);
 }

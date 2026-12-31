@@ -11,16 +11,15 @@ struct Layout {
 	void (*project)(float);
 	bool (*draw)();
 	void (*end)(DrawState&);
-	bool check_before_snapshot;
 };
 
 const Layout th06c = {
 	Th06c::interpolation_eligible, BeginC, Th06c::prepare_extra_draw,
-	Th06c::project, DrawC, EndC, true
+	Th06c::project, DrawC, EndC
 };
 const Layout th06nc = {
 	Th06nc::interpolation_eligible, BeginNC, nullptr,
-	Th06nc::project, DrawNC, nullptr, false
+	Th06nc::project, DrawNC, nullptr
 };
 const Layout* active;
 }
@@ -48,9 +47,9 @@ unsigned int Present11(LARGE_INTEGER base) {
 	if (!active)
 		return 0;
 	const Layout& pass = *active;
-	auto batch = FrameInterpolation::Begin(pass.eligible(), base, pass.check_before_snapshot);
-	if (!batch.count)
-		return 0;
+	auto batch = FrameInterpolation::Begin(pass.eligible(), base);
+	if (!batch.count || !FrameInterpolation::CanSaveSnapshot(batch))
+		return batch.count;
 
 	DrawState state = {};
 	if (!pass.begin(state))
@@ -61,8 +60,12 @@ unsigned int Present11(LARGE_INTEGER base) {
 		pass.project(t);
 		return pass.draw();
 	});
-	if (pass.end)
+	if (pass.end) {
+		LARGE_INTEGER started;
+		QueryPerformanceCounter(&started);
 		pass.end(state);
+		batch.budget->Restored(started);
+	}
 	// Diagnostics distinguish scheduled extras from completed screen flips.
 	return batch.count;
 }

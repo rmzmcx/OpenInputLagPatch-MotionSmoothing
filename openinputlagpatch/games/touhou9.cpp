@@ -788,7 +788,7 @@ char th9_present_hook() {
 
     using FrameInterpolation::Result;
     unsigned int presents = 1;
-    th9_diag_last_extras = FrameInterpolation::Run(th9_drew_frame, base, base.QuadPart - Limiter::FrameStart().QuadPart, [&](float t) {
+    th9_diag_last_extras = FrameInterpolation::Run(th9_drew_frame, base, [&](float t) {
         FullRedraw::Present8(t);
         return Result::Presented;
     }, presents, nullptr, 0);

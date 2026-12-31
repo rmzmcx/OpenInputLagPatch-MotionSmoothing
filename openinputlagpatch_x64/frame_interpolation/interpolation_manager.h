@@ -6,7 +6,8 @@
 namespace FrameInterpolation {
 	double Phase();
 	void ResetPhase();
-	Batch Begin(bool eligible, LARGE_INTEGER base, bool check_before_snapshot);
+	Batch Begin(bool eligible, LARGE_INTEGER base);
+	bool CanSaveSnapshot(const Batch& batch);
 
 	// The caller owns the draw state for the whole batch, including early exits.
 	template<class Draw>
@@ -15,6 +16,7 @@ namespace FrameInterpolation {
 		while (batch.Next(t)) {
 			if (!draw(t))
 				return;
+			batch.budget->Completed(batch.started);
 			InterpolationDiag::NoteCompleted();
 		}
 		if (batch.index < batch.count)

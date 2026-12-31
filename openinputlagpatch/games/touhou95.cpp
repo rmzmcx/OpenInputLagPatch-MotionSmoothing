@@ -1055,7 +1055,7 @@ static int th95_present_hook() {
     present_time[0] = base;
 
     using FrameInterpolation::Result;
-    FrameInterpolation::Run(th95_drew_frame, base, base.QuadPart - Limiter::FrameStart().QuadPart, [&](float t) {
+    FrameInterpolation::Run(th95_drew_frame, base, [&](float t) {
         FullRedraw::Present8(t);
         return Result::Presented;
     }, presents, present_time);

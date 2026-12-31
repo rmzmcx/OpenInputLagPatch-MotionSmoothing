@@ -779,7 +779,7 @@ static HRESULT th15_present_hook() {
 
 	using FrameInterpolation::Result;
 	const bool ready = SUCCEEDED(result) && (!th15_cached || Th15LayerCache::Ready());
-	FrameInterpolation::Run(ready, base, Limiter::FrameWork().QuadPart, [](float t) {
+	FrameInterpolation::Run(ready, base, [](float t) {
 		const bool ok = th15_cached ? Th15LayerCache::Present(t) : FullRedraw::Present9(t);
 		return ok ? Result::Presented : Result::Stop;
 	});

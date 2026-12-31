@@ -31,8 +31,10 @@ public:
 	static void CountGameFrame();
 	static float MeasuredFps();
 
-	// Zero means there is no work estimate yet.
-	static bool WaitForExtra(LARGE_INTEGER target, LONGLONG latest_start);
+	// Each paced frame supplies at most one batch, including games that skip
+	// TickUntil when their own clock is behind.
+	static LONGLONG TakeFrameDeadline();
+	static bool WaitForExtra(LARGE_INTEGER target, LONGLONG latest_start, LARGE_INTEGER& started);
 	static void Resync();
 
 	// The games with frame interpolation present more than once per frame. The extra presentations
@@ -56,14 +58,10 @@ public:
 	static void SetDisplayWindow(HWND window);
 	static unsigned int DisplayRefresh();
 
-	// Where the current frame started, i.e. where the limiter's wait for it ended. The frame
-	// interpolation spreads the extra presentations over the frame starting from here, so they
-	// can't push the frame past its own length (which would make the limiter fall behind).
+	// Actual wake-up, used to seed the first extra draw estimate.
 	static LARGE_INTEGER FrameStart();
 
-	// How long the game's own part of the last frame took. The extra presentations cost about as
-	// much as the game's own pass does, so the interpolation uses this to tell whether there is
-	// still room for another presentation before the frame is over.
+	// Original frame work for diagnostics, excluding extra presentations.
 	static LARGE_INTEGER FrameWork();
 
 	static bool SetGameFPS(int fps);
@@ -101,7 +99,7 @@ private:
 	static LARGE_INTEGER perf_freq;
 	static ReplayCallback replay_callback;
 	static LARGE_INTEGER frame_start;
-	static LARGE_INTEGER frame_end;
 	static LARGE_INTEGER frame_work;
+	static LONGLONG frame_deadline;
 	static bool replay_skipping;
 };

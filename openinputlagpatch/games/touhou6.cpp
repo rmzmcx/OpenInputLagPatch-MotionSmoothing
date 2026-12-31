@@ -1639,7 +1639,7 @@ static void th6_present_hook() {
     // nothing to add while the presents are being thinned out - that is there to keep a frame rate above
     // the display's from being throttled by its presents, and extras would undo it
     using FrameInterpolation::Result;
-    th6_last_extra_presentations = FrameInterpolation::Run(th6_drew_frame && th6_interpolating, base, base.QuadPart - Limiter::FrameStart().QuadPart, [&](float t) {
+    th6_last_extra_presentations = FrameInterpolation::Run(th6_drew_frame && th6_interpolating, base, [&](float t) {
         FullRedraw::Present8(t);
         return Result::Presented;
     });

@@ -1902,14 +1902,6 @@ static HRESULT th19_present_hook() {
 		th19_lasers_measure();
 	}
 
-	// Where the game's own part of this frame started, so the extras can tell whether they still
-	// fit before the next frame is due. The limiter's own FrameWork() can't be used here: th19 is
-	// paced through TickUntil, which doesn't have the game report where its frame ended, so it
-	// would count the previous frame's extra presentations as this frame's work and drop them.
-	LARGE_INTEGER frame_start = Limiter::FrameStart();
-	LARGE_INTEGER game_work;
-	game_work.QuadPart = base.QuadPart - frame_start.QuadPart;
-
 	// With interpolation off there is no extra render pass to mark the layer index dirty. Do it
 	// here at the end of the frame, the way the old present-polling path did.
 	if (!interpolating && Config::BetterRenderPipeline)
@@ -1928,7 +1920,7 @@ static HRESULT th19_present_hook() {
 	ToolState::WatchFrameDrawn();
 
 	using FrameInterpolation::Result;
-	FrameInterpolation::Run(SUCCEEDED(result), base, game_work.QuadPart, [&](float t) {
+	FrameInterpolation::Run(SUCCEEDED(result), base, [&](float t) {
 		FullRedraw::Present9(t);
 		return Result::Presented;
 	});

@@ -1364,7 +1364,7 @@ static HRESULT th10_present_hook() {
 	present_time[0] = base;
 
 	using FrameInterpolation::Result;
-	FrameInterpolation::Run(SUCCEEDED(result), base, Limiter::FrameWork().QuadPart, [&](float t) {
+	FrameInterpolation::Run(SUCCEEDED(result), base, [&](float t) {
 		FullRedraw::Present9(t, device);
 		return Result::Presented;
 	}, presents, present_time);

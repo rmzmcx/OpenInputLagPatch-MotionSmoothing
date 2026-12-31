@@ -8,31 +8,28 @@ namespace FrameInterpolation {
 	}
 
 	void ResetPhase() {
-		schedule.phase = 0.0;
+		schedule = {};
 	}
 
-	Batch Begin(bool eligible, LARGE_INTEGER base, bool check_before_snapshot) {
-		Batch batch = {};
-		batch.count = schedule.Plan(eligible ? Limiter::PresentRate() : 0,
-			Limiter::game_fps, batch.spacing);
+	Batch Begin(bool eligible, LARGE_INTEGER base) {
+		Batch batch = schedule.Plan(eligible ? Limiter::PresentRate() : 0,
+			Limiter::game_fps, base);
 		InterpolationDiag::NotePlan(batch.count);
-		if (!batch.count)
-			return batch;
-
-		const LONGLONG start = Limiter::FrameStart().QuadPart;
-		const LONGLONG work = base.QuadPart - start;
-		batch.base = base;
-		batch.latest_start = LatestStart(start, work);
-		if (check_before_snapshot) {
-			if (!start || work < 0)
-				return {};
-			if (!work)
-				batch.latest_start = start + Limiter::FrameWait().QuadPart;
-			if (base.QuadPart + batch.spacing.QuadPart > batch.latest_start) {
-				InterpolationDiag::NoteLate(batch.count);
-				return {};
-			}
-		}
 		return batch;
+	}
+
+	bool CanSaveSnapshot(const Batch& batch) {
+		// Both renderers save a snapshot before waiting. Time spent saving it
+		// is already reflected in the actual wake-up checked by Batch::Next.
+		LARGE_INTEGER now;
+		QueryPerformanceCounter(&now);
+		const LONGLONG latest = batch.deadline - batch.budget->Required();
+		if (batch.base.QuadPart + batch.spacing.QuadPart > latest || now.QuadPart > latest) {
+			if (batch.deadline)
+				batch.budget->MissedBatch();
+			InterpolationDiag::NoteLate(batch.count);
+			return false;
+		}
+		return true;
 	}
 }
