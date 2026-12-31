@@ -7,6 +7,20 @@ Changes made on top of upstream [OpenInputLagPatch](https://github.com/khang06/O
 Only changes that have been tested in-game and confirmed working are listed here, so this file
 is also the record of what has actually been verified rather than just what was attempted.
 
+## 2027-01-01
+
+### Fixed
+
+- **Fixed weaker screen shake with frame interpolation enabled in th20** (`a74f4db`)
+
+  When the game loaded at a different address, the patch read the shake offsets from the wrong location. It now locates all four groups of camera offsets relative to the game’s load address. Extra frames reproduce the original frame’s shake and restore the state left by the original draw.
+
+- **Fixed incomplete state restoration when an extra draw was interrupted in th12.5** (`a74f4db`)
+
+  Replacing a draw object or failing to begin a scene could leave text, backgrounds or animations in an earlier state. The patch now checks the objects and waits for the scene to begin successfully before rewinding them. If an object changes during the rewind, the patch restores the remaining valid objects and stops the batch.
+
+  Both fixes were verified in-game. Failed Present calls are still counted as before.
+
 ## 2026-12-15
 
 ### Fixed
