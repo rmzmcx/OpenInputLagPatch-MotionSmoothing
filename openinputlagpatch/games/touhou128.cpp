@@ -5,7 +5,13 @@
 #include "d3d9_hook.h"
 #include "config.h"
 #include "pixel_snapping.h"
-#include "frame_interpolation_method_A/pool_projection.h"
+#include "overlay.h"
+#include "frame_interpolation/interpolation_diag.h"
+#include "frame_interpolation/player_interpolation.h"
+#include "frame_interpolation/projectile_motion.h"
+#include "frame_interpolation/sprite_motion.h"
+#include "frame_interpolation_method_A/game_specific.h"
+#include "touhou128_render.h"
 #include "touhou128.h"
 
 using namespace Touhou128;
@@ -136,6 +142,27 @@ static void th128_install_bullet_pixel_snapping() {
 	th128_pixel_snapping_patched = 1;
 }
 
+static void th128_install_interpolation() {
+	constexpr DWORD site = 0x454D32, flip = 0x454D96, fade = 0x4043B0;
+	if (*(BYTE*)site != 0xE8 || site + 5 + *(DWORD*)(site + 1) != 0x468460 ||
+		*(BYTE*)flip != 0xA1 || *(DWORD*)(flip + 1) != 0x4D2E70 ||
+		*(WORD*)(flip + 17) != 0xD2FF ||
+		*(WORD*)fade != 0x8D0F || fade + 6 + *(DWORD*)(fade + 2) != 0x4044BE) {
+		printf("Skipping th128 interpolation: unexpected render, Present or fade site\n");
+		return;
+	}
+	overlay_set_present_rate_follow_text(true);
+	patch_jmp(fade, FullRedraw::Fade128);
+	patch_call(site, FullRedraw::Render9);
+	BYTE tail[14];
+	memset(tail, 0x90, sizeof(tail));
+	// The device reset path expects the zero left in ESI by the original call setup.
+	tail[0] = 0x33;
+	tail[1] = 0xF6;
+	patch_call(flip, FullRedraw::PresentFrame9);
+	patch_bytes(flip + 5, tail, sizeof(tail));
+}
+
 void th128_install_patches() {
 	{
 		// Skip the original frame limiter
@@ -169,7 +196,7 @@ void th128_install_patches() {
 	}
 	if (Config::FixBulletPixelSnapping)
 		th128_install_bullet_pixel_snapping();
-	PoolProjection::Install128(th128_paused);
+	th128_install_interpolation();
 }
 
 // PauseInf stays allocated for the game's lifetime; its state at +4 is zero while the pause
@@ -191,4 +218,185 @@ FPSTarget th128_replay_callback() {
 			return FPSTarget::ReplaySkip;
 	}
 	return FPSTarget::Game;
+}
+
+namespace {
+using namespace FrameInterpolation;
+
+char* manager;
+char* player;
+char* bullets;
+char* lasers;
+const float* const timeScale = (float*)0x4B6F58;
+const BYTE* const skipped = (BYTE*)0x4D304E;
+
+SpriteSample focus[2], options[16], shots[512];
+SpriteBatch<_countof(focus) + _countof(options) + _countof(shots)> sprites;
+SavedPositions<2, 3> body;
+SavedPositions<3, 3> movedBullets[2000];
+LaserPosition movedLasers[256];
+unsigned optionCount, shotCount, bulletCount, laserCount;
+bool projectBody;
+
+unsigned nextInput() {
+	auto* replay = *CReplayManager::InstancePtr;
+	if (!replay || replay->mode != 1)
+		return PlayerInterpolation::PollWithoutState<0x230>(
+			(int(__cdecl*)())0x468E20, (void*)0x4DAFF8);
+	const char* base = (const char*)replay;
+	const int stage = *(const int*)(base + 940);
+	if (stage < 0 || stage >= 17)
+		return 0;
+	return PlayerInterpolation::ReplayRecord(base + 316 + 36 * stage);
+}
+
+PlayerInterpolation::Step predictPlayer() {
+	using namespace PlayerInterpolation;
+	if (*(int*)(player + 0xF78) != 1)
+		return {};
+	auto controls = StandardControls(nextInput(), InputState::Focus);
+	char* hud = *(char**)0x4B8948;
+	controls.focus = hud && *(int*)(hud + 0xC0) && *(int*)(player + 0xF98) >= 4 &&
+		(controls.focus || *(int*)(player + 0x43914) >= 12);
+	auto* speed = (int*)(player + 0xEE0);
+	auto step = FromSpeeds(controls.direction, controls.focus, speed[0], speed[1], speed[2], speed[3]);
+	return ScaledStep(step, *(float*)(player + 0x87B0), *timeScale, body.saved[0]);
+}
+
+void measure(SpriteSample& sample, unsigned frame, DWORD id) {
+	if (!id)
+		return;
+	// 0x467420 expects the ANM manager in EDX and the ID on the stack.
+	char* vm = ((char*(__fastcall*)(void*, void*, DWORD))0x467420)(nullptr, manager, id);
+	sprites.Track(sample, frame, vm, id, 0x464);
+}
+
+// Follow the six actual draw lists. Only the source position is projected,
+// but the game also writes the rendered coordinates into its sprite VMs.
+void advanceBullets(float step) {
+	if (!bullets)
+		return;
+	for (unsigned layer = 0; layer < 6; ++layer) {
+		char* bullet = *(char**)(bullets + 0x14 + 4 * layer);
+		for (unsigned n = 0; bullet && n < _countof(movedBullets); ++n, bullet = *(char**)(bullet + 0xA30)) {
+			const DWORD offset = DWORD(bullet) - DWORD(bullets) - 0x64;
+			if (offset % 0x11B8 || offset / 0x11B8 >= _countof(movedBullets))
+				break;
+			// 0x40ED2A retires a frozen bullet through 0x407FB0. The ice
+			// has its own sprite and the retired slot may still contain velocity.
+			const auto state = *(unsigned short*)(bullet + 0xA2A);
+			if (!state || (*bullet & 8))
+				continue;
+			const float factor = BulletStepFactor(state, *(int*)(bullet + 0x1188));
+			if (!factor)
+				continue;
+			if (bulletCount == _countof(movedBullets))
+				return;
+			auto& saved = movedBullets[bulletCount++];
+			saved.address[0] = (float*)(bullet + 0x9D8);
+			saved.address[1] = (float*)(bullet + 0x460);
+			saved.address[2] = (float*)(bullet + 0x948);
+			saved.Capture();
+			AdvancePosition(saved.address[0], (float*)(bullet + 0x9E4), step * factor);
+		}
+	}
+}
+
+void advanceLasers(float step) {
+	if (!lasers)
+		return;
+	char* laser = *(char**)(lasers + 0x18);
+	for (unsigned i = 0; laser && i < _countof(movedLasers); ++i, laser = *(char**)(laser + 8)) {
+		const DWORD type = *(DWORD*)laser;
+		if (*(int*)(laser + 0xC) == 1 || (type != 0x4A2C1C && type != 0x4A2CEC))
+			continue;
+		auto& saved = movedLasers[laserCount++];
+		saved.Capture((float*)(laser + 0x50));
+		const float speed = *(float*)(laser + 0x74);
+		if (type == 0x4A2C1C)
+			saved.Line(step, speed, *(float*)(laser + 0x5D0), *(float*)(laser + 0x5D8), *(float*)(laser + 0x78));
+		else
+			saved.Infinite(step, (float*)(laser + 0x5CC), *(float*)(laser + 0x5DC), speed, *(float*)(laser + 0x5E0));
+	}
+}
+}
+
+void th128_capture_objects() {
+	manager = *(char**)0x4D2E50;
+	player = *(char**)0x4B8A80;
+	bullets = *(char**)0x4B8930;
+	lasers = *(char**)0x4B8A60;
+}
+
+bool th128_objects_current() {
+	return manager && manager == *(char**)0x4D2E50 && player == *(char**)0x4B8A80 &&
+		bullets == *(char**)0x4B8930 && lasers == *(char**)0x4B8A60;
+}
+
+void th128_measure_sprites(unsigned frame) {
+	sprites.count = optionCount = shotCount = 0;
+	projectBody = false;
+	if (!player || th128_paused())
+		return;
+	projectBody = Config::InterpolatePlayerBody != FALSE;
+	if (projectBody) {
+		body.address[0] = (float*)(player + 0xECC);
+		body.address[1] = (float*)(player + 0x478);
+		body.address[2] = (float*)(player + 0x960);
+		measure(focus[0], frame, *(DWORD*)(player + 0x87A8));
+		measure(focus[1], frame, *(DWORD*)(player + 0x87AC));
+		for (unsigned i = 0; i < 8; ++i) {
+			char* option = player + 0x87B4 + i * 0xE4;
+			if (!*(int*)option)
+				continue;
+			const auto before = sprites.count;
+			measure(options[2 * i], frame, *(DWORD*)(option + 0xB0));
+			measure(options[2 * i + 1], frame, *(DWORD*)(option + 0xB4));
+			optionCount += sprites.count != before;
+		}
+	}
+	if (Config::InterpolatePlayerShots) {
+		for (unsigned i = 0; i < 256; ++i) {
+			char* shot = player + 0xFA8 + i * 0x78;
+			if (!*(int*)(shot + 0x48))
+				continue;
+			const auto before = sprites.count;
+			measure(shots[2 * i], frame, *(DWORD*)(shot + 0x4C));
+			measure(shots[2 * i + 1], frame, *(DWORD*)(shot + 0x50));
+			shotCount += sprites.count != before;
+		}
+	}
+}
+
+void th128_project(float t) {
+	bulletCount = laserCount = 0;
+	if (projectBody) {
+		body.Capture();
+		const auto step = predictPlayer();
+		body.address[0][0] += t * step.x;
+		body.address[0][1] += t * step.y;
+	}
+	sprites.Apply(t);
+	char* game = *(char**)0x4B8954;
+	const DWORD flags = game ? *(DWORD*)(game + 0x60) : 0;
+	if (Config::InterpolateBulletsAndLasers && !th128_paused() && !(flags & 0x405)) {
+		const float step = FrameInterpolation::ProjectileStep(t, *skipped, *timeScale, true);
+		advanceBullets(step);
+		if (!(flags & 2))
+			advanceLasers(step);
+	}
+	InterpolationDiag::Report(projectBody, optionCount, shotCount, bulletCount, laserCount);
+}
+
+void th128_restore_positions() {
+	if (lasers == *(char**)0x4B8A60)
+		for (unsigned i = laserCount; i; --i)
+			movedLasers[i - 1].Restore();
+	if (bullets == *(char**)0x4B8930)
+		for (unsigned i = bulletCount; i; --i)
+			movedBullets[i - 1].Restore();
+	if (manager == *(char**)0x4D2E50)
+		sprites.Restore();
+	if (projectBody && player == *(char**)0x4B8A80)
+		body.Restore();
 }

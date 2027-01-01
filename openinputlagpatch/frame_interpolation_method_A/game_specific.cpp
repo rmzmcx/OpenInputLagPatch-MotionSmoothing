@@ -28,6 +28,40 @@
 
 bool FullRedraw::in_extra;
 
+// Only the expired branch clears the draw flag. A repeat of an active fade
+// skips the allocation but still executes the original flag and timer setup.
+__declspec(naked) void FullRedraw::Fade128() {
+	__asm {
+		jge expired
+		cmp byte ptr [FullRedraw::in_extra], 0
+		jne repeatDraw
+		push 004043B6h
+		ret
+	repeatDraw:
+		mov edi, 004B6F58h
+		push 00404465h
+		ret
+	expired:
+		push 004044BEh
+		ret
+	}
+}
+__declspec(naked) void FullRedraw::Fade165() {
+	__asm {
+		jge expired
+		cmp byte ptr [FullRedraw::in_extra], 0
+		jne repeatDraw
+		push 0040A08Bh
+		ret
+	repeatDraw:
+		push 0040A16Ah
+		ret
+	expired:
+		push 0040A1CCh
+		ret
+	}
+}
+
 // The menus draw their text through two lists of records the game keeps in the text object it holds
 // at [0x4776E0]: the game's own printf-for-text call appends a record to one of them (0x68 bytes
 // each, the first at +0x76C with its count at +0x896C, the second at +0x6F6C with its count at

@@ -8,7 +8,9 @@
 #include "tool_state.h"
 #include "extra_state.h"
 #include "game_specific.h"
-#include "pool_projection.h"
+#include "frame_interpolation/interpolation_manager.h"
+#include "games/touhou128_render.h"
+#include "games/touhou165_render.h"
 #include "games/touhou10_render.h"
 #include "games/touhou11_render.h"
 #include "games/touhou12_render.h"
@@ -1164,6 +1166,10 @@ struct Layout {
 	void* manager_slot;
 	size_t offset;
 	DWORD* active_camera; // camera pointer followed by its index
+	// Games that hook a single Present site can use the common batch driver.
+	void (*capture_objects)();
+	bool (*objects_current)();
+	void (*measure_sprites)(unsigned frame);
 };
 
 static Scene scene;
@@ -1212,7 +1218,7 @@ static const Layout* select_layout() {
 			nullptr, nullptr, 0 },
 		{ TouhouGame::Th128, [] { return *(IDirect3DDevice9**)0x4D2E70; },
 			th128_tool_frame_address, th128_tool_draw_address,
-			PoolProjection::Project, PoolProjection::Restore, stages128,
+			th128_project, th128_restore_positions, stages128,
 			text_ops<text128>(), &shake128, nullptr,
 			(void(*)())0x45EF20, [] {
 				*(DWORD*)0x4D33B4 = 0x4D3184;
@@ -1220,7 +1226,8 @@ static const Layout* select_layout() {
 			}, (DWORD*)0x4D37F8,
 			[](IDirect3DDevice9*) { prepare128(); },
 			[] { ((int(*)())0x468460)(); }, flush128,
-			nullptr, (void*)0x4D2E50, 0xB0, (DWORD*)0x4D33B4 },
+			nullptr, (void*)0x4D2E50, 0xB0, (DWORD*)0x4D33B4,
+			th128_capture_objects, th128_objects_current, th128_measure_sprites },
 		{ TouhouGame::Th13, th13_device, th13_tool_frame_address, th13_tool_draw_address,
 			th13_project, th13_restore_positions, th13_stage_states,
 			{ SaveText13, RestoreText13 }, &th13_shake, nullptr,
@@ -1250,14 +1257,15 @@ static const Layout* select_layout() {
 			[] { th16_render_objects(); }, [] { th16_draw_sprite_queue(*th16_sprite_manager); },
 			nullptr, nullptr, 0 },
 		{ TouhouGame::Th165, [] { return *(IDirect3DDevice9**)0x4B3B18; }, nullptr, nullptr,
-			PoolProjection::Project, PoolProjection::Restore, stages165,
+			th165_project, th165_restore_positions, stages165,
 			text_ops<text165>(), &shake165, &front165,
 			(void(*)())0x46BE60, [] { ((void(__thiscall*)(void*, int))0x408C80)((void*)0x4B3B10, 2); },
 			(DWORD*)0x4B451C,
 			[](IDirect3DDevice9*) { ((void(__fastcall*)(void*))0x4396F0)((void*)0x4B3B10); },
 			[] { ((int(*)())0x4013D0)(); },
 			[] { ((void(__fastcall*)(void*))0x46BEB0)(*(void**)0x4ED88C); },
-			nullptr, (void*)0x4ED88C, 0xD0, (DWORD*)0x4B41F8 },
+			nullptr, (void*)0x4ED88C, 0xD0, (DWORD*)0x4B41F8,
+			th165_capture_objects, th165_objects_current, th165_measure_sprites },
 		{ TouhouGame::Th17, d3d9_hooked_device, th17_tool_frame_address, th17_tool_draw_address,
 			th17_project, th17_restore_positions, th17_stage_states,
 			text_ops<th17_text>(), &th17_shake, nullptr,
@@ -1371,17 +1379,56 @@ static void draw_scene(const Layout& layout) {
 }
 }
 
+static bool captured;
+
+static bool interpolation_enabled() {
+	return Limiter::InterpolationAllowed() && (Config::Interpolation || Config::InterpolationFPS);
+}
+
 void Render9() {
 	const auto* selected = current();
 	if (!selected)
 		return;
 	const auto& layout = *selected;
+	if (layout.capture_objects) {
+		captured = interpolation_enabled();
+		if (!captured) {
+			layout.draw();
+			return;
+		}
+		layout.capture_objects();
+	}
 	save_scene(layout);
 	if (layout.game == TouhouGame::Th19)
 		th19_anm_mark_layers_dirty();
 	layout.draw();
 	if (layout.game == TouhouGame::Th19)
 		th19_text_records_after = th19_text.Count();
+}
+
+HRESULT PresentFrame9() {
+	const auto& layout = *current();
+	auto* device = layout.device();
+	LARGE_INTEGER base;
+	QueryPerformanceCounter(&base);
+	const HRESULT result = d3d9_present_frame(device);
+	overlay_mark_presentation();
+	Limiter::MarkFrameWorkEnd();
+	ToolState::WatchFrameDrawn();
+
+	static unsigned frame = 1;
+	++frame;
+	const bool eligible = captured && SUCCEEDED(result) && interpolation_enabled() && layout.objects_current();
+	captured = false;
+	if (eligible)
+		layout.measure_sprites(frame);
+	FrameInterpolation::Run(eligible, base, [&](float t) {
+		using FrameInterpolation::Result;
+		if (!layout.objects_current() || device != layout.device())
+			return Result::Stop;
+		return Present9(t, device) ? Result::Presented : Result::Stop;
+	});
+	return result;
 }
 
 bool Present9(float t, IDirect3DDevice9* device) {

@@ -308,7 +308,6 @@
     <ClCompile Include="frame_interpolation\presentation_schedule.cpp"><Filter>frame_interpolation</Filter></ClCompile>
     <ClCompile Include="frame_interpolation_method_A\full_redraw_d3d8.cpp"><Filter>frame_interpolation_method_A</Filter></ClCompile>
     <ClCompile Include="frame_interpolation_method_A\full_redraw_d3d9.cpp"><Filter>frame_interpolation_method_A</Filter></ClCompile>
-    <ClCompile Include="frame_interpolation_method_A\pool_projection.cpp"><Filter>frame_interpolation_method_A</Filter></ClCompile>
     <ClCompile Include="frame_interpolation_method_A\game_specific.cpp"><Filter>frame_interpolation_method_A</Filter></ClCompile>
     <ClCompile Include="frame_interpolation\interpolation_diag.cpp"><Filter>frame_interpolation</Filter></ClCompile>
     <ClCompile Include="frame_interpolation\interpolation_manager.cpp"><Filter>frame_interpolation</Filter></ClCompile>
@@ -319,7 +318,8 @@
     <ClInclude Include="frame_interpolation\frame_budget.h"><Filter>frame_interpolation</Filter></ClInclude>
     <ClInclude Include="frame_interpolation\presentation_schedule.h"><Filter>frame_interpolation</Filter></ClInclude>
     <ClInclude Include="frame_interpolation_method_A\full_redraw.h"><Filter>frame_interpolation_method_A</Filter></ClInclude>
-    <ClInclude Include="frame_interpolation_method_A\pool_projection.h"><Filter>frame_interpolation_method_A</Filter></ClInclude>
+    <ClInclude Include="games\touhou128_render.h"><Filter>Header Files\games</Filter></ClInclude>
+    <ClInclude Include="games\touhou165_render.h"><Filter>Header Files\games</Filter></ClInclude>
     <ClInclude Include="frame_interpolation_method_A\game_specific.h"><Filter>frame_interpolation_method_A</Filter></ClInclude>
     <ClInclude Include="games\touhou10_render.h"><Filter>Header Files\games</Filter></ClInclude>
     <ClInclude Include="games\touhou11_render.h"><Filter>Header Files\games</Filter></ClInclude>

@@ -165,6 +165,23 @@ namespace PlayerInterpolation {
 		return true;
 	}
 
+	// th128 and th165 use six-byte input records with an all-ones terminator.
+	inline unsigned ReplayRecord(const char* record) {
+		auto* cursor = *(const unsigned short* const*)record;
+		auto* header = *(const char* const*)(record + 12);
+		const int index = *(const int*)(record + 16);
+		if (!cursor || !header || index < 0 || index >= *(const int*)(header + 4))
+			return 0;
+		return cursor[0] == 0xFFFF && cursor[1] == 0xFFFF && cursor[2] == 0xFFFF ? 0 : cursor[0];
+	}
+
+	inline Step ScaledStep(Step step, float scale, float rate, const float* position) {
+		step.x = int(int(step.x * scale) * rate) / 128.0f;
+		step.y = int(int(step.y * scale) * rate) / 128.0f;
+		ClampStep(position[0], position[1], -184, 184, 32, 432, &step);
+		return step;
+	}
+
 	// Some games expose their complete keyboard/controller poller but no side-effect-free getter.
 	// A poll is safe to reuse when its only remaining effects are the input state and the button
 	// history stored beside it: snapshot that block, poll, then put it back before game code sees it.

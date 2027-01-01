@@ -5,6 +5,8 @@
 // The stage hooks and the menu fade run inside the original game callbacks.
 namespace FullRedraw {
 	extern bool in_extra;
+	void Fade128();
+	void Fade165();
 	void SaveText10();
 	void RestoreText10();
 	void RestoreFps10(bool as_presentation);

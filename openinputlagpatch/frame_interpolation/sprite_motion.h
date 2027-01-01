@@ -24,6 +24,73 @@ namespace FrameInterpolation {
 		}
 	};
 
+	// A reused VM address is only continuous while the sprite ID also matches.
+	struct SpriteSample {
+		SpriteMotion motion;
+		unsigned id;
+
+		bool Measure(unsigned frame, void* vm, unsigned sprite_id, float* xy) {
+			if (motion.sprite != vm || id != sprite_id) {
+				motion.sprite = vm;
+				motion.frame = frame;
+				id = sprite_id;
+			}
+			motion.Measure(frame, xy[0], xy[1], 48.0f);
+			return motion.delta_x != 0 || motion.delta_y != 0;
+		}
+	};
+
+	// A draw can overwrite the VM copies of the object's position. Save
+	// all of them, but project only the source the draw reads.
+	template<size_t Axes, size_t Count>
+	struct SavedPositions {
+		float* address[Count];
+		float saved[Count][Axes];
+
+		void Capture() {
+			for (size_t i = 0; i < Count; ++i)
+				for (size_t axis = 0; axis < Axes; ++axis)
+					saved[i][axis] = address[i][axis];
+		}
+
+		void Restore() const {
+			for (size_t i = 0; i < Count; ++i)
+				for (size_t axis = 0; axis < Axes; ++axis)
+					address[i][axis] = saved[i][axis];
+		}
+	};
+
+	template<size_t N>
+	struct SpriteBatch {
+		struct Move {
+			float* xy;
+			const SpriteMotion* motion;
+		};
+		Move moves[N];
+		size_t count;
+
+		void Track(SpriteSample& sample, unsigned frame, char* vm, unsigned id, size_t offset) {
+			if (vm && sample.Measure(frame, vm, id, (float*)(vm + offset)))
+				moves[count++] = { (float*)(vm + offset), &sample.motion };
+		}
+
+		void Apply(float t) const {
+			for (size_t i = 0; i < count; ++i) {
+				const auto& m = moves[i];
+				m.xy[0] = m.motion->last_x + t * m.motion->delta_x;
+				m.xy[1] = m.motion->last_y + t * m.motion->delta_y;
+			}
+		}
+
+		void Restore() const {
+			for (size_t i = count; i; --i) {
+				const auto& m = moves[i - 1];
+				m.xy[0] = m.motion->last_x;
+				m.xy[1] = m.motion->last_y;
+			}
+		}
+	};
+
 	// The game never announces that a sprite disappeared. Recycle the oldest
 	// unused record when full, but never evict one referenced by this frame.
 	template<size_t N>
