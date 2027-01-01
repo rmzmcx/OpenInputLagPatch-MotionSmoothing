@@ -9,7 +9,31 @@ is also the record of what has actually been verified rather than just what was 
 
 ## 2027-01-01
 
+### Added
+
+- **Added Method A frame interpolation for th12.8 and th16.5** (`1e8eb3d`)
+
+  Player movement prediction uses current input during play and the next recorded input during replays. It accounts for automatic slow movement in th12.8 and the slowdown when taking photos in th16.5. Options and player shots follow the measured motion of their sprites.
+
+  The game clears screen shake offsets during drawing. Extra frames reproduce the original shake and restore camera and background state afterward. In th12.8, extra draws also leave the stage transition timer unchanged. Both games show the presentation rate at the bottom left and draw rueee’s thprac interface on extra frames.
+
+### Changed
+
+- **Switched enemy bullet and laser extrapolation in th12.8 and th16.5 to in-game velocities** (`827eec9`)
+
+  Newly spawned bullets had no previous movement to measure, and bullets that turned could continue along their old path on extra frames. The patch now uses each bullet’s current velocity and movement state together with the game’s time scale. When th12.8 converts a bullet into a separate ice object, the patch skips the retired bullet. During photos in th16.5, ordinary bullets stop while bullet cancellation effects can still move according to their timers.
+
+  Straight lasers extend to their target length before their origin starts moving. Infinite lasers use their own velocity, angular velocity and length limit. The separate `pool_projection` module has been removed. Each game now handles object traversal, and shared modules handle motion calculations.
+
+  These two games currently support Method A only. Curved lasers are not yet interpolated.
+
 ### Fixed
+
+- **Fixed loading logo flicker at startup and continued movement during pause in th09** (`ad1d68e`)
+
+  Interpolation stops while the loading thread runs so that redraws cannot overwrite its state. Each redraw forces the game to bind the first texture again if the cached binding is stale. The loading screen runs at the original frame rate.
+
+  Pausing clears previous motion samples and stops extrapolation. During scene changes, the patch checks the player, bullet manager and background on each side before restoring state to avoid writing to replacement objects.
 
 - **Fixed weaker screen shake with frame interpolation enabled in th20** (`a74f4db`)
 
