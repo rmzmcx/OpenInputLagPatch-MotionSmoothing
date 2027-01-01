@@ -15,5 +15,6 @@ void th9_advance_objects(float t);
 void th9_undo_objects();
 
 namespace Th9FullRedraw {
+	bool Ready();
 	int __fastcall Render(void* chain);
 }

@@ -723,6 +723,7 @@ struct Th9DrawState {
     // engine object this block already covers. AnmManager's global shake offset is
     // outside that object and is stored in Th9AnmState.
     unsigned char engine[th9_engine_size];
+    void* manager;
     unsigned char effects[th9_effect_vm_count * th9_effect_vm_size];
     unsigned char text[th9_text_manager_size];
     unsigned char bgscroll[2][th9_bgscroll_size];
@@ -785,6 +786,7 @@ static void th9_snapshot_save(Th9DrawState* state) {
     }
 
     unsigned char* anm = th9_anm_manager();
+    state->manager = anm;
     if (anm != nullptr) {
         state->anm.texture = *(unsigned int*)(anm + th9_anm_texture);
         state->anm.counter14 = *(unsigned int*)(anm + th9_anm_counters);
@@ -803,7 +805,10 @@ static void th9_snapshot_save(Th9DrawState* state) {
 }
 
 static void th9_snapshot_restore(const Th9DrawState* state) {
-    memcpy((void*)th9_engine, state->engine, sizeof(state->engine));
+    // The loader owns the thread handle, id, stop request and status.
+    memcpy((void*)th9_engine, state->engine, 8);
+    memcpy((void*)(th9_engine + 12), state->engine + 12, 0x6AC - 12);
+    memcpy((void*)(th9_engine + 0x6C0), state->engine + 0x6C0, sizeof(state->engine) - 0x6C0);
     memcpy((void*)th9_effect_vms, state->effects, sizeof(state->effects));
     memcpy((void*)th9_text_manager, state->text, sizeof(state->text));
     for (int side = 0; side < 2; side++) {
@@ -816,7 +821,7 @@ static void th9_snapshot_restore(const Th9DrawState* state) {
     }
 
     unsigned char* anm = th9_anm_manager();
-    if (anm != nullptr) {
+    if (anm && anm == state->manager) {
         *(unsigned int*)(anm + th9_anm_texture) = state->anm.texture;
         *(unsigned int*)(anm + th9_anm_counters) = state->anm.counter14;
         *(unsigned int*)(anm + th9_anm_counters + 4) = state->anm.counter18;
@@ -950,7 +955,15 @@ static void th9_draw_thprac_overlay() {
     ((void(__cdecl*)(int))th9_thprac_render)(0);
 }
 
-static bool th9_draw_state_is_current() {
+static bool th9_loading() {
+    return *(volatile DWORD*)0x004B37BC == 1;
+}
+
+bool Th9FullRedraw::Ready() {
+    if (!th9_drew_frame || th9_loading() || !th9_device() ||
+        th9_device() != *(IDirect3DDevice8**)(th9_draw_state.engine + 8) ||
+        !th9_draw_state.manager || th9_anm_manager() != th9_draw_state.manager)
+        return false;
     for (int side = 0; side < 2; side++) {
         unsigned char* background = th9_bgscroll(side);
         if (background != th9_draw_state.bgscroll_object[side])
@@ -958,8 +971,7 @@ static bool th9_draw_state_is_current() {
         if (th9_player(side) != th9_draw_state.player_object[side] ||
             th9_bullet_manager(side) != th9_draw_state.bullet_object[side])
             return false;
-        if (background == nullptr ||
-            th9_bgscroll_data(side) != th9_draw_state.bgscroll_data[side])
+        if (th9_bgscroll_data(side) != th9_draw_state.bgscroll_data[side])
             return false;
     }
     return true;
@@ -968,11 +980,12 @@ static bool th9_draw_state_is_current() {
 int __fastcall Th9FullRedraw::Render(void* chain) {
     if (th9_resolve_thprac())
         th9_thprac_frame_ready = *th9_thprac_progress == 2;
-    if (!th9_drew_frame)
+    const bool capture = !th9_loading() && (Config::Interpolation || Config::InterpolationFPS);
+    if (capture)
         th9_snapshot_save(&th9_draw_state);
     const int result = th9_run_draw_chain(chain);
     ++th9_diag_draw_calls;
-    th9_drew_frame = true;
+    th9_drew_frame = capture;
     return result;
 }
 
@@ -1320,20 +1333,17 @@ static bool th95_draw_thprac_overlay(IDirect3DDevice8* device) {
 namespace {
 struct Live9 {
     Th9D3DState d3d_state;
-    void Save(IDirect3DDevice8* device) {
-        // A stage change can replace the background object between the game's draw and this
-        // presentation. Never restore an older scene into the new object.
-        if (!th9_draw_state_is_current())
-            th9_snapshot_save(&th9_draw_state);
-
+    bool Save(IDirect3DDevice8* device) {
+        th9_d3d_state_save(device, &d3d_state);
+        if (!d3d_state.has_block)
+            return false;
         // The game's own pass has already ended. Start the repeat from the state captured immediately
         // before its draw chain, then put the live state back afterwards.
         th9_snapshot_save(&th9_live_state);
         th9_snapshot_restore(&th9_draw_state);
         th9_fps_state_restore(&th9_live_state.fps);
         th9_fps_window_hold();
-
-        th9_d3d_state_save(device, &d3d_state);
+        return true;
     }
     void Restore(IDirect3DDevice8* device) {
         th9_d3d_state_restore(device, &d3d_state);
@@ -1343,6 +1353,9 @@ struct Live9 {
 
 static void prepare9(IDirect3DDevice8* device, unsigned char* anm) {
     th9_reset_vertex_buffer(anm);
+    // The original EndScene path unbound stage 0. Force the first sprite
+    // through the SetTexture branch at 0x43A43F, as for th08.
+    *(void**)(anm + th9_anm_texture) = nullptr;
     *(unsigned int*)0x004B3894 = 0xFF;
     th9_select_view((void*)th9_engine, 2);
     th9_reset_render_state((void*)th9_engine);
@@ -1351,7 +1364,7 @@ static void prepare9(IDirect3DDevice8* device, unsigned char* anm) {
 struct Live95 {
     Th95SceneState live_scene;
     Th95FpsState live_fps;
-    void Save(IDirect3DDevice8* device) {
+    bool Save(IDirect3DDevice8* device) {
         // Keep the live post-Present state. The extra pass starts from the state captured immediately
         // before the game's own draw, so the same callbacks produce the same background and HUD, and
         // puts the live state back afterwards.
@@ -1359,6 +1372,7 @@ struct Live95 {
         th95_fps_state_save(&live_fps);
         th95_restore_scene_state(&th95_scene);
         th95_fps_state_restore(&live_fps);
+        return true;
     }
     void Restore(IDirect3DDevice8* device) {
         th95_fps_state_restore(&live_fps);
@@ -1442,13 +1456,17 @@ static void sprites(IDirect3DDevice8* device, float t, const SpritePass& pass) {
 // th09 and th09.5 need a second, live snapshot around the whole pass.
 // The original callback ABIs and state sizes differ, so keep them typed.
 template<class Live, class Manager, class Prepare, class Draw, class Flush, class Overlay>
-void snapshot_pass(IDirect3DDevice8* device, Manager anm, Prepare prepare,
+bool snapshot_pass(IDirect3DDevice8* device, Manager anm, Prepare prepare,
     Draw draw, Flush flush, Overlay overlay) {
     if (!device || !anm)
-        return;
+        return false;
     Live live;
-    live.Save(device);
-    device->BeginScene();
+    if (!live.Save(device))
+        return false;
+    if (FAILED(device->BeginScene())) {
+        live.Restore(device);
+        return false;
+    }
     prepare(device, anm);
     ToolState::ReadyToDraw();
     draw();
@@ -1460,12 +1478,13 @@ void snapshot_pass(IDirect3DDevice8* device, Manager anm, Prepare prepare,
         overlay();
     device->EndScene();
     live.Restore(device);
+    return true;
 }
 
-static void draw9(float t) {
+static bool draw9(float t) {
     if (!th9_interpolation_installed)
-        return;
-    snapshot_pass<Live9>(th9_device(), th9_anm_manager(), prepare9, [t] {
+        return false;
+    return snapshot_pass<Live9>(th9_device(), th9_anm_manager(), prepare9, [t] {
         th9_advance_objects(t);
         th9_in_extra_draw = true;
         th9_run_draw_chain((void*)0x004ACFC8);
@@ -1474,14 +1493,15 @@ static void draw9(float t) {
     }, th9_flush_vertex_buffer, th9_draw_thprac_overlay);
 }
 
-static void draw95(float t) {
+static bool draw95(float t) {
+    // th09.5 repeats the original presentation when the camera owns the scene.
     unsigned char* manager = *(unsigned char**)0x004BDEC8;
     if ((manager && (*(unsigned int*)(manager + 0xFC) & 4)) || !th95_has_interpolated_objects())
-        return;
+        return true;
     auto* device = th95_device();
     if (!device || !th95_anm_manager)
-        return;
-    snapshot_pass<Live95>(device, *th95_anm_manager, prepare95, [t] {
+        return false;
+    return snapshot_pass<Live95>(device, *th95_anm_manager, prepare95, [t] {
         const bool body = Config::InterpolatePlayerBody != FALSE;
         const bool bullets = Config::InterpolateBulletsAndLasers != FALSE;
         th95_project(t, body, bullets);
@@ -1496,7 +1516,7 @@ struct Layout8 {
     TouhouGame game;
     IDirect3DDevice8* (*device)();
     SpritePass sprites;
-    void (*snapshot)(float);
+    bool (*snapshot)(float);
 };
 
 static const Layout8* select_layout() {
@@ -1515,18 +1535,19 @@ static const Layout8* select_layout() {
 }
 }
 
-void FullRedraw::Present8(float t) {
+bool FullRedraw::Present8(float t) {
     static const auto* layout = select_layout();
     if (!layout)
-        return;
+        return false;
     if (layout->snapshot) {
-        layout->snapshot(t);
+        if (!layout->snapshot(t))
+            return false;
     } else {
         auto* device = layout->device();
         if (!device)
-            return;
+            return false;
         sprites(device, t, layout->sprites);
     }
-    // th09 and th09.5 still flip the original image when a pass is skipped.
     d3d8_present_bypassing_hooks();
+    return true;
 }

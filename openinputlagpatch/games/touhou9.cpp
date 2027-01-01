@@ -90,6 +90,8 @@ struct Th9MotionSample {
 };
 
 static Th9MotionSample th9_motion[2];
+static bool th9_projecting;
+static unsigned char* th9_projected_manager[2];
 
 static float th9_motion_delta(float current, float previous) {
     const float delta = current - previous;
@@ -177,13 +179,15 @@ static void th9_measure_players() {
             measured_dx = th9_motion_delta(body_x, motion.body_x);
             measured_dy = th9_motion_delta(body_y, motion.body_y);
         }
-        const PlayerInterpolation::Step predicted = th9_predicted_player_step(side);
-        motion.body_dx = predicted.x != 0.0f || predicted.y != 0.0f
-                             ? predicted.x
-                             : measured_dx;
-        motion.body_dy = predicted.x != 0.0f || predicted.y != 0.0f
-                             ? predicted.y
-                             : measured_dy;
+        auto step = th9_predicted_player_step(side);
+        if (step.x == 0 && step.y == 0) {
+            step = { measured_dx, measured_dy };
+            PlayerInterpolation::ClampStep(body_x, body_y, *(float*)0x004A80F0,
+                *(float*)0x004A80F0 + *(float*)0x004A80F8,
+                *(float*)0x004A80F4, *(float*)0x004A80F4 + *(float*)0x004A80FC, &step);
+        }
+        motion.body_dx = step.x;
+        motion.body_dy = step.y;
         motion.body_valid = true;
         motion.body_x = body_x;
         motion.body_y = body_y;
@@ -281,7 +285,7 @@ static void th9_advance_players(float t) {
 static void th9_undo_players() {
     for (int side = 0; side < 2; side++) {
         unsigned char* player = th9_player(side);
-        if (player == nullptr)
+        if (!player || player != th9_motion[side].object)
             continue;
         Th9PlayerSaved& saved = th9_player_saved[side];
 
@@ -347,7 +351,7 @@ static void th9_advance_bullets(float t) {
 static void th9_undo_bullets() {
     for (int side = 0; side < 2; side++) {
         unsigned char* manager = th9_bullet_manager(side);
-        if (manager == nullptr)
+        if (!manager || manager != th9_projected_manager[side])
             continue;
         for (unsigned int i = 0; i < th9_bullet_slots; i++) {
             unsigned char* bullet = manager + th9_bullet_array + i * th9_bullet_stride;
@@ -405,7 +409,7 @@ static void th9_advance_lasers(float t) {
 static void th9_undo_lasers() {
     for (int side = 0; side < 2; side++) {
         unsigned char* manager = th9_bullet_manager(side);
-        if (manager == nullptr)
+        if (!manager || manager != th9_projected_manager[side])
             continue;
         for (unsigned int i = 0; i < th9_laser_slots; i++) {
             unsigned char* laser = manager + th9_laser_array + i * th9_laser_stride;
@@ -416,9 +420,13 @@ static void th9_undo_lasers() {
 }
 
 void th9_advance_objects(float t) {
+    if (!th9_projecting)
+        return;
     if (Config::InterpolatePlayerBody != FALSE || Config::InterpolatePlayerShots != FALSE)
         th9_advance_players(t);
     if (Config::InterpolateBulletsAndLasers != FALSE) {
+        for (int side = 0; side < 2; ++side)
+            th9_projected_manager[side] = th9_bullet_manager(side);
         th9_advance_bullets(t);
         th9_advance_lasers(t);
     }
@@ -445,6 +453,8 @@ void th9_advance_objects(float t) {
 }
 
 void th9_undo_objects() {
+    if (!th9_projecting)
+        return;
     if (Config::InterpolatePlayerBody != FALSE || Config::InterpolatePlayerShots != FALSE)
         th9_undo_players();
     if (Config::InterpolateBulletsAndLasers != FALSE) {
@@ -775,9 +785,12 @@ static void th9_install_bullet_pixel_snapping() {
 }
 
 char th9_present_hook() {
-    if ((*(unsigned int*)0x004A7EC4 & 4) != 0 && !th9_paused() &&
-        th9_bgscroll_data(0) != nullptr && th9_bgscroll_data(1) != nullptr)
+    th9_projecting = Th9FullRedraw::Ready() && (*(unsigned int*)0x004A7EC4 & 4) != 0 &&
+        !th9_paused() && th9_bgscroll_data(0) && th9_bgscroll_data(1);
+    if (th9_projecting)
         th9_measure_players();
+    else
+        memset(th9_motion, 0, sizeof(th9_motion));
 
     LARGE_INTEGER base;
     QueryPerformanceCounter(&base);
@@ -788,9 +801,10 @@ char th9_present_hook() {
 
     using FrameInterpolation::Result;
     unsigned int presents = 1;
-    th9_diag_last_extras = FrameInterpolation::Run(th9_drew_frame, base, [&](float t) {
-        FullRedraw::Present8(t);
-        return Result::Presented;
+    th9_diag_last_extras = FrameInterpolation::Run(Th9FullRedraw::Ready(), base, [&](float t) {
+        if (!Th9FullRedraw::Ready())
+            return Result::Stop;
+        return FullRedraw::Present8(t) ? Result::Presented : Result::Stop;
     }, presents, nullptr, 0);
     th9_diag_extra_presentations += presents - 1;
 
@@ -799,33 +813,18 @@ char th9_present_hook() {
 }
 
 static void th9_install_interpolation() {
-    bool drew = false;
-    bool presented = false;
-    {
-        BYTE* site = (BYTE*)0x0042DD2F;
-        if (site[0] == 0xE8 &&
-            *(DWORD*)(site + 1) == 0x0042C7E0 - (0x0042DD2F + 5)) {
-            patch_call(0x0042DD2F, Th9FullRedraw::Render);
-            drew = true;
-        } else {
-            printf("th09 draw chain call at 0x42DD2F doesn't look like a known one, skipping!\n");
-        }
+    const auto calls = [](DWORD site, DWORD target) {
+        return *(BYTE*)site == 0xE8 && *(DWORD*)(site + 1) == target - (site + 5);
+    };
+    if (!calls(0x0042DD2F, 0x0042C7E0) || !calls(0x0042DD6D, 0x0042DB50)) {
+        printf("th09 draw or present call changed, skipping interpolation!\n");
+        return;
     }
-    {
-        BYTE* site = (BYTE*)0x0042DD6D;
-        if (site[0] == 0xE8 &&
-            *(DWORD*)(site + 1) == 0x0042DB50 - (0x0042DD6D + 5)) {
-            patch_call(0x0042DD6D, th9_present_hook);
-            presented = true;
-        } else {
-            printf("th09 present call at 0x42DD6D doesn't look like a known one, skipping!\n");
-        }
-    }
-    th9_interpolation_installed = drew && presented;
-    if (th9_interpolation_installed) {
-        printf("Frame interpolation: th09 both playfields installed (setting %d)\n",
-            Config::Interpolation);
-    }
+    patch_call(0x0042DD2F, Th9FullRedraw::Render);
+    patch_call(0x0042DD6D, th9_present_hook);
+    th9_interpolation_installed = true;
+    printf("Frame interpolation: th09 both playfields installed (setting %d)\n",
+        Config::Interpolation);
 }
 
 static void th9_install_fps_measurement() {
