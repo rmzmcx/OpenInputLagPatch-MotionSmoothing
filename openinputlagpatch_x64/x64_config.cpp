@@ -19,6 +19,7 @@ TargetRefreshRate Config::StartupRefreshRate = TargetRefreshRate::Max;
 BOOL Config::DebugConsole = FALSE;
 BOOL Config::UseInGameImguiOverlay = TRUE;
 BOOL Config::ShowPatchAppliedMessage = TRUE;
+BOOL Config::CheckForUpdates = TRUE;
 BOOL Config::ShowInterpolationDiagnostics = FALSE;
 char Config::OverlayKey[64] = "Ctrl+Shift+O";
 char Config::DiagKey[64] = "I";
@@ -219,6 +220,7 @@ void reset_config_defaults() {
 	Config::DebugConsole = FALSE;
 	Config::UseInGameImguiOverlay = TRUE;
 	Config::ShowPatchAppliedMessage = TRUE;
+	Config::CheckForUpdates = TRUE;
 	Config::ShowInterpolationDiagnostics = FALSE;
 	strcpy_s(Config::OverlayKey, "Ctrl+Shift+O");
 	strcpy_s(Config::DiagKey, "I");
@@ -297,8 +299,11 @@ bool Config::Load() {
 	PathRemoveFileSpecW(game_dir);
 
 	wchar_t global_config[1024] = {};
-	if (global_config_path(global_config, _countof(global_config)))
+	if (global_config_path(global_config, _countof(global_config))) {
 		load_config_file(global_config);
+		Config::CheckForUpdates = GetPrivateProfileIntW(
+			L"Imgui", L"CheckForUpdates", 1, global_config) != 0;
+	}
 
 	wchar_t game_config[1024] = {};
 	wcscpy_s(game_config, game_dir);

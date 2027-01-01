@@ -6,6 +6,7 @@
 #include <fstream>
 #include <string>
 #include "build_version.h"
+#include "update_checker.h"
 #include "config.h"
 #include "limiter.h"
 #include "overlay.h"
@@ -26,7 +27,9 @@ namespace X64Imgui {
 	static bool installed = false;
 	static bool open = false;
 	static bool hotkey_down = false;
-	static DWORD hint_until = 0;
+	static ULONGLONG hint_until = 0;
+	static ULONGLONG update_until = 0;
+	static const ImVec4 update_color(1.0f, 221.0f / 255.0f, 128.0f / 255.0f, 1.0f);
 	static ID3D11Device* held_device = nullptr;
 	static ID3D11DeviceContext* held_context = nullptr;
 	static bool backend_suspended = false;
@@ -115,6 +118,7 @@ namespace X64Imgui {
 	static const OptionName kOptionName[] = {
 		{ "UseInGameImguiOverlay", "In-game settings", "游戏内设置界面", "ゲーム内設定画面" },
 		{ "ShowPatchAppliedMessage", "Startup notice", "启动提示", "起動時の通知" },
+		{ "CheckForUpdates", "Check for updates", "检查更新", "更新を確認" },
 		{ "ShowInterpolationDiagnostics", "Interpolation diagnostics", "显示补帧诊断数据", "補間診断を表示" },
 
 		{ "Interpolation", "Interpolation", "补帧", "フレーム補間" },
@@ -154,6 +158,7 @@ namespace X64Imgui {
 	static const OptionHelp kOptionHelp[] = {
 		{ "UseInGameImguiOverlay", "0 turns the in-game settings window off completely.", "关闭后游戏内设置界面完全不可用。", "0 でゲーム内設定画面を完全に無効にします。" },
 		{ "ShowPatchAppliedMessage", "Whether the short notice that the patch is running is shown on startup.", "启动时是否在右下角显示补丁已生效的提示。", "起動時にパッチが動作中であることを右下に表示するかどうか。" },
+		{ "CheckForUpdates", "Check for official OILP releases on GitHub at startup, once every 24 hours. Updates appear after the startup notice.", "启动游戏时检查 GitHub 上的 OILP 正式版本，每 24 小时检查一次。检测到新版本时在启动提示结束后显示。", "ゲーム起動時に GitHub で OILP の正式版を 24 時間に一度確認します。新しいバージョンがある場合、起動時の通知が終わってから表示します。" },
 		{ "ShowInterpolationDiagnostics", "Shows the current interpolation object counts in the information tab. Only the information page changes.", "在信息页显示当前补帧对象的数量。只影响信息页的显示。", "情報タブに現在の補間対象の数を表示します。表示のみに影響します。" },
 
 		{ "Interpolation", "The extra frames are extrapolated, so no render latency is added.", "补帧使用外推法，不增加渲染延迟。", "補間は外挿で行うため描画遅延は増えません。" },
@@ -226,6 +231,8 @@ namespace X64Imgui {
 		UiText::Register("keys.language", kStrings[0].language, kStrings[1].language, kStrings[2].language);
 		UiText::Register("keys.restart", kStrings[0].restart, kStrings[1].restart, kStrings[2].restart);
 		UiText::Register("hint.startup", kStrings[0].hint, kStrings[1].hint, kStrings[2].hint);
+		UiText::Register("hint.update", "检测到 OILP 新版本，最新版本为", "OILP update available. Latest version:", "OILP の更新があります。最新バージョン：");
+		UiText::Register("info.update", "检测到最新版本", "Latest version available:", "最新バージョン：");
 		UiText::Register("keys.capture_hint", kStrings[0].capture_hint, kStrings[1].capture_hint, kStrings[2].capture_hint);
 		UiText::Register("keys.key_help", kStrings[0].key_help, kStrings[1].key_help, kStrings[2].key_help);
 		UiText::Register("label.free_adjust", kStrings[0].free_adjust, kStrings[1].free_adjust, kStrings[2].free_adjust);
@@ -677,7 +684,9 @@ namespace X64Imgui {
 
 	static void WriteIniValue(const wchar_t* section, const wchar_t* key, const wchar_t* value) {
 		wchar_t path[MAX_PATH] = {};
-		if (!Config::ActiveConfigPath(path, _countof(path)))
+		const auto config_path = wcscmp(key, L"CheckForUpdates") == 0
+			? Config::GlobalConfigPath : Config::ActiveConfigPath;
+		if (!config_path(path, _countof(path)))
 			return;
 		WritePrivateProfileStringW(section, key, value, path);
 		AddIniSpacing(path, key);
@@ -1183,6 +1192,12 @@ namespace X64Imgui {
 
 	static void DrawInfoTab() {
 		ImGui::Text("%s: %s", T("info.patch_version"), OILP_VERSION);
+		if (const char* latest = UpdateChecker::AvailableVersion()) {
+			ImGui::SameLine(0, 0);
+			ImGui::TextUnformatted(" | ");
+			ImGui::SameLine(0, 0);
+			ImGui::TextColored(update_color, "%s %s", T("info.update"), latest);
+		}
 #ifdef OILP_TEST_VERSION
 		ImGui::Text("%s: %s", T("info.test_version"), OILP_TEST_VERSION);
 #endif
@@ -1217,8 +1232,12 @@ namespace X64Imgui {
 			local ? T("config.local") : T("config.global"));
 
 		if (ImGui::Button(T("config.reset_global"))) {
-			if (Config::ResetGlobalConfig() && !local)
-				ReloadActiveConfig();
+			if (Config::ResetGlobalConfig()) {
+				if (local)
+					Config::CheckForUpdates = TRUE; // Always global, even with a local profile.
+				else
+					ReloadActiveConfig();
+			}
 			return;
 		}
 		ImGui::SameLine();
@@ -1244,6 +1263,7 @@ namespace X64Imgui {
 			L"Imgui", L"UseInGameImguiOverlay", true);
 		OptionBool("ShowPatchAppliedMessage", &Config::ShowPatchAppliedMessage,
 			L"Imgui", L"ShowPatchAppliedMessage", false);
+		OptionBool("CheckForUpdates", &Config::CheckForUpdates, L"Imgui", L"CheckForUpdates", true);
 
 		ImGui::TextDisabled("[Rendering]");
 		OptionBool("ForceFlipDiscard", &X64Config::ForceFlipDiscard,
@@ -1469,8 +1489,14 @@ namespace X64Imgui {
 		held_context = context;
 		backend_suspended = false;
 
-		if (Config::ShowPatchAppliedMessage)
-			hint_until = GetTickCount() + 3000;
+		static bool first_install = true;
+		if (first_install) {
+			first_install = false;
+			if (Config::ShowPatchAppliedMessage)
+				hint_until = GetTickCount64() + 3000;
+			if (Config::CheckForUpdates)
+				UpdateChecker::Start(OILP_VERSION);
+		}
 		Trace("Config: overlay=%d key='%s' diag='%s' language=%d\n",
 			Config::UseInGameImguiOverlay ? 1 : 0, Config::OverlayKey,
 			Config::DiagKey, Config::Language);
@@ -1546,19 +1572,24 @@ namespace X64Imgui {
 		if (!installed)
 			return;
 
-		if (hint_until) {
-			if (GetTickCount() > hint_until) {
-				hint_until = 0;
-			} else {
-				ImGuiIO& io = ImGui::GetIO();
-				ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12, io.DisplaySize.y - 12),
-					ImGuiCond_Always, ImVec2(1.0f, 1.0f));
-				ImGui::SetNextWindowBgAlpha(0.55f);
-				ImGui::Begin("##oilp_hint", nullptr,
-					ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize);
+		const ULONGLONG now = GetTickCount64();
+		const bool startup = now < hint_until;
+		const char* latest = UpdateChecker::AvailableVersion();
+		// Start the full five seconds only when the notice can actually be drawn.
+		if (!startup && latest && !update_until)
+			update_until = now + 5000;
+		if (startup || (latest && now < update_until)) {
+			ImGuiIO& io = ImGui::GetIO();
+			ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 12, io.DisplaySize.y - 12),
+				ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+			ImGui::SetNextWindowBgAlpha(0.55f);
+			ImGui::Begin(startup ? "##oilp_hint" : "##oilp_update", nullptr,
+				ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_AlwaysAutoResize);
+			if (startup)
 				ImGui::TextUnformatted(S().hint);
-				ImGui::End();
-			}
+			else
+				ImGui::TextColored(update_color, "%s %s", T("hint.update"), latest);
+			ImGui::End();
 		}
 
 		if (open) {

@@ -20,6 +20,7 @@ BOOL Config::ForceRatio43 = FALSE;
 int Config::ShowOverlay = 1;
 BOOL Config::UseInGameImguiOverlay = TRUE;
 BOOL Config::ShowPatchAppliedMessage = TRUE;
+BOOL Config::CheckForUpdates = TRUE;
 BOOL Config::ShowInterpolationDiagnostics = FALSE;
 char Config::OverlayKey[64] = "Ctrl+Shift+O";
 char Config::DiagKey[64] = "I";
@@ -75,6 +76,7 @@ static const char default_global_ini[] =
     "[Imgui]\r\n"
     "UseInGameImguiOverlay = 1\r\n"
     "ShowPatchAppliedMessage = 1\r\n"
+    "CheckForUpdates = 1\r\n"
     "ShowInterpolationDiagnostics = 0\r\n"
     "OverlayKey = Ctrl+Shift+O\r\n"
     "DiagKey = I\r\n"
@@ -354,6 +356,7 @@ static void reset_config_defaults() {
 	Config::ShowOverlay = 1;
 	Config::UseInGameImguiOverlay = TRUE;
 	Config::ShowPatchAppliedMessage = TRUE;
+	Config::CheckForUpdates = TRUE;
 	Config::ShowInterpolationDiagnostics = FALSE;
 	strcpy_s(Config::OverlayKey, "Ctrl+Shift+O");
 	strcpy_s(Config::DiagKey, "I");
@@ -408,6 +411,8 @@ bool Config::Load() {
 		ensure_global_config(global_config, _countof(global_config));
 	if (global_loaded) {
 		load_config_file(global_config);
+		Config::CheckForUpdates = GetPrivateProfileIntW(
+			L"Imgui", L"CheckForUpdates", 1, global_config) != 0;
 	}
 	const bool game_loaded =
 		LocalConfigPath(game_config, _countof(game_config)) && PathFileExistsW(game_config);

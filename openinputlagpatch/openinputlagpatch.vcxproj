@@ -173,6 +173,7 @@
     <ClCompile Include="imgui\imgui_impl_dx9.cpp" />
     <ClCompile Include="imgui\imgui_impl_win32.cpp" />
     <ClCompile Include="imgui\imgui_freetype.cpp" />
+    <ClCompile Include="update_checker.cpp" />
     <ClCompile Include="imgui_overlay.cpp">
       <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
@@ -230,6 +231,7 @@
     <ClInclude Include="imgui\imgui_impl_dx9.h" />
     <ClInclude Include="imgui\imgui_impl_win32.h" />
     <ClInclude Include="imgui\imgui_freetype.h" />
+    <ClInclude Include="update_checker.h" />
     <ClInclude Include="imgui_overlay.h" />
     <ClInclude Include="ui_text.h" />
     <ClInclude Include="ui_text_editor.h" />

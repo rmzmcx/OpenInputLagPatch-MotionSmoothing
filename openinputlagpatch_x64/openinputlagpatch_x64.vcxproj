@@ -125,6 +125,7 @@
     <ClCompile Include="imgui\imgui_impl_win32.cpp" />
     <ClCompile Include="imgui\imgui_tables.cpp" />
     <ClCompile Include="imgui\imgui_widgets.cpp" />
+    <ClCompile Include="update_checker.cpp" />
     <ClCompile Include="imgui_overlay_x64.cpp">
       <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
@@ -155,6 +156,7 @@
     <ClInclude Include="imgui\imgui_impl_win32.h" />
     <ClInclude Include="imgui\imgui_internal.h" />
     <ClInclude Include="imgui\imgui_user.h" />
+    <ClInclude Include="update_checker.h" />
     <ClInclude Include="imgui_overlay_x64.h" />
     <ClInclude Include="ui_text_editor_x64.h" />
     <ClInclude Include="ui_text_x64.h" />
