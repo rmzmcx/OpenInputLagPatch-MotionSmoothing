@@ -19,6 +19,14 @@ from the changelogs for the x86 games.
 
   All x86 and x64 games share the result of a successful check for 24 hours. To opt out, turn off “Check for updates” in ImGui or set `CheckForUpdates = 0` under `[Imgui]` in the global `openinputlagpatch_x64.ini` file, then restart the game. Downloads and installation are still manual.
 
+### Changed
+
+- **Predict the time needed for the next extra frame from measured draw times** (`69736b8`)
+
+  An asymmetric exponential moving average raises the time estimate quickly as load increases and lowers it gradually as load falls. The patch updates the estimate after each extra frame and checks the time available before and after waiting. If drawing would delay the next game update, it skips the remaining extra frames for that cycle.
+
+  th06c and th06nc check whether the first extra frame will fit before saving the scene state. th06c also sets aside time to restore that state once at the end of the cycle.
+
 ## 2026-12-23
 
 ### Added

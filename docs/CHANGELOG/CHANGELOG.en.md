@@ -29,6 +29,12 @@ is also the record of what has actually been verified rather than just what was 
 
 ### Changed
 
+- **Predict the time needed for the next extra frame from measured draw times** (`69736b8`)
+
+  An asymmetric exponential moving average raises the time estimate quickly as load increases and lowers it gradually as load falls. The patch updates the estimate after each extra frame and checks the time available before and after waiting. If drawing would delay the next game update, it skips the remaining extra frames for that cycle.
+
+  th19 and th20 use the timing target supplied by the game for the current cycle. If the game is catching up and supplies no new target, the patch skips interpolation for that cycle.
+
 - **Switched enemy bullet and laser extrapolation in th12.8 and th16.5 to in-game velocities** (`827eec9`)
 
   Newly spawned bullets had no previous movement to measure, and bullets that turned could continue along their old path on extra frames. The patch now uses each bullet’s current velocity and movement state together with the game’s time scale. When th12.8 converts a bullet into a separate ice object, the patch skips the retired bullet. During photos in th16.5, ordinary bullets stop while bullet cancellation effects can still move according to their timers.
@@ -71,6 +77,8 @@ is also the record of what has actually been verified rather than just what was 
 
 - **Optional layer caching for th15 (Method B)** (`45eb2d1`)
   Set `InterpolationMethod` to `1` under `[Rendering]` and restart the game. Method B caches layers such as backgrounds and UI, then composites them and redraws moving objects in the original draw order to reduce repeated work. The default value of `0` selects full redraw (Method A). Other games continue to use Method A.
+
+  365daysdreamer (Phiomoe) contributed the original implementation of Method B. Testing with dgVoodoo2 2.86.2 revealed flickering and incorrect textures. If this occurs, switch to Method A and restart the game.
 
 ### Changed
 
