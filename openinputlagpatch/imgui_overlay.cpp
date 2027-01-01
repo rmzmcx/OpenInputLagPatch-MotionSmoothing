@@ -4,6 +4,7 @@
 #include <string.h>
 #include <fstream>
 #include <string>
+#include "build_version.h"
 #include "config.h"
 #include "games.h"
 #include "limiter.h"
@@ -283,6 +284,10 @@ namespace OilpImgui {
 		UiText::Register("info.shown", kStrings[0].info_shown, kStrings[1].info_shown, kStrings[2].info_shown);
 		UiText::Register("info.original", "原版", "Original", "原版");
 		UiText::Register("info.modified", "修改版", "Modified", "改変版");
+		UiText::Register("info.patch_version", "OILP补丁版本", "OILP Patch Version", "OILPパッチバージョン");
+#ifdef OILP_TEST_VERSION
+		UiText::Register("info.test_version", "OILP补丁测试版本", "OILP Patch Test Build", "OILPパッチテストビルド");
+#endif
 		UiText::Register("info.objects", "当前补帧对象（最近额外帧）", "Current interpolation objects (last extra frame)", "現在の補間対象（最後の追加フレーム）");
 		UiText::Register("info.extras", "额外帧（平均每逻辑帧）", "Extra frames (average per logic frame)", "追加フレーム（論理フレーム平均）");
 		UiText::Register("info.body", "自机本体", "Player body", "自機本体");
@@ -1200,6 +1205,10 @@ namespace OilpImgui {
 	}
 
 	static void DrawInfoTab() {
+		ImGui::Text("%s: %s", T("info.patch_version"), OILP_VERSION);
+#ifdef OILP_TEST_VERSION
+		ImGui::Text("%s: %s", T("info.test_version"), OILP_TEST_VERSION);
+#endif
 		DrawGameInfo();
 		ImGui::Text("%s: %.2f", S().info_logic, Limiter::game_fps);
 		ImGui::Text("%s: %.2f", S().info_present, Limiter::PresentRate());

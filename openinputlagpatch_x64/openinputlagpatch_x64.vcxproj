@@ -125,7 +125,9 @@
     <ClCompile Include="imgui\imgui_impl_win32.cpp" />
     <ClCompile Include="imgui\imgui_tables.cpp" />
     <ClCompile Include="imgui\imgui_widgets.cpp" />
-    <ClCompile Include="imgui_overlay_x64.cpp" />
+    <ClCompile Include="imgui_overlay_x64.cpp">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <ClCompile Include="overlay_x64.cpp" />
     <ClCompile Include="tool_state_x64.cpp" />
     <ClCompile Include="ui_text_editor_x64.cpp" />
@@ -169,6 +171,7 @@
   <ItemGroup>
     <None Include="ui_text_baked_x64.inc" />
   </ItemGroup>
+  <Import Project="..\tools\build_version.targets" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets" />
   <ItemGroup>

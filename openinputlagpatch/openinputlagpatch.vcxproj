@@ -173,7 +173,9 @@
     <ClCompile Include="imgui\imgui_impl_dx9.cpp" />
     <ClCompile Include="imgui\imgui_impl_win32.cpp" />
     <ClCompile Include="imgui\imgui_freetype.cpp" />
-    <ClCompile Include="imgui_overlay.cpp" />
+    <ClCompile Include="imgui_overlay.cpp">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="common.h" />
@@ -239,6 +241,7 @@
   <ItemGroup>
     <ResourceCompile Include="default_ini.rc" />
   </ItemGroup>
+  <Import Project="..\tools\build_version.targets" />
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
