@@ -5,6 +5,20 @@
 This file records features and changes on the standalone x64 branch. It is maintained separately
 from the changelogs for the x86 games.
 
+## 2027-01-01
+
+### Added
+
+- **Show the OILP patch version in the ImGui information tab** (`d1b9c29`)
+
+  The version at the top of the tab identifies the DLL the game loaded. Developer and Debug builds also show the short Git commit ID. A seven-character fingerprint distinguishes builds with different uncommitted source changes on the same commit. Release builds show only the release version.
+
+- **Check for new GitHub releases in the background at startup** (`56e4a15`)
+
+  A pale yellow notice appears in the lower right for five seconds after the startup notice ends. If the startup notice is off, the update appears as soon as it is detected. The information tab also shows the latest version next to the installed version.
+
+  All x86 and x64 games share the result of a successful check for 24 hours. To opt out, turn off “Check for updates” in ImGui or set `CheckForUpdates = 0` under `[Imgui]` in the global `openinputlagpatch_x64.ini` file, then restart the game. Downloads and installation are still manual.
+
 ## 2026-12-23
 
 ### Added
