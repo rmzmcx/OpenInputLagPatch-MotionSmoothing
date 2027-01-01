@@ -1,12 +1,14 @@
 #include <stdio.h>
 #include <string.h>
 #include <Windows.h>
+#include "config.h"
 #include "games.h"
 #include "d3d9_hook.h"
 #include "overlay.h"
 #include "tool_state.h"
 #include "extra_state.h"
 #include "game_specific.h"
+#include "pool_projection.h"
 #include "games/touhou10_render.h"
 #include "games/touhou11_render.h"
 #include "games/touhou12_render.h"
@@ -1063,6 +1065,58 @@ static ExtraRangeState th20_stage_states[] = {
 	{ (void**)th20_rebase(0x005C06A0), th20_stage_ranges, _countof(th20_stage_ranges), 0x336C },
 };
 
+// th128 passes the context in EDI and the ANM manager in ESI.
+static void __declspec(naked) prepare128() {
+	__asm {
+		push edi
+		mov edi, 004D2E68h
+		mov eax, 00434AB0h
+		call eax
+		pop edi
+		ret
+	}
+}
+static void __declspec(naked) flush128() {
+	__asm {
+		push esi
+		mov esi, dword ptr ds:[004D2E50h]
+		mov eax, 0045EF60h
+		call eax
+		pop esi
+		ret
+	}
+}
+
+static unsigned char* const th128_tool_frame_address = (unsigned char*)0x00468434;
+static unsigned char* const th128_tool_draw_address = (unsigned char*)0x00468560;
+
+// 0x4046A3 increments the counter just before the fade color. Both stage
+// passes also copy the current shake into their own camera.
+static const ExtraByteRange ranges128[] = {
+	{ 0x2910, 8 }, { 0x37EC, 0x24 }, { 0x3930, 8 }
+};
+static ExtraRangeState stages128[] = {
+	{ (void**)0x4B8924, ranges128, _countof(ranges128), 0x3960 },
+	{ (void**)0x4B8928, ranges128, _countof(ranges128), 0x3960 },
+};
+static ExtraTextState text128 = { (void**)0x4B8920, 0x1C848 };
+// 0x4041E7 and 0x40475C read the stage camera. 0x4668C0 clears its
+// offset and the ANM origin together, leaving the UI camera untouched.
+static ExtraFloatState shake128 = { (float*)0x4D3384, 2 };
+
+// th165 has a single scene. Its draw callbacks still modify the fade
+// fields and the stage camera copy. 0x43A750 clears both shake vectors.
+static const ExtraByteRange ranges165[] = {
+	{ 0x2E8, 8 }, { 0x3350, 4 }, { 0x66B8, 0x24 }
+};
+static ExtraRangeState stages165[] = {
+	{ (void**)0x4B54FC, ranges165, _countof(ranges165), 0x7900 },
+	{ (void**)0x4B5500, ranges165, _countof(ranges165), 0x7900 },
+};
+static ExtraTextState text165 = { (void**)0x4B54F8, 0x1C908 };
+static ExtraFloatState shake165 = { (float*)0x4B41C8, 2 };
+static ExtraFloatState front165 = { (float*)0x4B3F70, 2 };
+
 namespace FullRedraw {
 namespace {
 struct Scene {
@@ -1072,6 +1126,7 @@ struct Scene {
 	bool transforms;
 	DWORD context;
 	DWORD offset[2];
+	ExtraRangeState stage_inputs[2];
 };
 
 // Only the detected executable supplies addresses. Late games relocate their
@@ -1108,6 +1163,7 @@ struct Layout {
 	void* context;
 	void* manager_slot;
 	size_t offset;
+	DWORD* active_camera; // camera pointer followed by its index
 };
 
 static Scene scene;
@@ -1154,6 +1210,17 @@ static const Layout* select_layout() {
 			[](IDirect3DDevice9*) { th12_prepare_render(); },
 			[] { th12_render_objects(); }, th12_draw_sprite_queue,
 			nullptr, nullptr, 0 },
+		{ TouhouGame::Th128, [] { return *(IDirect3DDevice9**)0x4D2E70; },
+			th128_tool_frame_address, th128_tool_draw_address,
+			PoolProjection::Project, PoolProjection::Restore, stages128,
+			text_ops<text128>(), &shake128, nullptr,
+			(void(*)())0x45EF20, [] {
+				*(DWORD*)0x4D33B4 = 0x4D3184;
+				*(DWORD*)0x4D33B8 = 1;
+			}, (DWORD*)0x4D37F8,
+			[](IDirect3DDevice9*) { prepare128(); },
+			[] { ((int(*)())0x468460)(); }, flush128,
+			nullptr, (void*)0x4D2E50, 0xB0, (DWORD*)0x4D33B4 },
 		{ TouhouGame::Th13, th13_device, th13_tool_frame_address, th13_tool_draw_address,
 			th13_project, th13_restore_positions, th13_stage_states,
 			{ SaveText13, RestoreText13 }, &th13_shake, nullptr,
@@ -1182,6 +1249,15 @@ static const Layout* select_layout() {
 			[](IDirect3DDevice9*) { th16_prepare_render(th16_render_context); },
 			[] { th16_render_objects(); }, [] { th16_draw_sprite_queue(*th16_sprite_manager); },
 			nullptr, nullptr, 0 },
+		{ TouhouGame::Th165, [] { return *(IDirect3DDevice9**)0x4B3B18; }, nullptr, nullptr,
+			PoolProjection::Project, PoolProjection::Restore, stages165,
+			text_ops<text165>(), &shake165, &front165,
+			(void(*)())0x46BE60, [] { ((void(__thiscall*)(void*, int))0x408C80)((void*)0x4B3B10, 2); },
+			(DWORD*)0x4B451C,
+			[](IDirect3DDevice9*) { ((void(__fastcall*)(void*))0x4396F0)((void*)0x4B3B10); },
+			[] { ((int(*)())0x4013D0)(); },
+			[] { ((void(__fastcall*)(void*))0x46BEB0)(*(void**)0x4ED88C); },
+			nullptr, (void*)0x4ED88C, 0xD0, (DWORD*)0x4B41F8 },
 		{ TouhouGame::Th17, d3d9_hooked_device, th17_tool_frame_address, th17_tool_draw_address,
 			th17_project, th17_restore_positions, th17_stage_states,
 			text_ops<th17_text>(), &th17_shake, nullptr,
@@ -1242,6 +1318,17 @@ static void save_scene(const Layout& layout) {
 	if (layout.context)
 		scene.context = *(DWORD*)layout.context;
 	queue_origin(layout, true);
+	// The original draw consumes fade colors and advances timers. Repeats
+	// need those inputs as well as the post-draw state used for rollback.
+	if (layout.game == TouhouGame::Th128 || layout.game == TouhouGame::Th165) {
+		for (size_t i = 0; i < _countof(layout.stages); ++i) {
+			auto& input = scene.stage_inputs[i];
+			const auto& stage = layout.stages[i];
+			if (!input.slot)
+				input = { stage.slot, stage.ranges, stage.range_count, stage.object_size };
+			extra_range_state_save(&input);
+		}
+	}
 	if (layout.game == TouhouGame::Th10)
 		ToolState::WatchFrameReady(layout.tool_frame, layout.tool_draw, th10_tool_plain_byte, true);
 	else
@@ -1258,6 +1345,15 @@ static void draw_scene(const Layout& layout) {
 	if (layout.game == TouhouGame::Th10 && !*th10_scene)
 		return;
 	extra_range_states_save(layout.stages);
+	if (scene.stage_inputs[0].slot) {
+		for (size_t i = 0; i < _countof(layout.stages); ++i) {
+			// Restore consumes the valid flag. Keep the original snapshot for
+			// subsequent repeats, and only rewind a stage we can roll back.
+			auto input = scene.stage_inputs[i];
+			if (input.valid && layout.stages[i].valid)
+				extra_range_state_restore(&input);
+		}
+	}
 	in_extra = true;
 	if (layout.shake)
 		extra_float_state_begin(layout.shake);
@@ -1299,11 +1395,26 @@ bool Present9(float t, IDirect3DDevice9* device) {
 	if (!selected)
 		return false;
 	const auto& layout = *selected;
+	// A scene change can replace either stage without replacing the ANM
+	// manager. Do not replay the previous camera on a newly installed stage.
+	for (const auto& input : scene.stage_inputs) {
+		if (input.slot && *input.slot != (input.valid ? input.saved_object : nullptr))
+			return false;
+	}
 	if (!device)
 		device = layout.device();
 	if (!device)
 		return false;
-	device->BeginScene();
+	if (FAILED(device->BeginScene()))
+		return false;
+	DWORD camera[2], origin[2];
+	char* manager = nullptr;
+	if (layout.active_camera) {
+		memcpy(camera, layout.active_camera, sizeof(camera));
+		manager = *(char**)layout.manager_slot;
+		if (manager)
+			memcpy(origin, manager + layout.offset, sizeof(origin));
+	}
 	// Menus may have replaced both transforms and the viewport since the
 	// original object walk. Restore the actual scene before resetting the ANM queue.
 	if (scene.transforms) {
@@ -1339,7 +1450,16 @@ bool Present9(float t, IDirect3DDevice9* device) {
 	if (game == TouhouGame::Th10)
 		RestoreFps10(false);
 	layout.flush();
+	if (layout.active_camera) {
+		memcpy(layout.active_camera, camera, sizeof(camera));
+		if (manager && manager == *(char**)layout.manager_slot)
+			memcpy(manager + layout.offset, origin, sizeof(origin));
+	}
 	device->SetTexture(0, nullptr);
+	// th165's thprac hook runs just before the original EndScene at 0x4610AA.
+	// Extra draws bypass that site, so use the registered callback as in th143.
+	if (game == TouhouGame::Th165 && Config::THPGuiUpdateFunc)
+		Config::THPGuiUpdateFunc();
 	device->EndScene();
 	IDirect3DDevice9* hooked = d3d9_hooked_device();
 	if (hooked == device || game == TouhouGame::Th19 || (game == TouhouGame::Th20 && hooked))

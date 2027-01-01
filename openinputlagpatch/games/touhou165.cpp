@@ -6,9 +6,12 @@
 #include "d3d9_hook.h"
 #include "config.h"
 #include "pixel_snapping.h"
+#include "frame_interpolation_method_A/pool_projection.h"
 #include "touhou165.h"
 
 using namespace Touhou165;
+
+static bool th165_paused();
 
 CReplayManager** CReplayManager::InstancePtr = (CReplayManager**)0x004B565C;
 
@@ -110,6 +113,7 @@ void th165_install_patches() {
 	}
 	if (Config::FixBulletPixelSnapping)
 		th165_install_bullet_pixel_snapping();
+	PoolProjection::Install165(th165_paused);
 }
 
 void th165_diag_dump() {
@@ -125,9 +129,6 @@ void th165_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	// This game has no frame interpolation yet, so the dump carries what the patch itself can
-	// answer: whether the window hook has run, whether a D3D9 device is being tracked, the rates the
-	// limiter works with, and whether the rounding was dropped.
 	fprintf(file, "oilp diagnostics\n");
 	fprintf(file, "window update calls: %u\n", th165_window_update_calls);
 	fprintf(file, "D3D9 device: %s\n", d3d9_hooked_device() != nullptr ? "created" : "not yet");
@@ -156,7 +157,7 @@ FPSTarget th165_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
 		if (th165_paused())
 			return FPSTarget::Game;
-		// TODO: Reverse engineer this struct instead of being lazy
+		// Original replay input test at 0x450532.
 		auto input = *(DWORD*)0x004B0FF0;
 		if (input & InputState::Focus)
 			return FPSTarget::ReplaySlow;

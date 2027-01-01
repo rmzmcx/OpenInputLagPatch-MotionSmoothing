@@ -5,9 +5,12 @@
 #include "d3d9_hook.h"
 #include "config.h"
 #include "pixel_snapping.h"
+#include "frame_interpolation_method_A/pool_projection.h"
 #include "touhou128.h"
 
 using namespace Touhou128;
+
+static bool th128_paused();
 
 CReplayManager** CReplayManager::InstancePtr = (CReplayManager**)0x004B8A84;
 
@@ -33,8 +36,6 @@ void th128_diag_dump() {
 	if (_wfopen_s(&file, path, L"w") != 0 || file == nullptr)
 		return;
 
-	// This game has no frame interpolation yet, so the dump carries only what it can answer: which
-	// of the conditional sites the pixel-snapping patch reached.
 	fprintf(file, "oilp diagnostics\n");
 	fprintf(file, "pixel snapping: conditional bullet path %d, draw at 0x45E920 holds %02X, "
 				  "floor call at 0x45F25D holds %02X\n",
@@ -168,6 +169,7 @@ void th128_install_patches() {
 	}
 	if (Config::FixBulletPixelSnapping)
 		th128_install_bullet_pixel_snapping();
+	PoolProjection::Install128(th128_paused);
 }
 
 // PauseInf stays allocated for the game's lifetime; its state at +4 is zero while the pause
@@ -181,7 +183,7 @@ FPSTarget th128_replay_callback() {
 	if (*CReplayManager::InstancePtr && (*CReplayManager::InstancePtr)->mode == 1) {
 		if (th128_paused())
 			return FPSTarget::Game;
-		// TODO: Reverse engineer this struct instead of being lazy
+		// Original replay input test at 0x442045.
 		auto input = *(DWORD*)0x004DAFF8;
 		if (input & InputState::Focus)
 			return FPSTarget::ReplaySlow;
