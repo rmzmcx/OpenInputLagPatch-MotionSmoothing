@@ -2,6 +2,72 @@
 
 [简体中文](Non-AI-CHANGELOG.zh-CN.md) | English | [日本語](Non-AI-CHANGELOG.ja.md)
 
+## v2.0
+### Happy New Year, everyone!
+### Changes for both x86 and x64
+- The Info tab in the in-game ImGui settings now shows the patch version.
+- The patch now checks GitHub for the latest official release in the background when you start a game.
+  - If an update is available, a notification appears for five seconds after the startup notice ends.
+  - The Info tab in ImGui also shows when a new version is available.
+  - Automatic checks are on by default. You can turn them on or off in the INI file or the Config tab in ImGui.
+  - The patch checks once every 24 hours. All games share the result, and a failed check won't interrupt gameplay. The latest version is cached in the global `oilp_custom` configuration folder.
+  - There are no plans for one-click downloads at the moment.
+- Improved how interpolation prioritizes a stable game logic frame rate to reduce gameplay speed issues. There may still be bugs.
+- Reworked the interpolation system to make it more consistent and stable across games.
+- Improved interpolation diagnostics.
+- Fixed a bug that could read the refresh rate of the wrong monitor on multi-monitor setups.
+- The fullscreen refresh rate setting now tells you to restart the game after changing it.
+- Fixed issues with arrow keys, numpad keys, punctuation keys and some keyboard shortcuts.
+- Fixed a bug that could cause the loader to confuse 32-bit and 64-bit games with the same executable name.
+- Fixed a bug that could disable the frame limiter if the `Sleep` setting was invalid.
+- Fixed another issue with the player's position during time stops in Embodiment of Scarlet Devil and its Classic and New Classic editions.
+### Changes for x86
+- Added frame interpolation for the following games
+  - Great Fairy Wars (th12.8)
+  - Violet Detector (th16.5)
+- Added Method B for frame interpolation. It reduces the cost of drawing extra frames by redrawing backgrounds and UI elements less often, which can improve performance on some lower-end systems.
+  - Currently only available in Legacy of Lunatic Kingdom (th15).
+  - Method B may conflict with patches such as `dgVoodoo2`. We've made targeted fixes, but rendering issues may still occur. If you run into problems and have enough performance to spare, consider sticking with Method A.
+  - Method A is still the default. To switch to Method B, use the in-game settings or set `InterpolationMethod = 1` under `[Rendering]` in the INI file.
+  - Restart the game for the change to take effect.
+  - Thanks to [365daysdreamer (Phiomoe)](https://github.com/365daysdreamer) for the original implementation of Method B.
+- Phantasmagoria of Flower View (th09)
+  - Fixed flickering of the `少女祈祷中 Now loading` logo at startup with interpolation enabled.
+  - Fixed potential interpolation issues when the action pauses or the scene changes.
+- Undefined Fantastic Object (th12)
+  - Improved the previous score display fix so scores above 4.295 billion now display correctly. (This is pretty much useless, honestly. I just noticed the display still broke above 4.295 billion while watching a TAS scoring video and figured I'd fix it since I had time to kill...)
+- Double Spoiler (th12.5)
+  - Fixed a bug that could prevent parts of the scene from being restored correctly when interpolation was interrupted or the scene changed.
+- Wily Beast and Weakest Creature (th17)
+  - Fixed interpolation being applied to animal spirits by mistake.
+- Unfinished Dream of All Living Ghost (th19)
+  - Improved Ju.N.Owen detection. When detected, the patch disables interpolation and locks the related settings.
+- Fossilized Wonders (th20)
+  - Fixed another issue that weakened or disabled screen shake with interpolation enabled.
+- Improved interpolation stability during stage and scene transitions in th16–th20.
+- Fixed a bug that could cause ImGui settings to be lost when reading older configuration files.
+- Fixed a bug that could select the wrong fullscreen refresh rate after a resolution change.
+- Fixed a bug that could cause the game to exit with an error if you manually entered an invalid fullscreen refresh rate.
+### Changes for x64
+- Added support for the following game versions
+  - Embodiment of Scarlet Devil: Classic (th06c) `v1.03b`
+  - Embodiment of Scarlet Devil: New Classic (th06nc) `v1.09`
+  - Previously supported versions still work.
+- Embodiment of Scarlet Devil: Classic
+  - Fixed player interpolation so it uses the existing input prediction algorithm.
+  - Fixed the target frame rate calculation when interpolation follows the monitor's refresh rate.
+  - Fixed visual glitches in some backgrounds and during scene changes.
+  - Removed substantial unnecessary overhead when interpolation is off.
+- Embodiment of Scarlet Devil: New Classic
+  - Fixed large errors in the player's interpolated position in v1.08.
+  - Fixed a bug that could make the player appear to move outside the playfield near its edges with player interpolation enabled.
+  - Fixed incorrect movement limits for the player in older replays.
+  - Fixed a bug that could leave the game without a frame limit if some patch features failed to initialize.
+- Fixed enemy bullets and other objects jumping back and forth during slow-motion replay playback.
+- Fixed custom speed settings still affecting replays with replay speed control off. Turning it off restores the game's original 8× fast-forward speed.
+- Fixed the replay fast-forward multiplier sometimes failing to update after switching configurations.
+- Fixed local configurations failing to inherit global keyboard shortcuts.
+
 ## v1.16
 ### x86 version
 - ImGui UI/configuration changes:
